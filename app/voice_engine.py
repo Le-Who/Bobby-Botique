@@ -18,7 +18,7 @@ from telegram import Bot
 from app.metrics import role_conv_metrics
 from app.process_policies import TTS_DEFAULT_MODELS, resolve_process
 from app.runtime_settings.lifecycle import runtime_settings_scope
-from app.utils.background_tasks import try_submit_task
+from app.utils.background_tasks import start_background_task, try_submit_task
 from app.utils.chat_actions import send_chat_action
 
 if TYPE_CHECKING:
@@ -81,6 +81,10 @@ class VoiceJob:
     cleanup_scheduled: bool = False
     text_is_clean: bool = False
     token_receipts: tuple[SpeechTokenReceipt, ...] = ()
+    speech_batch_id: str | None = None
+    elevenlabs_started: bool = False
+    delivery_turn: asyncio.Event | None = field(default=None, repr=False, compare=False)
+    prefetch_task: asyncio.Task[None] | None = field(default=None, repr=False, compare=False)
     synthesis_timeout: asyncio.Timeout | None = field(default=None, repr=False, compare=False)
 
 
@@ -317,6 +321,7 @@ class VoiceReplyManager:
         self._elevenlabs_sem = asyncio.Semaphore(ELEVENLABS_TTS_CONCURRENCY)
         self._gemini_sem = asyncio.Semaphore(GEMINI_TTS_CONCURRENCY)
         self._job_tasks: dict[int, asyncio.Task[Any]] = {}
+        self._prefetch_tasks: dict[asyncio.Task[None], VoiceJob] = {}
         self._refresh_tasks: dict[int, asyncio.Task[Any]] = {}
         self._status_tasks: dict[str, asyncio.Task[Any]] = {}
         self._refresh_dirty: set[int] = set()
@@ -332,8 +337,13 @@ class VoiceReplyManager:
             "observed_at": time.time(),
             "jobs": self._retained_jobs,
             "bytes": self._retained_bytes,
-            "running": len(self._active_jobs),
-            "queued": sum(len(queue) for queue in self._queues.values()),
+            "running": sum(not job.discarded for job in self._active_jobs.values())
+            + sum(not task.done() and not job.discarded for task, job in self._prefetch_tasks.items()),
+            "queued": sum(
+                job.prefetch_task is None or job.prefetch_task.done()
+                for queue in self._queues.values()
+                for job in queue
+            ),
             "accepting": not self._closed,
         }
 
@@ -352,6 +362,7 @@ class VoiceReplyManager:
         require_ltm: bool = False,
         text_is_clean: bool = False,
         token_receipts: tuple[SpeechTokenReceipt, ...] = (),
+        speech_batch_id: str | None = None,
     ) -> VoiceEnqueueResult:
         """Atomically authorize queue capture of private response text."""
         from app.repos.memory_consent import private_data_lease
@@ -377,6 +388,7 @@ class VoiceReplyManager:
                 require_ltm=require_ltm,
                 text_is_clean=text_is_clean,
                 token_receipts=token_receipts,
+                speech_batch_id=speech_batch_id,
             )
 
     async def _enqueue_leased(
@@ -394,6 +406,7 @@ class VoiceReplyManager:
         require_ltm: bool = False,
         text_is_clean: bool = False,
         token_receipts: tuple[SpeechTokenReceipt, ...] = (),
+        speech_batch_id: str | None = None,
     ) -> VoiceEnqueueResult:
         if len(response_text) > _MAX_JOB_BYTES:
             return VoiceEnqueueResult(False, False, None, 0, "text_too_large")
@@ -440,11 +453,14 @@ class VoiceReplyManager:
                 retained_bytes=text_bytes,
                 text_is_clean=text_is_clean,
                 token_receipts=token_receipts,
+                speech_batch_id=speech_batch_id,
             )
             job.state.queue_position = position
             self._queues.setdefault(user_id, deque()).append(job)
             self._retained_jobs += 1
             self._retained_bytes += text_bytes
+            if active is not None:
+                self._maybe_prefetch_locked(active)
             self._schedule_refresh(user_id)
         await role_conv_metrics.record_tts_job_queued()
         return VoiceEnqueueResult(True, False, job.job_id, position)
@@ -482,8 +498,12 @@ class VoiceReplyManager:
     async def purge_user_jobs(self, user_id: int, *, ltm_only: bool = False) -> int:
         """Cancel owned processing and scrub selected input after a privacy barrier."""
         removed = []
-        task = None
         async with self._lock:
+            processing = [
+                task
+                for task, job in self._prefetch_tasks.items()
+                if job.user_id == user_id and (not ltm_only or job.require_ltm)
+            ]
             retained: deque[VoiceJob] = deque()
             for job in self._queues.pop(user_id, ()):
                 if not ltm_only or job.require_ltm:
@@ -496,10 +516,13 @@ class VoiceReplyManager:
             if active is not None and (not ltm_only or active.require_ltm):
                 removed.append(active)
                 task = self._job_tasks.get(user_id)
+                if task is not None:
+                    processing.append(task)
             for job in removed:
                 self._scrub_job(job)
-            if task is not None and not task.cancelling():
-                task.cancel()
+            for task in processing:
+                if not task.cancelling():
+                    task.cancel()
             status_tasks = []
             for job in removed:
                 status_task = self._status_tasks.get(job.job_id)
@@ -508,9 +531,7 @@ class VoiceReplyManager:
                     if not status_task.cancelling():
                         status_task.cancel()
             self._schedule_refresh(user_id)
-        if task is not None:
-            status_tasks.append(task)
-        await _await_task_cleanup(*status_tasks)
+        await _await_task_cleanup(*processing, *status_tasks)
         return len(removed)
 
     async def close(self) -> None:
@@ -525,6 +546,7 @@ class VoiceReplyManager:
                 self._scrub_job(job)
             owners = set(self._worker_tasks.values()) | set(self._refresh_tasks.values()) | self._cleanup_tasks
             owners.update(self._status_tasks.values())
+            owners.update(self._prefetch_tasks)
             tasks = owners | set(self._job_tasks.values())
             for task in owners:
                 if not task.cancelling():
@@ -534,6 +556,7 @@ class VoiceReplyManager:
         finally:
             self._worker_tasks.clear()
             self._job_tasks.clear()
+            self._prefetch_tasks.clear()
             self._active_jobs.clear()
             self._refresh_tasks.clear()
             self._status_tasks.clear()
@@ -548,6 +571,7 @@ class VoiceReplyManager:
             if (
                 self._worker_tasks
                 or self._job_tasks
+                or self._prefetch_tasks
                 or self._refresh_tasks
                 or self._status_tasks
                 or self._cleanup_tasks
@@ -562,8 +586,9 @@ class VoiceReplyManager:
             async with self._lock:
                 has_queue = bool(self._queues.get(user_id))
                 has_active = user_id in self._active_jobs
+                has_prefetch = any(job.user_id == user_id for job in self._prefetch_tasks.values())
                 has_worker = user_id in self._worker_tasks and not self._worker_tasks[user_id].done()
-            if not has_queue and not has_active and not has_worker:
+            if not has_queue and not has_active and not has_prefetch and not has_worker:
                 return
             await asyncio.sleep(0.01)
         raise TimeoutError(f"Voice queue for user {user_id} did not drain in time")
@@ -576,10 +601,20 @@ class VoiceReplyManager:
                     queue = self._queues.get(user_id)
                     if not queue:
                         self._queues.pop(user_id, None)
+                        self._worker_tasks.pop(user_id, None)
+                        self._refresh_dirty.discard(user_id)
                         return
                     job = queue.popleft()
                     self._active_jobs[user_id] = job
-                    task = asyncio.create_task(self._process_job(job))
+                    task = job.prefetch_task
+                    if task is None:
+                        task = asyncio.create_task(self._process_job(job))
+                    else:
+                        self._prefetch_tasks.pop(task, None)
+                        job.prefetch_task = None
+                        if job.delivery_turn is not None:
+                            job.delivery_turn.set()
+                        self._maybe_prefetch_locked(job)
                     self._job_tasks[user_id] = task
                     self._schedule_refresh(user_id)
                 try:
@@ -602,11 +637,66 @@ class VoiceReplyManager:
                             self._scrub_job(job)
                             self._schedule_refresh(user_id)
         finally:
-            async with self._lock:
-                if self._worker_tasks.get(user_id) is owner:
-                    self._worker_tasks.pop(user_id, None)
-                if not self._queues.get(user_id):
-                    self._refresh_dirty.discard(user_id)
+            if self._worker_tasks.get(user_id) is owner:
+                try:
+                    async with self._lock:
+                        prefetched = [task for task, job in self._prefetch_tasks.items() if job.user_id == user_id]
+                        for task in prefetched:
+                            if not task.done() and not task.cancelling():
+                                task.cancel()
+                    if prefetched:
+                        await _await_task_cleanup(*prefetched)
+                finally:
+                    async with self._lock:
+                        self._worker_tasks.pop(user_id, None)
+                        if not self._queues.get(user_id):
+                            self._refresh_dirty.discard(user_id)
+
+    def _maybe_prefetch_locked(self, active: VoiceJob) -> None:
+        queue = self._queues.get(active.user_id)
+        if (
+            self._closed
+            or active.discarded
+            or not active.speech_batch_id
+            or not active.elevenlabs_started
+            or not queue
+            or len(self._prefetch_tasks) >= ELEVENLABS_TTS_CONCURRENCY
+            or any(job.user_id == active.user_id for job in self._prefetch_tasks.values())
+        ):
+            return
+        next_job = queue[0]
+        if (
+            next_job.prefetch_task is not None
+            or next_job.speech_batch_id != active.speech_batch_id
+            or next_job.chat_id != active.chat_id
+            or next_job.expected_epoch != active.expected_epoch
+        ):
+            return
+        next_job.delivery_turn = asyncio.Event()
+        task = start_background_task(None, lambda: self._process_job(next_job), "voice-prefetch")
+        next_job.prefetch_task = task
+        self._prefetch_tasks[task] = next_job
+        task.add_done_callback(self._forget_prefetch_task)
+
+    def _forget_prefetch_task(self, task: asyncio.Task[None]) -> None:
+        self._prefetch_tasks.pop(task, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def _wait_to_continue_synthesis(self, job: VoiceJob, turn: asyncio.Event) -> None:
+        await self._set_status(job, status="awaiting_fallback", detail="Жду своей очереди на синтез")
+        timeout = job.synthesis_timeout
+        deadline = timeout.when() if timeout is not None else None
+        loop = asyncio.get_running_loop()
+        paused_at = loop.time()
+        if timeout is not None and deadline is not None:
+            timeout.reschedule(None)
+        await turn.wait()
+        paused_for = loop.time() - paused_at
+        if timeout is not None and deadline is not None:
+            timeout.reschedule(deadline + paused_for)
+        if job.state.started_at is not None:
+            job.state.started_at += paused_for
 
     @runtime_settings_scope()
     async def _pregenerate_audio(self, job: VoiceJob) -> bytes | None:
@@ -669,21 +759,29 @@ class VoiceReplyManager:
                     total_chunks=total,
                 )
 
+            turn = getattr(job, "delivery_turn", None)
             for provider_index, provider in enumerate(delivery.models):
+                if turn is not None and not turn.is_set() and (provider_index != 0 or provider != "elevenlabs"):
+                    await self._wait_to_continue_synthesis(job, turn)
                 if provider == "elevenlabs" and el_keys:
                     el_voice_id = resolve_voice(await get_config("elevenlabs"), job.voice)
                     el_chunks = [clean_text]
                     el_timeout = min(90.0, max(30.0, len(clean_text) / 50.0 + 15.0))
-                    await self._set_status(
-                        job,
-                        status="synthesizing",
-                        detail="Генерирую аудио…",
-                        provider=provider,
-                        total_chunks=len(el_chunks),
-                        completed_chunks=0,
-                        fallback_used=provider_index > 0,
-                    )
                     async with self._elevenlabs_sem:
+                        if provider_index == 0 and getattr(job, "speech_batch_id", None):
+                            async with self._lock:
+                                job.elevenlabs_started = True
+                                if self._active_jobs.get(job.user_id) is job:
+                                    self._maybe_prefetch_locked(job)
+                        await self._set_status(
+                            job,
+                            status="synthesizing",
+                            detail="Генерирую аудио…",
+                            provider=provider,
+                            total_chunks=len(el_chunks),
+                            completed_chunks=0,
+                            fallback_used=provider_index > 0,
+                        )
                         pcm_parts = await generate_speech_with_key_rotation(
                             el_chunks,
                             el_keys,
@@ -792,22 +890,31 @@ class VoiceReplyManager:
         wait_ms = max(0.0, (time.monotonic() - job.enqueued_at) * 1000.0)
         heartbeat_stop = asyncio.Event()
         heartbeat_task = asyncio.create_task(self._heartbeat(job, heartbeat_stop))
+        turn = getattr(job, "delivery_turn", None)
         try:
             job.state.started_at = time.monotonic()
             await role_conv_metrics.record_tts_job_started(wait_ms)
             logger.info("TTS job started: job_id=%s user_id=%s queue_wait_ms=%.1f", job.job_id, job.user_id, wait_ms)
 
-            await self._set_status(job, status="synthesizing", detail="Генерирую аудио…")
+            if turn is None:
+                await self._set_status(job, status="synthesizing", detail="Генерирую аудио…")
+            else:
+                await self._set_status(job, status="preparing_text", detail="Подготавливаю аудио…")
             async with asyncio.timeout(_SYNTHESIS_TIMEOUT_S) as synthesis_timeout:
                 job.synthesis_timeout = synthesis_timeout
                 ogg_bytes = await self._pregenerate_audio(job)
             if ogg_bytes is None:
                 raise RuntimeError("no_audio_generated")
+            if turn is not None and not turn.is_set():
+                await self._set_status(job, status="awaiting_delivery", detail="Аудио готово, жду отправки")
+                await turn.wait()
             await self._send_ogg(job, ogg_bytes)
 
             await role_conv_metrics.record_tts_job_completed()
         except Exception as exc:
             logger.error("TTS job failed: job_id=%s user_id=%s error=%s", job.job_id, job.user_id, exc, exc_info=True)
+            if turn is not None:
+                await turn.wait()
             await role_conv_metrics.record_tts_job_failed()
             await self._set_status(
                 job,
@@ -892,7 +999,11 @@ class VoiceReplyManager:
         async with job.status_lock:
             if job.discarded:
                 return
-            if status == "queued" and (job.state.status != "queued" or self._active_jobs.get(job.user_id) is job):
+            if status == "queued" and (
+                job.state.status != "queued"
+                or self._active_jobs.get(job.user_id) is job
+                or job.prefetch_task is not None
+            ):
                 return
             if job.state.status in {"done", "failed"} and status != job.state.status:
                 return
@@ -970,6 +1081,8 @@ class VoiceReplyManager:
             "chunking": "🎙️ Разбиваю текст",
             "synthesizing": "🎙️ Генерирую аудио",
             "encoding": "🎙️ Упаковываю аудио",
+            "awaiting_fallback": "🎙️ Озвучка в очереди",
+            "awaiting_delivery": "🎙️ Аудио готово к отправке",
             "sending": "🎙️ Отправляю голос",
             "done": "✅ Озвучка готова",
             "failed": "❌ Ошибка озвучки",
@@ -1002,6 +1115,10 @@ class VoiceReplyManager:
             return min(80, max(15, round(15 + ratio * 65)))
         if state.status == "encoding":
             return 88
+        if state.status == "awaiting_fallback":
+            return 15
+        if state.status == "awaiting_delivery":
+            return 92
         if state.status == "sending":
             return 96
         if state.status == "done":
@@ -1052,8 +1169,9 @@ async def fire_voice_reply(
     require_ltm: bool = False,
     text_is_clean: bool = False,
     token_receipts: tuple[SpeechTokenReceipt, ...] = (),
+    speech_batch_id: str | None = None,
 ) -> VoiceEnqueueResult:
-    """Enqueue reply TTS for per-user serialized processing."""
+    """Enqueue reply TTS for per-user FIFO delivery."""
     if expected_epoch is None:
         from app.repos.memory_consent import resolve_current_epoch
 
@@ -1073,4 +1191,5 @@ async def fire_voice_reply(
         require_ltm=require_ltm,
         text_is_clean=text_is_clean,
         token_receipts=token_receipts,
+        speech_batch_id=speech_batch_id,
     )

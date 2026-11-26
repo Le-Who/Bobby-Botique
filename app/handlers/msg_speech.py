@@ -6,6 +6,7 @@ import logging
 import re
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -321,6 +322,7 @@ async def _enqueue_speech_request(
         voice=chat_state.voice_id or "",
         temperature=chat_state.tts_temperature,
     )
+    speech_batch_id = uuid.uuid4().hex if len(parts) > 1 else None
     success = True
     for part in parts:
         if shared_cleanup and not part.text.strip():
@@ -342,6 +344,7 @@ async def _enqueue_speech_request(
                 else chat_state.memory_epoch,
                 text_is_clean=shared_cleanup,
                 token_receipts=token_receipts.get(part.reply_to_message_id, ()),
+                speech_batch_id=speech_batch_id,
             )
             if result.queued or result.deduped:
                 if on_admitted is not None:

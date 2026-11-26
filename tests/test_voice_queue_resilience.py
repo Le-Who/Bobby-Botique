@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app import voice_engine
+from app.config import settings
+from app.process_policies import ResolvedPolicy
 from app.utils.background_tasks import TaskManager
 
 
@@ -549,6 +551,112 @@ async def test_concurrent_purge_does_not_cancel_child_cleanup_twice(manager):
     finally:
         release.set()
         await asyncio.gather(first, second, return_exceptions=True)
+        await instance.close()
+        await owner.drain(timeout=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["purge", "close"])
+async def test_stopping_elevenlabs_batch_joins_both_active_calls_and_allows_retry(monkeypatch, manager, stop):
+    from app.runtime_settings.store import SettingsSnapshot
+    from tests.test_voice_engine import FakeBot
+
+    instance, owner = manager
+    bot = FakeBot()
+    overlap = asyncio.Event()
+    first_cleaned = asyncio.Event()
+    second_cleaning = asyncio.Event()
+    allow_second_cleanup = asyncio.Event()
+    second_cleaned = asyncio.Event()
+    pending: set[str] = set()
+    started = []
+    texts = ["First source.", "Second source.", "Third source."]
+    fresh_job = {
+        "bot": bot,
+        "user_id": 1,
+        "chat_id": 1,
+        "reply_to_message_id": 4,
+        "response_text": "Fresh request.",
+        "source_key": "4",
+        "expected_epoch": 1,
+    }
+
+    async def synthesize(chunks, *_args, **_kwargs):
+        (text,) = chunks
+        if text == "Fresh request.":
+            return [b"fresh"]
+        started.append(text)
+        pending.add(text)
+        if len(pending) == 2:
+            overlap.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                if text == texts[1]:
+                    second_cleaning.set()
+                    await allow_second_cleanup.wait()
+                    second_cleaned.set()
+            finally:
+                pending.remove(text)
+                if text == texts[0]:
+                    first_cleaned.set()
+
+    monkeypatch.setattr(settings, "ELEVENLABS_API_KEYS", ["offline"])
+    monkeypatch.setattr(voice_engine, "resolve_process", AsyncMock(return_value=ResolvedPolicy(("elevenlabs",))))
+    monkeypatch.setattr("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock())
+    monkeypatch.setattr("app.runtime_settings.store.get_snapshot", AsyncMock(return_value=SettingsSnapshot(1, {})))
+    monkeypatch.setattr("app.providers.elevenlabs_tts.generate_speech_with_key_rotation", synthesize)
+    monkeypatch.setattr("app.utils.audio.pcm_to_ogg_opus", AsyncMock(return_value=b"ogg"))
+
+    stop_tasks = []
+    try:
+        for index, transcript in enumerate(texts, start=1):
+            result = await instance.enqueue(
+                bot=bot,
+                user_id=1,
+                chat_id=1,
+                reply_to_message_id=index,
+                response_text=transcript,
+                source_key=str(index),
+                expected_epoch=1,
+                speech_batch_id="one-request",
+            )
+            assert result.queued
+        await asyncio.wait_for(overlap.wait(), timeout=2)
+        assert pending == set(texts[:2])
+
+        stop_task = asyncio.create_task(instance.purge_user_jobs(1) if stop == "purge" else instance.close())
+        stop_tasks.append(stop_task)
+        await asyncio.wait_for(first_cleaned.wait(), timeout=2)
+        await asyncio.wait_for(second_cleaning.wait(), timeout=2)
+        if stop == "purge":
+            stop_tasks.append(asyncio.create_task(instance.purge_user_jobs(1)))
+            stop_tasks.append(asyncio.create_task(instance.wait_until_idle(1, timeout=2)))
+        completed, _ = await asyncio.wait(stop_tasks, timeout=0.05)
+        assert not completed
+        assert pending == {texts[1]}
+        bot.send_voice.assert_not_awaited()
+        if stop == "purge":
+            assert (await instance.enqueue(**fresh_job)).queued
+        allow_second_cleanup.set()
+        outcomes = await asyncio.wait_for(asyncio.gather(*stop_tasks), timeout=2)
+        if stop == "purge":
+            assert outcomes[0] == 3
+        else:
+            await instance.start()
+            assert (await instance.enqueue(**fresh_job)).queued
+
+        assert not pending
+        assert second_cleaned.is_set()
+        assert set(started) == set(texts[:2]) and len(started) == 2
+        await instance.wait_until_idle(1, timeout=2)
+        bot.send_voice.assert_awaited_once()
+        assert bot.send_voice.await_args.kwargs["reply_to_message_id"] == 4
+        assert instance.metrics_snapshot()["jobs"] == instance.metrics_snapshot()["bytes"] == 0
+    finally:
+        allow_second_cleanup.set()
+        await asyncio.gather(*stop_tasks, return_exceptions=True)
         await instance.close()
         await owner.drain(timeout=1)
 
