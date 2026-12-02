@@ -1,11 +1,16 @@
-"""Real Gemini SDK/SSE parsing with delayed HTTP response headers."""
+"""Real Gemini SDK transport and deadline contracts."""
 
 import asyncio
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
-import httpx
+import httpx2 as httpx
 import pytest
 from google import genai
+from google.genai import live, types
 
 from app.providers import gemini
 from app.providers.router import ProviderRouter
@@ -21,6 +26,38 @@ from app.providers.stream_types import (
 PRIMARY = "gemini-3.5-flash-lite"
 BACKUP = "gemini-3.1-flash-lite"
 SSE = b'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ready"}]},"finishReason":"STOP"}]}\n\n'
+
+
+@pytest.mark.asyncio
+async def test_developer_live_client_uses_beta_websocket(monkeypatch):
+    endpoints = []
+    websocket = SimpleNamespace(send=AsyncMock(), recv=AsyncMock(return_value=b'{"setupComplete": {}}'))
+
+    @asynccontextmanager
+    async def connect(uri, **kwargs):
+        endpoints.append(uri)
+        yield websocket
+
+    monkeypatch.setattr(live, "ws_connect", connect)
+    monkeypatch.setattr(gemini, "_gemini_clients_cache", {})
+    monkeypatch.setattr(gemini.settings, "GEMINI_API_KEYS", ["synthetic-live-key"])
+    client = gemini.get_live_api_client()
+    assert client is not None
+    try:
+        async with client.aio.live.connect(
+            model="gemini-live-preview", config=types.LiveConnectConfig(response_modalities=["AUDIO"])
+        ):
+            [uri] = endpoints
+            endpoint = urlsplit(uri)
+            assert (endpoint.scheme, endpoint.hostname) == ("wss", "generativelanguage.googleapis.com")
+            assert (
+                endpoint.path.lstrip("/")
+                == "ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            )
+            assert json.loads(websocket.send.await_args.args[0])["setup"]["model"] == "models/gemini-live-preview"
+    finally:
+        await client.aio.aclose()
+        client.close()
 
 
 @pytest.mark.asyncio
@@ -50,6 +87,7 @@ async def test_sequential_chat_preserves_each_models_first_text_budget(monkeypat
             return True
 
     async def respond(request):
+        assert request.url.path.startswith("/v1beta/models/")
         model = PRIMARY if PRIMARY in request.url.path else BACKUP
         calls.append(model)
         if model == BACKUP:

@@ -360,9 +360,9 @@ async def list_models_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await update.message.reply_text("Запрашиваю список моделей у Google API...")
     try:
-        from google import genai
+        from app.providers.gemini import get_cached_genai_client
 
-        client = genai.Client(api_key=key_data["api_key"])
+        client = get_cached_genai_client(key_data["api_key"])
         attempt = start_workload_attempt(
             workload="provider_model_list",
             provider="gemini",

@@ -7,19 +7,24 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tomllib
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, TypedDict, cast
+from urllib.request import Request, urlopen
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
 from packaging.version import Version
+
+PYPI_INDEX = "https://pypi.org/simple"
 
 
 class ChangeKind(StrEnum):
@@ -52,6 +57,19 @@ class TerminalStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ResolutionStatus(StrEnum):
+    RESOLVED = "resolved"
+    UNSATISFIABLE = "unsatisfiable"
+    INCONCLUSIVE = "inconclusive"
+
+
+class CandidateStatus(StrEnum):
+    RESOLVABLE = "resolvable"
+    COMPATIBILITY = "blocked-by-compatibility"
+    RESOLUTION = "blocked-by-resolution"
+    INCONCLUSIVE = "inconclusive"
+
+
 @dataclass(frozen=True)
 class FrontierPolicy:
     python_version: str
@@ -60,6 +78,7 @@ class FrontierPolicy:
     cooldown_days: int
     allowed_source_builds: tuple[str, ...]
     license_denylist: tuple[str, ...]
+    constraints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,6 +102,21 @@ class DependencyEntry:
         )
 
 
+class PlatformEvidence(TypedDict):
+    applicable: bool
+    locked: list[str]
+    policy: list[str]
+    frontier: list[str]
+
+
+class AuditCandidate(TypedDict):
+    version: str
+    kind: Literal["within-policy", "manifest-change"]
+    change: ChangeKind
+    status: CandidateStatus
+    platforms: dict[str, CandidateStatus]
+
+
 class AuditRow(TypedDict):
     name: str
     scope: Literal["production", "development"]
@@ -94,6 +128,13 @@ class AuditRow(TypedDict):
     frontier_change: str
     classification: str
     actionable: bool
+    complete: bool
+    release_index_checked: bool
+    latest_release: str | None
+    latest_eligible: str | None
+    latest_within_policy: str | None
+    candidates: list[AuditCandidate]
+    platforms: dict[str, PlatformEvidence]
 
 
 def load_project(path: Path) -> tuple[FrontierPolicy, tuple[DependencyEntry, ...]]:
@@ -109,6 +150,7 @@ def load_project(path: Path) -> tuple[FrontierPolicy, tuple[DependencyEntry, ...
             cooldown_days=int(frontier["cooldown-days"]),
             allowed_source_builds=tuple(canonicalize_name(item) for item in frontier["allowed-source-builds"]),
             license_denylist=tuple(str(item) for item in frontier["license-denylist"]),
+            constraints=tuple(metadata["tool"].get("uv", {}).get("constraint-dependencies", ())),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("incomplete dependency frontier policy") from exc
@@ -166,11 +208,6 @@ def classify_change(current: str, candidate: str) -> ChangeKind:
     return ChangeKind.PATCH
 
 
-def is_schedule_due(current: date, epoch: date) -> bool:
-    elapsed_days = (current - epoch).days
-    return elapsed_days >= 0 and elapsed_days % 14 == 0
-
-
 def normalize_compiled_requirements(content: str) -> tuple[str, ...]:
     requirements: list[str] = []
     for raw_line in content.splitlines():
@@ -217,6 +254,11 @@ def determine_terminal_status(
 
 
 CommandRunner = Callable[[list[str], Path], None]
+ReleaseLookup = Callable[[str], dict[Version, datetime]]
+
+
+class SolverConflict(RuntimeError):
+    pass
 
 
 def build_compile_command(
@@ -226,6 +268,8 @@ def build_compile_command(
     *,
     platform: str,
     cutoff: str,
+    constraints: Path | None = None,
+    no_deps: bool = False,
 ) -> list[str]:
     if policy.allowed_source_builds:
         raise ValueError("selective source-build allowlists are not supported by this uv invocation")
@@ -241,6 +285,8 @@ def build_compile_command(
         "highest",
         "--prerelease",
         "disallow",
+        "--default-index",
+        PYPI_INDEX,
         "--exclude-newer",
         cutoff,
         "--python-version",
@@ -250,16 +296,26 @@ def build_compile_command(
         "--generate-hashes",
         "--no-header",
         "--no-annotate",
-        "--no-build",
+        "--only-binary",
+        ":all:",
         "--output-file",
         str(output),
+        *(["--constraints", str(constraints)] if constraints is not None else []),
+        *(["--no-deps"] if no_deps else []),
     ]
 
 
 def _subprocess_runner(command: list[str], cwd: Path) -> None:
-    completed = subprocess.run(command, cwd=cwd, check=False, text=True, capture_output=True, encoding="utf-8")
+    try:
+        completed = subprocess.run(
+            command, cwd=cwd, check=False, text=True, capture_output=True, encoding="utf-8", timeout=30
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("dependency resolver timed out") from exc
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip() or "unknown resolver failure"
+        if completed.returncode == 1 and "No solution found when resolving dependencies" in detail:
+            raise SolverConflict(detail)
         raise RuntimeError(f"dependency resolver failed: {detail}")
 
 
@@ -271,13 +327,18 @@ def compile_candidate(
     cutoff: str,
     *,
     platform: str,
+    constraints: Path | None = None,
     runner: CommandRunner = _subprocess_runner,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     first = output_dir / f"{name}.lock.txt"
     repeat = output_dir / f"{name}.repeat.lock.txt"
-    runner(build_compile_command(policy, source, first, platform=platform, cutoff=cutoff), source.parent)
-    runner(build_compile_command(policy, source, repeat, platform=platform, cutoff=cutoff), source.parent)
+    for output in (first, repeat):
+        output.unlink(missing_ok=True)
+        runner(
+            build_compile_command(policy, source, output, platform=platform, cutoff=cutoff, constraints=constraints),
+            source.parent,
+        )
     first_normalized = normalize_compiled_requirements(first.read_text(encoding="utf-8"))
     repeat_normalized = normalize_compiled_requirements(repeat.read_text(encoding="utf-8"))
     repeat.unlink(missing_ok=True)
@@ -286,12 +347,16 @@ def compile_candidate(
     return first
 
 
-def extract_locked_versions(content: str, direct_names: set[str]) -> dict[str, tuple[str, ...]]:
+def extract_locked_versions(
+    content: str, direct_names: set[str], environment: Mapping[str, str] | None = None
+) -> dict[str, tuple[str, ...]]:
     versions: defaultdict[str, set[str]] = defaultdict(set)
     for item in normalize_compiled_requirements(content):
         requirement = Requirement(item)
         name = canonicalize_name(requirement.name)
         if name not in direct_names:
+            continue
+        if environment is not None and requirement.marker and not requirement.marker.evaluate(environment):
             continue
         for specifier in requirement.specifier:
             if specifier.operator == "==" and "*" not in specifier.version:
@@ -309,25 +374,231 @@ def _highest_change(current: tuple[str, ...], candidate: tuple[str, ...]) -> Cha
     return classify_change(max(current, key=Version), max(candidate, key=Version))
 
 
-def _classification(
+def read_release_uploads(name: str) -> dict[Version, datetime]:
+    request = Request(f"{PYPI_INDEX}/{name}/", headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+    with urlopen(request, timeout=12) as response:
+        files = json.load(response)["files"]
+
+    versions: dict[Version, datetime] = {}
+    for file in files:
+        if file["yanked"] is not False:
+            continue
+        filename = file["filename"]
+        try:
+            parser = parse_wheel_filename if filename.endswith(".whl") else parse_sdist_filename
+            file_name, version, *_ = parser(filename)
+        except ValueError:
+            continue
+        if file_name != name or version.is_prerelease:
+            continue
+        uploaded = datetime.fromisoformat(file["upload-time"])
+        if uploaded.tzinfo is None:
+            raise ValueError(f"undated PyPI distribution: {filename}")
+        versions[version] = min(uploaded, versions.get(version, uploaded))
+    return versions
+
+
+def _platform_environment(platform: str, python_version: str) -> dict[str, str]:
+    if "windows" in platform:
+        system, sys_platform, os_name = "Windows", "win32", "nt"
+    elif "linux" in platform:
+        system, sys_platform, os_name = "Linux", "linux", "posix"
+    elif platform == "macos" or platform.endswith("darwin"):
+        system, sys_platform, os_name = "Darwin", "darwin", "posix"
+    else:
+        raise ValueError(f"unsupported audit platform: {platform}")
+    parts = python_version.split(".")
+    full_version = ".".join((parts + ["0"])[:3])
+    return {
+        "implementation_name": "cpython",
+        "implementation_version": full_version,
+        "os_name": os_name,
+        "platform_machine": platform.partition("-")[0] if "-" in platform else "x86_64",
+        "platform_python_implementation": "CPython",
+        "platform_release": "",
+        "platform_system": system,
+        "platform_version": "",
+        "python_full_version": full_version,
+        "python_version": ".".join(parts[:2]),
+        "sys_platform": sys_platform,
+    }
+
+
+def _run_candidate_compile(
+    command: list[str], source: Path, output: Path, name: str, version: Version, runner: CommandRunner
+) -> ResolutionStatus:
+    try:
+        output.unlink(missing_ok=True)
+        runner(command, source.parent)
+        found = extract_locked_versions(output.read_text(encoding="utf-8"), {name})
+        if version in map(Version, found.get(name, ())):
+            return ResolutionStatus.RESOLVED
+    except SolverConflict:
+        return ResolutionStatus.UNSATISFIABLE
+    except OSError, RuntimeError, ValueError:
+        pass
+    return ResolutionStatus.INCONCLUSIVE
+
+
+def _probe_candidate(
     dependency: DependencyEntry,
-    locked: tuple[str, ...],
-    policy: tuple[str, ...],
-    frontier: tuple[str, ...],
-) -> str:
+    version: Version,
+    dependencies: tuple[DependencyEntry, ...],
+    targets: dict[str, PlatformEvidence],
+    *,
+    policy: FrontierPolicy,
+    cutoff: str,
+    output_dir: Path,
+    constraints: Path | None,
+    runner: CommandRunner,
+) -> dict[str, CandidateStatus]:
     requirement = Requirement(dependency.raw)
-    policy_change = _highest_change(locked, policy)
-    frontier_change = _highest_change(locked, frontier)
-    upgrades = {ChangeKind.PATCH, ChangeKind.MINOR, ChangeKind.MAJOR, ChangeKind.MAJOR_RISK}
-    if frontier_change in upgrades and any(Version(version) not in requirement.specifier for version in frontier):
-        return "blocked-by-policy"
-    if policy_change in upgrades:
-        return "update-within-policy"
-    if frontier_change in upgrades:
-        return "frontier-update"
-    if ChangeKind.DOWNGRADE in {policy_change, frontier_change}:
-        return "cooldown-hold"
-    return "current"
+    requirement.specifier = SpecifierSet(f"=={version}")
+    source = output_dir / f"{dependency.name}-{version}.in"
+    single_source = output_dir / f"{dependency.name}-{version}.standalone.in"
+    source_written = False
+    results: dict[str, CandidateStatus] = {}
+    for platform, evidence in targets.items():
+        if not evidence["applicable"]:
+            continue
+        if version in map(Version, evidence["policy"]):
+            results[platform] = CandidateStatus.RESOLVABLE
+            continue
+        if not source_written:
+            source.write_text(
+                "\n".join(str(requirement) if item == dependency else item.raw for item in dependencies) + "\n",
+                encoding="utf-8",
+            )
+            source_written = True
+        output = output_dir / f"{source.stem}.{platform}.lock.txt"
+        command = build_compile_command(
+            policy, source, output, platform=platform, cutoff=cutoff, constraints=constraints
+        )
+        status = _run_candidate_compile(command, source, output, dependency.name, version, runner)
+        if status == ResolutionStatus.RESOLVED:
+            results[platform] = CandidateStatus.RESOLVABLE
+        elif status == ResolutionStatus.UNSATISFIABLE:
+            single_source.write_text(f"{requirement}\n", encoding="utf-8")
+            single_output = output_dir / f"{single_source.stem}.{platform}.lock.txt"
+            command = build_compile_command(
+                policy, single_source, single_output, platform=platform, cutoff=cutoff, no_deps=True
+            )
+            status = _run_candidate_compile(command, single_source, single_output, dependency.name, version, runner)
+            results[platform] = {
+                ResolutionStatus.RESOLVED: CandidateStatus.RESOLUTION,
+                ResolutionStatus.UNSATISFIABLE: CandidateStatus.COMPATIBILITY,
+                ResolutionStatus.INCONCLUSIVE: CandidateStatus.INCONCLUSIVE,
+            }[status]
+        else:
+            results[platform] = CandidateStatus.INCONCLUSIVE
+    return results
+
+
+def _discover_dependency(
+    dependency: DependencyEntry,
+    targets: dict[str, PlatformEvidence],
+    releases: dict[Version, datetime] | None,
+    audited_at: datetime,
+    cutoff: datetime,
+    probe: Callable[[Version], dict[str, CandidateStatus]],
+) -> AuditRow:
+    requirement = Requirement(dependency.raw)
+    applicable = [evidence for evidence in targets.values() if evidence["applicable"]]
+    locked, policy, frontier = (
+        sorted({version for evidence in applicable for version in evidence[key]}, key=Version)
+        for key in ("locked", "policy", "frontier")
+    )
+    latest = max((version for version, upload in (releases or {}).items() if upload <= audited_at), default=None)
+    cooled = [version for version, upload in (releases or {}).items() if upload < cutoff and upload <= audited_at]
+    latest_eligible = max(cooled, default=None)
+    within_policy = max((version for version in cooled if version in requirement.specifier), default=None)
+    outside_policy = (
+        latest_eligible if latest_eligible is not None and latest_eligible not in requirement.specifier else None
+    )
+    baseline_known = all(evidence["locked"] for evidence in applicable)
+    candidates: list[AuditCandidate] = []
+    candidate_versions: tuple[
+        tuple[Version | None, Literal["within-policy", "manifest-change"], Literal["policy", "frontier"]], ...
+    ] = (
+        (within_policy, "within-policy", "policy"),
+        (outside_policy, "manifest-change", "frontier"),
+    )
+    if locked and baseline_known:
+        oldest, newest = Version(locked[0]), Version(locked[-1])
+
+        def check(version: Version, kind: Literal["within-policy", "manifest-change"]) -> AuditCandidate:
+            platforms = probe(version)
+            statuses = set(platforms.values())
+            priority = (CandidateStatus.INCONCLUSIVE, CandidateStatus.COMPATIBILITY, CandidateStatus.RESOLUTION)
+            status = next((item for item in priority if item in statuses), CandidateStatus.RESOLVABLE)
+            return {
+                "version": str(version),
+                "kind": kind,
+                "change": classify_change(locked[0], str(version)),
+                "status": status,
+                "platforms": platforms,
+            }
+
+        for version, kind, view in candidate_versions:
+            if version is None or version < newest or version <= oldest:
+                continue
+            candidate = check(version, kind)
+            candidates.append(candidate)
+            if candidate["status"] == CandidateStatus.RESOLVABLE:
+                continue
+            common = set.intersection(*(set(map(Version, evidence[view])) for evidence in applicable))
+            fallback = max(
+                (
+                    older
+                    for older in common & set(cooled)
+                    if older >= newest
+                    and oldest < older < version
+                    and (older in requirement.specifier) == (kind == "within-policy")
+                ),
+                default=None,
+            )
+            if fallback is not None:
+                candidates.append(check(fallback, kind))
+
+    complete = (
+        baseline_known
+        and releases is not None
+        and all(candidate["status"] != CandidateStatus.INCONCLUSIVE for candidate in candidates)
+    )
+    actionable = [candidate for candidate in candidates if candidate["status"] == CandidateStatus.RESOLVABLE]
+    if not applicable:
+        classification = "outside-audit-platforms"
+    elif actionable:
+        classification = "update-within-policy" if actionable[0]["kind"] == "within-policy" else "blocked-by-policy"
+    elif not complete:
+        classification = "inconclusive"
+    elif candidates:
+        classification = candidates[0]["status"].value
+    elif not latest:
+        classification = "no-stable-release"
+    elif latest != latest_eligible and latest >= Version(locked[0]):
+        classification = "cooldown-hold"
+    else:
+        classification = "current"
+    return {
+        "name": dependency.name,
+        "scope": dependency.scope,
+        "constraint": dependency.raw,
+        "locked": locked,
+        "policy": policy,
+        "frontier": frontier,
+        "policy_change": _highest_change(tuple(locked), tuple(policy)).value,
+        "frontier_change": _highest_change(tuple(locked), tuple(frontier)).value,
+        "classification": classification,
+        "actionable": bool(actionable),
+        "complete": complete,
+        "release_index_checked": releases is not None,
+        "latest_release": str(latest) if latest is not None else None,
+        "latest_eligible": str(latest_eligible) if latest_eligible is not None else None,
+        "latest_within_policy": str(within_policy) if within_policy is not None else None,
+        "candidates": candidates,
+        "platforms": targets,
+    }
 
 
 def write_audit_report(
@@ -335,51 +606,34 @@ def write_audit_report(
     output_dir: Path,
     base_sha: str,
     cutoff: str,
+    audited_at: str,
     uv_version: str,
     python_version: str,
     platform: str,
     resolution_platforms: tuple[str, ...],
     input_hash: str,
-    dependencies: tuple[DependencyEntry, ...],
+    rows: list[AuditRow],
+    resolution: dict[str, dict[str, ResolutionStatus]],
     baseline_content: str,
     policy_content: str,
     frontier_content: str,
 ) -> tuple[Path, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    direct_names = {dependency.name for dependency in dependencies}
-    baseline_versions = extract_locked_versions(baseline_content, direct_names)
-    policy_versions = extract_locked_versions(policy_content, direct_names)
-    frontier_versions = extract_locked_versions(frontier_content, direct_names)
-
-    rows: list[AuditRow] = []
-    for dependency in sorted(dependencies, key=lambda item: item.name):
-        locked = baseline_versions.get(dependency.name, ())
-        policy = policy_versions.get(dependency.name, ())
-        frontier = frontier_versions.get(dependency.name, ())
-        classification = _classification(dependency, locked, policy, frontier)
-        rows.append(
-            {
-                "name": dependency.name,
-                "scope": dependency.scope,
-                "constraint": dependency.raw,
-                "locked": list(locked),
-                "policy": list(policy),
-                "frontier": list(frontier),
-                "policy_change": _highest_change(locked, policy).value,
-                "frontier_change": _highest_change(locked, frontier).value,
-                "classification": classification,
-                "actionable": classification in {"blocked-by-policy", "frontier-update", "update-within-policy"},
-            }
-        )
-
+    complete = all(row["complete"] for row in rows) and all(
+        ResolutionStatus.INCONCLUSIVE not in statuses.values() for statuses in resolution.values()
+    )
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "base_sha": base_sha,
         "cutoff": cutoff,
+        "audited_at": audited_at,
         "uv_version": uv_version,
         "python_version": python_version,
         "platform": platform,
         "resolution_platforms": list(resolution_platforms),
+        "complete": complete,
+        "release_index": PYPI_INDEX,
+        "resolution": resolution,
         "input_hash": input_hash,
         "dependencies": rows,
         "transitive": {
@@ -396,23 +650,52 @@ def write_audit_report(
         "# Dependency Frontier Report",
         "",
         f"- Base SHA: `{base_sha}`",
+        f"- Audited at: `{audited_at}`",
         f"- Cutoff: `{cutoff}`",
         f"- uv: `{uv_version}`",
         f"- Python/platform: `{python_version}` / `{platform}`",
         f"- Resolved platforms: `{', '.join(resolution_platforms)}`",
         f"- Input hash: `{input_hash}`",
+        f"- Evidence: {'complete' if complete else 'incomplete'}",
         "",
-        "| Package | Scope | Constraint | Locked | Policy | Frontier | Classification |",
-        "|---|---|---|---:|---:|---:|---|",
+        "| Package | Scope | Constraint | Locked | Policy solution | Unconstrained solution | PyPI stable | Cooled stable | Candidates | Classification |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         locked_display = ", ".join(row["locked"]) or "—"
         policy_display = ", ".join(row["policy"]) or "—"
         frontier_display = ", ".join(row["frontier"]) or "—"
+        candidates_display = (
+            "<br>".join(
+                f"{candidate['version']} ({candidate['kind']}, {candidate['status']})"
+                for candidate in row["candidates"]
+            )
+            or "—"
+        )
         markdown_lines.append(
             f"| {row['name']} | {row['scope']} | `{row['constraint']}` | {locked_display} | "
-            f"{policy_display} | {frontier_display} | {row['classification']} |"
+            f"{policy_display} | {frontier_display} | {row['latest_release'] or '—'} | "
+            f"{row['latest_eligible'] or '—'} | {candidates_display} | {row['classification']} |"
         )
+    for target, statuses in resolution.items():
+        markdown_lines.extend(
+            (
+                "",
+                f"- `{target}` policy resolution `{statuses['policy']}`, unconstrained resolution `{statuses['frontier']}`.",
+            )
+        )
+    for row in rows:
+        if not row["release_index_checked"]:
+            markdown_lines.append(f"- `{row['name']}` PyPI release metadata could not be read.")
+        for target, evidence in row["platforms"].items():
+            if evidence["applicable"] and not evidence["locked"]:
+                markdown_lines.append(f"- `{row['name']}` has no baseline version for `{target}`.")
+        for candidate in row["candidates"]:
+            for target, status in candidate["platforms"].items():
+                if status == CandidateStatus.INCONCLUSIVE:
+                    markdown_lines.append(
+                        f"- `{row['name']}=={candidate['version']}` could not be verified on `{target}`."
+                    )
     markdown_path.write_text("\n".join(markdown_lines) + "\n", encoding="utf-8")
     return json_path, markdown_path
 
@@ -425,6 +708,8 @@ def audit_project(
     base_sha: str,
     uv_version: str,
     runner: CommandRunner = _subprocess_runner,
+    release_lookup: ReleaseLookup = read_release_uploads,
+    audited_at: datetime | None = None,
 ) -> Path:
     pyproject_path = pyproject_path.resolve()
     project_dir = pyproject_path.parent
@@ -432,10 +717,17 @@ def audit_project(
     metadata = tomllib.loads(metadata_bytes.decode("utf-8"))
     required_uv = str(metadata["tool"]["uv"]["required-version"])
     if not SpecifierSet(required_uv).contains(uv_version, prereleases=True):
-        expected = required_uv.removeprefix("==")
-        raise RuntimeError(f"project requires uv {expected} ({required_uv}), got {uv_version}")
+        raise RuntimeError(f"project requires uv {required_uv}, got {uv_version}")
 
     policy, dependencies = load_project(pyproject_path)
+    if policy.allowed_source_builds:
+        raise ValueError("selective source-build allowlists are not supported by this uv invocation")
+    audited_at = audited_at or datetime.now(UTC)
+    cutoff_date = datetime.fromisoformat(cutoff)
+    if cutoff_date.tzinfo is None:
+        cutoff_date = cutoff_date.replace(tzinfo=UTC)
+    lock_path = project_dir / "uv.lock"
+    lock_bytes = lock_path.read_bytes()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     baseline_path = output_dir / "baseline.lock.txt"
@@ -443,6 +735,10 @@ def audit_project(
     frontier_input = output_dir / "frontier.in"
     policy_input.write_text(render_requirements_input(dependencies, unconstrained=False), encoding="utf-8")
     frontier_input.write_text(render_requirements_input(dependencies, unconstrained=True), encoding="utf-8")
+    constraints = None
+    if policy.constraints:
+        constraints = output_dir / "constraints.in"
+        constraints.write_text("\n".join(policy.constraints) + "\n", encoding="utf-8")
 
     runner(
         [
@@ -459,45 +755,99 @@ def audit_project(
         ],
         project_dir,
     )
-    policy_contents: list[str] = []
-    frontier_contents: list[str] = []
+    names = {dependency.name for dependency in dependencies}
+    baseline_content = baseline_path.read_text(encoding="utf-8")
+    environments = {
+        platform: _platform_environment(platform, policy.python_version) for platform in policy.resolution_platforms
+    }
+    baseline_versions = {
+        platform: extract_locked_versions(baseline_content, names, env) for platform, env in environments.items()
+    }
+    contents: dict[str, list[str]] = {"policy": [], "frontier": []}
+    resolution: dict[str, dict[str, ResolutionStatus]] = {}
+    versions: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {}
     for platform in policy.resolution_platforms:
         artifact_suffix = platform.replace("_", "-")
-        policy_lock = compile_candidate(
-            f"policy.{artifact_suffix}",
-            policy_input,
-            output_dir,
-            policy,
-            cutoff,
-            platform=platform,
-            runner=runner,
-        )
-        frontier_lock = compile_candidate(
-            f"frontier.{artifact_suffix}",
-            frontier_input,
-            output_dir,
-            policy,
-            cutoff,
-            platform=platform,
-            runner=runner,
-        )
-        policy_contents.append(policy_lock.read_text(encoding="utf-8"))
-        frontier_contents.append(frontier_lock.read_text(encoding="utf-8"))
-    lock_bytes = (project_dir / "uv.lock").read_bytes()
+        resolution[platform] = {}
+        versions[platform] = {}
+        for name, source in (("policy", policy_input), ("frontier", frontier_input)):
+            try:
+                lock = compile_candidate(
+                    f"{name}.{artifact_suffix}",
+                    source,
+                    output_dir,
+                    policy,
+                    cutoff,
+                    platform=platform,
+                    constraints=constraints,
+                    runner=runner,
+                )
+                content = lock.read_text(encoding="utf-8")
+                versions[platform][name] = extract_locked_versions(content, names, environments[platform])
+                contents[name].append(content)
+                resolution[platform][name] = ResolutionStatus.RESOLVED
+            except SolverConflict:
+                resolution[platform][name] = ResolutionStatus.UNSATISFIABLE
+                versions[platform][name] = {}
+            except OSError, RuntimeError, ValueError:
+                resolution[platform][name] = ResolutionStatus.INCONCLUSIVE
+                versions[platform][name] = {}
+
+    probe_dir = output_dir / "candidate-probes"
+    probe_dir.mkdir(exist_ok=True)
+
+    def discover(dependency: DependencyEntry) -> AuditRow:
+        requirement = Requirement(dependency.raw)
+        targets: dict[str, PlatformEvidence] = {
+            platform: {
+                "applicable": requirement.marker is None or requirement.marker.evaluate(env),
+                "locked": list(baseline_versions[platform].get(dependency.name, ())),
+                "policy": list(versions[platform]["policy"].get(dependency.name, ())),
+                "frontier": list(versions[platform]["frontier"].get(dependency.name, ())),
+            }
+            for platform, env in environments.items()
+        }
+        try:
+            releases = release_lookup(dependency.name)
+        except OSError, KeyError, TypeError, ValueError:
+            releases = None
+
+        def probe(version: Version) -> dict[str, CandidateStatus]:
+            return _probe_candidate(
+                dependency,
+                version,
+                dependencies,
+                targets,
+                policy=policy,
+                cutoff=cutoff,
+                output_dir=probe_dir,
+                constraints=constraints,
+                runner=runner,
+            )
+
+        return _discover_dependency(dependency, targets, releases, audited_at, cutoff_date, probe)
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        rows = list(executor.map(discover, sorted(dependencies, key=lambda dependency: dependency.name)))
+
+    if pyproject_path.read_bytes() != metadata_bytes or lock_path.read_bytes() != lock_bytes:
+        raise RuntimeError("project dependency inputs changed during the audit")
     input_hash = hashlib.sha256(metadata_bytes + b"\0" + lock_bytes).hexdigest()
     json_path, _ = write_audit_report(
         output_dir=output_dir,
         base_sha=base_sha,
         cutoff=cutoff,
+        audited_at=audited_at.isoformat().replace("+00:00", "Z"),
         uv_version=uv_version,
         python_version=policy.python_version,
         platform=policy.production_platform,
         resolution_platforms=policy.resolution_platforms,
         input_hash=input_hash,
-        dependencies=dependencies,
-        baseline_content=baseline_path.read_text(encoding="utf-8"),
-        policy_content="\n".join(policy_contents),
-        frontier_content="\n".join(frontier_contents),
+        rows=rows,
+        resolution=resolution,
+        baseline_content=baseline_content,
+        policy_content="\n".join(contents["policy"]),
+        frontier_content="\n".join(contents["frontier"]),
     )
     return json_path
 
@@ -521,10 +871,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    due = subparsers.add_parser("schedule-due", help="Return success on a fixed fourteen-day audit date")
-    due.add_argument("--date", default=date.today().isoformat())
-    due.add_argument("--epoch", default="2026-09-07")
-
     audit = subparsers.add_parser("audit", help="Resolve policy and unconstrained dependency frontiers")
     audit.add_argument("--project", type=Path, default=Path("pyproject.toml"))
     audit.add_argument("--output-dir", type=Path, default=Path("artifacts/dependency-frontier"))
@@ -536,21 +882,21 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.command == "schedule-due":
-        return 0 if is_schedule_due(date.fromisoformat(args.date), date.fromisoformat(args.epoch)) else 3
-
     policy, _ = load_project(args.project)
-    cutoff = args.cutoff or (datetime.now(UTC) - timedelta(days=policy.cooldown_days)).replace(
-        microsecond=0
-    ).isoformat().replace("+00:00", "Z")
+    audited_at = datetime.now(UTC).replace(microsecond=0)
+    cutoff = args.cutoff or (audited_at - timedelta(days=policy.cooldown_days)).isoformat().replace("+00:00", "Z")
     report = audit_project(
         pyproject_path=args.project,
         output_dir=args.output_dir,
         cutoff=cutoff,
         base_sha=args.base_sha or os.environ.get("GITHUB_SHA") or _git_sha(args.project.resolve().parent),
         uv_version=args.uv_version or _installed_uv_version(),
+        audited_at=audited_at,
     )
     print(report)
+    if not json.loads(report.read_text(encoding="utf-8"))["complete"]:
+        print(f"Dependency frontier evidence is incomplete. See {report.with_suffix('.md')}.", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import date
+import json
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
+from scripts import dependency_frontier
 from scripts.dependency_frontier import (
     ChangeKind,
     DependencyEntry,
     FrontierPolicy,
     LiveOutcome,
+    SolverConflict,
     TerminalStatus,
     audit_project,
     build_compile_command,
@@ -19,12 +24,10 @@ from scripts.dependency_frontier import (
     compile_candidate,
     determine_terminal_status,
     extract_locked_versions,
-    is_schedule_due,
     load_project,
     normalize_compiled_requirements,
     render_requirements_input,
     unconstrain_requirement,
-    write_audit_report,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +43,7 @@ def test_load_project_reads_explicit_policy_and_dependency_scopes() -> None:
         cooldown_days=7,
         allowed_source_builds=(),
         license_denylist=(),
+        constraints=("pyasn1>=0.6.5",),
     )
     assert {item.scope for item in dependencies} == {"production", "development"}
     assert any(item.name == "python-telegram-bot" and item.scope == "production" for item in dependencies)
@@ -117,15 +121,6 @@ def test_classify_change_is_conservative_for_pre_one_versions(
     current: str, candidate: str, expected: ChangeKind
 ) -> None:
     assert classify_change(current, candidate) is expected
-
-
-def test_schedule_due_uses_fixed_fourteen_day_windows_across_year_boundary() -> None:
-    epoch = date(2026, 12, 21)
-
-    assert is_schedule_due(date(2026, 12, 21), epoch)
-    assert not is_schedule_due(date(2026, 12, 28), epoch)
-    assert is_schedule_due(date(2027, 1, 4), epoch)
-    assert not is_schedule_due(date(2026, 12, 20), epoch)
 
 
 def test_normalize_compiled_requirements_ignores_headers_comments_and_order() -> None:
@@ -224,6 +219,8 @@ def test_compile_command_freezes_resolver_inputs_and_disallows_source_builds(tmp
         "highest",
         "--prerelease",
         "disallow",
+        "--default-index",
+        "https://pypi.org/simple",
         "--exclude-newer",
         "2026-08-22T10:30:00Z",
         "--python-version",
@@ -233,7 +230,8 @@ def test_compile_command_freezes_resolver_inputs_and_disallows_source_builds(tmp
         "--generate-hashes",
         "--no-header",
         "--no-annotate",
-        "--no-build",
+        "--only-binary",
+        ":all:",
         "--output-file",
         str(output),
     ]
@@ -289,31 +287,6 @@ def test_compile_candidate_keeps_the_first_reproducible_lock(tmp_path: Path) -> 
     assert not (tmp_path / "policy.repeat.lock.txt").exists()
 
 
-def test_report_never_presents_a_cooldown_downgrade_as_an_update(tmp_path: Path) -> None:
-    dependencies = (DependencyEntry.from_raw("production", "demo>=1,<3"),)
-
-    json_path, _ = write_audit_report(
-        output_dir=tmp_path,
-        base_sha="abc123",
-        cutoff="2026-08-22T10:30:00Z",
-        uv_version="0.12.6",
-        python_version="3.14",
-        platform="x86_64-manylinux_2_28",
-        resolution_platforms=("x86_64-manylinux_2_28",),
-        input_hash="deadbeef",
-        dependencies=dependencies,
-        baseline_content="demo==2.1\n",
-        policy_content="demo==2.0\n",
-        frontier_content="demo==2.0\n",
-    )
-
-    row = __import__("json").loads(json_path.read_text(encoding="utf-8"))["dependencies"][0]
-    assert row["policy_change"] == "downgrade"
-    assert row["frontier_change"] == "downgrade"
-    assert row["classification"] == "cooldown-hold"
-    assert row["actionable"] is False
-
-
 def test_extract_locked_versions_handles_markers_and_multiple_versions() -> None:
     content = """
     demo==1.9 ; python_version < '3.14'
@@ -324,50 +297,36 @@ def test_extract_locked_versions_handles_markers_and_multiple_versions() -> None
     assert extract_locked_versions(content, {"demo"}) == {"demo": ("1.9", "2.1")}
 
 
-def test_write_audit_report_distinguishes_policy_and_frontier_updates(tmp_path: Path) -> None:
-    dependencies = (DependencyEntry.from_raw("production", "demo>=1,<2"),)
+def test_release_index_evidence_uses_oldest_nonyanked_file_and_ignores_prereleases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = [
+        ("demo-2.0-py3-none-any.whl", False, "2026-08-02T09:15:00Z"),
+        ("demo-2.0.tar.gz", False, "2026-08-01T09:15:00Z"),
+        ("demo-2.0-cp314-cp314-win_amd64.whl", "broken", "2026-07-30T09:15:00Z"),
+        ("demo-2.1.tar.gz", "broken", "2026-08-03T09:15:00Z"),
+        ("demo-2.2rc1.tar.gz", False, "2026-08-03T09:15:00Z"),
+    ]
+    payload = {"files": [{"filename": name, "yanked": yanked, "upload-time": date} for name, yanked, date in files]}
+    monkeypatch.setattr(dependency_frontier, "urlopen", lambda request, timeout: BytesIO(json.dumps(payload).encode()))
 
-    json_path, markdown_path = write_audit_report(
-        output_dir=tmp_path,
-        base_sha="abc123",
-        cutoff="2026-08-22T10:30:00Z",
-        uv_version="0.12.6",
-        python_version="3.14",
-        platform="x86_64-manylinux_2_28",
-        resolution_platforms=("x86_64-manylinux_2_28", "x86_64-pc-windows-msvc"),
-        input_hash="deadbeef",
-        dependencies=dependencies,
-        baseline_content="demo==1.5\ntransitive==3\n",
-        policy_content="demo==1.9\ntransitive==4\n",
-        frontier_content="demo==2.1\ntransitive==5\n",
-    )
-
-    report = __import__("json").loads(json_path.read_text(encoding="utf-8"))
-    row = report["dependencies"][0]
-    assert row == {
-        "name": "demo",
-        "scope": "production",
-        "constraint": "demo<2,>=1",
-        "locked": ["1.5"],
-        "policy": ["1.9"],
-        "frontier": ["2.1"],
-        "policy_change": "minor",
-        "frontier_change": "major",
-        "classification": "blocked-by-policy",
-        "actionable": True,
-    }
-    assert report["resolution_platforms"] == ["x86_64-manylinux_2_28", "x86_64-pc-windows-msvc"]
-    assert report["transitive"] == {
-        "baseline_count": 2,
-        "policy_count": 2,
-        "frontier_count": 2,
-    }
-    markdown = markdown_path.read_text(encoding="utf-8")
-    assert "| demo | production | `demo<2,>=1` | 1.5 | 1.9 | 2.1 | blocked-by-policy |" in markdown
-    assert "abc123" in markdown
+    assert dependency_frontier.read_release_uploads("demo") == {Version("2.0"): datetime(2026, 8, 1, 9, 15, tzinfo=UTC)}
 
 
-def test_audit_project_is_read_only_and_writes_reproducible_artifacts(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("failure", "manifest_status", "complete"),
+    [
+        (None, "resolvable", True),
+        ("graph", "blocked-by-resolution", True),
+        ("wheel", "blocked-by-compatibility", True),
+        ("network", "inconclusive", False),
+        ("release-index", "resolvable", False),
+        ("latest-policy-wheel", "resolvable", True),
+    ],
+)
+def test_audit_project_reports_independent_candidates_and_keeps_inputs_read_only(
+    tmp_path: Path, failure: str | None, manifest_status: str, complete: bool
+) -> None:
     project = tmp_path / "project"
     project.mkdir()
     pyproject = project / "pyproject.toml"
@@ -377,7 +336,7 @@ def test_audit_project_is_read_only_and_writes_reproducible_artifacts(tmp_path: 
         name = "demo-app"
         version = "0.0.0"
         requires-python = ">=3.14,<3.15"
-        dependencies = ["demo>=1,<2"]
+        dependencies = ["demo[fast]>=1,<2", "linux-demo>=1; sys_platform != 'win32'"]
 
         [dependency-groups]
         dev = ["pytest>=9,<10"]
@@ -385,6 +344,7 @@ def test_audit_project_is_read_only_and_writes_reproducible_artifacts(tmp_path: 
         [tool.uv]
         package = false
         required-version = "==0.12.6"
+        constraint-dependencies = ["peer>=1"]
 
         [tool.dependency-frontier]
         python-version = "3.14"
@@ -402,17 +362,54 @@ def test_audit_project_is_read_only_and_writes_reproducible_artifacts(tmp_path: 
     output_dir = tmp_path / "artifacts"
     compile_counts = {"policy": 0, "frontier": 0}
     resolved_platforms: set[str] = set()
+    linux, windows = "x86_64-manylinux_2_28", "x86_64-pc-windows-msvc"
 
     def runner(command: list[str], cwd: Path) -> None:
         output = Path(command[command.index("--output-file") + 1])
         if command[1:3] == ["export", "--locked"]:
-            output.write_text("demo==1.5\npytest==9.0\n", encoding="utf-8")
+            output.write_text(
+                "demo==1.5; sys_platform != 'win32'\ndemo==1.6; sys_platform == 'win32'\n"
+                "linux-demo==2.1; sys_platform != 'win32'\npytest==9.0\n",
+                encoding="utf-8",
+            )
             return
-        name = "frontier" if "frontier.in" in command[3] else "policy"
-        compile_counts[name] += 1
-        resolved_platforms.add(command[command.index("--python-platform") + 1])
-        version = "2.1" if name == "frontier" else "1.9"
-        output.write_text(f"demo=={version}\npytest==9.1\n", encoding="utf-8")
+        source = Path(command[3])
+        platform = command[command.index("--python-platform") + 1]
+        if "--no-deps" in command:
+            assert "--constraints" not in command
+            if failure in {"wheel", "latest-policy-wheel"}:
+                raise SolverConflict("no wheel for target")
+            assert source.read_text(encoding="utf-8") == "demo[fast]==2.1\n"
+            output.write_text("demo==2.1\n", encoding="utf-8")
+            return
+        assert Path(command[command.index("--constraints") + 1]).read_text(encoding="utf-8") == "peer>=1\n"
+        if source.stem in compile_counts:
+            compile_counts[source.stem] += 1
+            resolved_platforms.add(platform)
+            linux_demo = "linux-demo==2.0\n" if platform == linux else ""
+            output.write_text(f"demo==1.9\n{linux_demo}pytest==9.1\n", encoding="utf-8")
+            return
+        source_content = source.read_text(encoding="utf-8")
+        if source_content.startswith("demo[fast]==1.9.1\n"):
+            raise SolverConflict("exact in-policy candidate has no wheel")
+        assert source_content.startswith("demo[fast]==2.1\nlinux-demo")
+        if platform == windows:
+            if failure in {"graph", "wheel"}:
+                raise SolverConflict("exact candidate has no solution")
+            if failure == "network":
+                raise RuntimeError("dependency resolver timed out")
+        output.write_text("demo==2.1\npytest==9.1\n", encoding="utf-8")
+
+    def releases(name: str) -> dict[Version, datetime]:
+        if failure == "release-index" and name == "pytest":
+            raise OSError("release index unavailable")
+        versions = {"demo": ("1.9", "2.1"), "linux-demo": ("2.0",), "pytest": ("9.1",)}
+        results = {Version(version): datetime(2026, 8, 21, tzinfo=UTC) for version in versions[name]}
+        if name in {"demo", "linux-demo"}:
+            results[Version("2.2" if name == "demo" else "2.1")] = datetime(2026, 8, 24, tzinfo=UTC)
+        if name == "demo" and failure == "latest-policy-wheel":
+            results[Version("1.9.1")] = datetime(2026, 8, 21, tzinfo=UTC)
+        return results
 
     report = audit_project(
         pyproject_path=pyproject,
@@ -421,15 +418,105 @@ def test_audit_project_is_read_only_and_writes_reproducible_artifacts(tmp_path: 
         base_sha="abc123",
         uv_version="0.12.6",
         runner=runner,
+        release_lookup=releases,
+        audited_at=datetime(2026, 8, 29, tzinfo=UTC),
     )
 
     assert report == output_dir / "dependency-frontier.json"
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["complete"] is complete
+    assert data["audited_at"] == "2026-08-29T00:00:00Z"
+    rows = {row["name"]: row for row in data["dependencies"]}
+    assert rows.keys() == {"demo", "linux-demo", "pytest"}
+    assert rows["demo"]["platforms"][linux]["locked"] == ["1.5"]
+    assert rows["demo"]["platforms"][windows]["locked"] == ["1.6"]
+    assert rows["demo"]["latest_release"] == "2.2"
+    assert rows["demo"]["latest_eligible"] == "2.1"
+    assert rows["demo"]["classification"] == "update-within-policy"
+    if failure == "latest-policy-wheel":
+        unavailable, *candidates = rows["demo"]["candidates"]
+        assert unavailable["version"] == "1.9.1"
+        assert unavailable["status"] == "blocked-by-compatibility"
+    else:
+        candidates = rows["demo"]["candidates"]
+    assert [(item["version"], item["kind"], item["status"]) for item in candidates] == [
+        ("1.9", "within-policy", "resolvable"),
+        ("2.1", "manifest-change", manifest_status),
+    ]
+    assert candidates[1]["platforms"] == {linux: "resolvable", windows: manifest_status}
+    assert rows["linux-demo"]["platforms"][windows]["applicable"] is False
+    assert rows["linux-demo"]["policy_change"] == "downgrade"
+    assert rows["linux-demo"]["classification"] == "cooldown-hold"
+    assert rows["linux-demo"]["actionable"] is False
+    if failure == "release-index":
+        assert rows["pytest"]["classification"] == "inconclusive"
+    markdown = (output_dir / "dependency-frontier.md").read_text(encoding="utf-8")
+    assert f"2.1 (manifest-change, {manifest_status})" in markdown
+    if failure == "release-index":
+        assert "PyPI release metadata could not be read" in markdown
+    if failure == "network":
+        assert "could not be verified on" in markdown
     assert compile_counts == {"policy": 4, "frontier": 4}
-    assert resolved_platforms == {"x86_64-manylinux_2_28", "x86_64-pc-windows-msvc"}
-    assert (output_dir / "policy.in").read_text(encoding="utf-8") == "demo<2,>=1\npytest<10,>=9\n"
-    assert (output_dir / "frontier.in").read_text(encoding="utf-8") == "demo\npytest\n"
+    assert resolved_platforms == {linux, windows}
+    assert (output_dir / "policy.in").read_text(encoding="utf-8") == (
+        'demo[fast]<2,>=1\nlinux-demo>=1; sys_platform != "win32"\npytest<10,>=9\n'
+    )
+    assert (output_dir / "frontier.in").read_text(encoding="utf-8") == (
+        'demo[fast]\nlinux-demo; sys_platform != "win32"\npytest\n'
+    )
     assert pyproject.read_bytes() == original_pyproject
     assert (project / "uv.lock").read_bytes() == original_lock
+
+
+def test_audit_retains_common_upgrade_when_platform_locks_differ() -> None:
+    targets = {
+        "linux": {"applicable": True, "locked": ["1.5"], "policy": ["1.6"], "frontier": ["1.7"]},
+        "windows": {"applicable": True, "locked": ["1.6"], "policy": ["1.6"], "frontier": ["1.7"]},
+    }
+    day = datetime(2026, 8, 1, tzinfo=UTC)
+
+    def probe(version: Version) -> dict[str, dependency_frontier.CandidateStatus]:
+        status = (
+            dependency_frontier.CandidateStatus.COMPATIBILITY
+            if version == Version("1.8")
+            else dependency_frontier.CandidateStatus.RESOLVABLE
+        )
+        return dict.fromkeys(targets, status)
+
+    row = dependency_frontier._discover_dependency(
+        DependencyEntry.from_raw("production", "demo<1.7"),
+        targets,
+        dict.fromkeys(map(Version, ("1.6", "1.7", "1.8")), day),
+        datetime(2026, 8, 20, tzinfo=UTC),
+        datetime(2026, 8, 13, tzinfo=UTC),
+        probe,
+    )
+    assert row["actionable"] is True
+    assert [(item["version"], item["kind"], item["status"]) for item in row["candidates"]] == [
+        ("1.6", "within-policy", "resolvable"),
+        ("1.8", "manifest-change", "blocked-by-compatibility"),
+        ("1.7", "manifest-change", "resolvable"),
+    ]
+
+
+@pytest.mark.parametrize(("complete", "exit_code"), [(True, 0), (False, 1)])
+def test_audit_cli_reports_incomplete_evidence_as_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], complete: bool, exit_code: int
+) -> None:
+    report = tmp_path / "dependency-frontier.json"
+    report.write_text(json.dumps({"complete": complete}), encoding="utf-8")
+    monkeypatch.setattr(dependency_frontier, "audit_project", lambda **kwargs: report)
+
+    assert (
+        dependency_frontier.main(
+            ["audit", "--project", str(ROOT / "pyproject.toml"), "--base-sha", "abc123", "--uv-version", "0.13.5"]
+        )
+        == exit_code
+    )
+    stdout, stderr = capsys.readouterr()
+    assert str(report) in stdout
+    if not complete:
+        assert str(report.with_suffix(".md")) in stderr
 
 
 @pytest.mark.parametrize("uv_version", ["0.11.0", "0.12.6", "0.12.18"])
@@ -437,7 +524,7 @@ def test_audit_project_rejects_a_mismatched_uv_version_before_resolution(tmp_pat
     pyproject = ROOT / "pyproject.toml"
     commands: list[list[str]] = []
 
-    with pytest.raises(RuntimeError, match="requires uv 0.13.5"):
+    with pytest.raises(RuntimeError, match=r"requires uv (?:==|>=)0\.13\.5"):
         audit_project(
             pyproject_path=pyproject,
             output_dir=tmp_path,

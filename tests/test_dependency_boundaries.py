@@ -13,7 +13,7 @@ from io import BytesIO
 
 import asyncpg
 import geonamescache
-import httpx
+import httpx2 as httpx
 import pypdf
 import pytest
 import structlog

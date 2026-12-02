@@ -5,7 +5,7 @@ import json
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 from google import genai
 from google.genai import types
@@ -68,7 +68,10 @@ async def test_current_speech_uses_actual_sdk_metadata_pcm_and_storage_opt_out(i
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
-        client = genai.Client(api_key="offline-test-key", http_options=types.HttpOptions(httpx_async_client=transport))
+        client = genai.Client(
+            api_key="offline-test-key",
+            http_options=types.HttpOptions(api_version="v1beta", httpx_async_client=transport),
+        )
         monkeypatch.setattr(tts, "get_cached_genai_client", lambda _: client)
         try:
             kwargs = {"model_name": model} if model is not None else {}
@@ -731,3 +734,4 @@ async def test_sdk_never_retries_beneath_tts_quota_accounting(isolated_speech, m
                 client.close()
     assert len(requests) == 2
     assert sum(request.url.path.endswith(":countTokens") for request in requests) == 1
+    assert all(request.url.path.startswith("/v1beta/") for request in requests)

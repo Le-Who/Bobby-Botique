@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
+import httpx2
 
 from app.circuit_breaker import get_circuit_breaker
 
@@ -41,13 +42,16 @@ _RETRYABLE_TYPES = (
     httpx.TimeoutException,
     httpx.NetworkError,
     httpx.RemoteProtocolError,
+    httpx2.TimeoutException,
+    httpx2.NetworkError,
+    httpx2.RemoteProtocolError,
 )
 _RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def is_retryable_exception(exc: Exception) -> bool:
     """Type-aware retryability check: known transient types + text scan."""
-    if isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
         return exc.response.status_code in _RETRYABLE_HTTP_STATUSES
     if isinstance(exc, _RETRYABLE_TYPES):
         return True

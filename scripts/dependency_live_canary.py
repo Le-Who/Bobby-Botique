@@ -212,7 +212,7 @@ async def probe_gemini(config: CanaryConfig, run_id: str) -> dict[str, Any]:
     del run_id
     client = genai.Client(
         api_key=config.gemini_api_key,
-        http_options=types.HttpOptions(timeout=int(config.timeout_seconds * 1000)),
+        http_options=types.HttpOptions(api_version="v1beta", timeout=int(config.timeout_seconds * 1000)),
     )
     cleanup_error: Exception | None = None
     primary_error: Exception | None = None

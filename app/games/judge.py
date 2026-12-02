@@ -27,6 +27,7 @@ import time
 from typing import Any, Literal
 
 import httpx
+import httpx2
 from pydantic import BaseModel, Field, ValidationError
 
 from app.games.ai_budget import (
@@ -1071,7 +1072,7 @@ async def _generate_judgement(
                         validation,
                     )
                     retryable = code in (408, 429, 500, 502, 503, 504) or isinstance(
-                        exc, (TimeoutError, ConnectionError, httpx.TransportError, ValueError)
+                        exc, (TimeoutError, ConnectionError, httpx.TransportError, httpx2.TransportError, ValueError)
                     )
                     if not retryable:
                         return None

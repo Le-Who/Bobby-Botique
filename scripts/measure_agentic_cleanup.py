@@ -38,7 +38,7 @@ def load_agentic(baseline: str | None) -> ModuleType:
 
 
 async def trial(baseline: str | None, runs: int, *, measure_memory: bool) -> dict:
-    import httpx
+    import httpx2 as httpx
     import psutil
     from google import genai
     from google.genai import types
@@ -121,7 +121,7 @@ async def trial(baseline: str | None, runs: int, *, measure_memory: bool) -> dic
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
         client = genai.Client(
             api_key="offline-benchmark-key",
-            http_options=types.HttpOptions(httpx_async_client=http_client),
+            http_options=types.HttpOptions(api_version="v1beta", httpx_async_client=http_client),
         )
         agentic.get_cached_genai_client = lambda key: client
         agentic.reserve_gemini_key_usage = reserve

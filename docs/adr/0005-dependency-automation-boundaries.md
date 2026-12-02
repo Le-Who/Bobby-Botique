@@ -4,17 +4,22 @@
 
 ## Separate exact scheduling and upgrade risk
 
-Dependabot's cron parser uses the Fugit weekday modulo extension for a
-fourteen-day cadence across month boundaries. The independent frontier audit
-uses a weekly UTC wakeup and checks eligibility against a fixed epoch. Manual
-dispatch bypasses the date gate. The schedules serve different jobs. Dependabot
-proposes dependency updates, and the frontier audit measures what the manifest
-and resolver would allow before changing the production dependency graph.
+The frontier audit and Python Dependabot jobs run every Monday UTC. Maintain the
+Docker base on its existing fourteen-day cadence through Dependabot's Fugit
+weekday modulo. Dependabot proposes dependency pull requests. The audit records
+how the current lock and manifest compare with package index releases after a
+seven-day cooldown, and tests candidate resolution for Linux and Windows.
+Manual dispatch provides a fresh audit between scheduled runs.
 
-The grouped Python updates are limited to minor and patch releases. Current
-pre-1.0 dependencies are excluded from the group because a minor update can
-break callers before the dependency's stable release. Evaluate those updates
-individually.
+A complete audit of the current default branch maintains one open issue while
+resolvable candidates need review. A complete audit with no actionable findings
+closes the issue. A later actionable audit opens a new issue. Reviewers can use
+the report to decide whether to update the lock or change a manifest constraint.
+
+Group eligible Python minor and patch releases. Review provider SDKs and
+pre-1.0 packages in individual pull requests. A minor release can change a
+pre-1.0 interface, and provider releases can change API defaults, request
+serialization, or retry behavior even when the dependency still resolves.
 
 Use canonical package names in `pyproject.toml`. Dependabot's uv updater has
 failed to rewrite a manifest requirement when its case differs from the
@@ -28,15 +33,23 @@ See also [the uv updater's name-matching issue](https://github.com/dependabot/de
 
 ## Toolchain boundaries
 
-The bot image installs the exact production graph from `uv.lock`. Redis
-maintenance runs on the Ubuntu host, so its Ruff target is Python 3.12 while
-the bot targets Python 3.14. Ruff formatting is scoped to code. External review
-bundles and Markdown keep their own review and encoding checks.
+The bot image installs the exact production graph from `uv.lock`. Local
+reproduction, CI, and the bot image use uv 0.13.5. The manifest accepts uv 0.13.5
+or later so Dependabot can resolve with its bundled uv. Redis maintenance runs on
+the Ubuntu host, so its Ruff target is Python 3.12 while the bot targets Python
+3.14. Ruff formatting is scoped to code. External review bundles and Markdown
+keep their own review and encoding checks.
 
-The Google Gen AI SDK's lower bound is 2.25.0 because current TTS requests
-send the Interactions API's speech metadata. Earlier tested serialization lost
-the speech annotation. Keep both the lower bound and the actual-SDK transport
-regressions when changing that dependency. [TTS runtime controls](../runtime-controls.md)
+The Google Gen AI SDK range starts at the tested 3.6.1 release and stops before
+4.0. The Gemini Developer API client explicitly selects `v1beta` for preview
+models and API features because version 3 of the SDK defaults to `v1`. The
+provider tests use the SDK's default HTTPX2 transport and check both speech
+request serialization and the number of paid request attempts. [Google Gen AI SDK 3.0.0 release](https://github.com/googleapis/python-genai/releases/tag/v3.0.0), [TTS runtime controls](../runtime-controls.md)
+
+The OpenAI SDK range starts at 3.59.0, tested with the actual SDK's Responses API
+request and streaming paths. The upper bound of 4.0 reserves the next major
+upgrade for review. The lockfile records the exact version installed in
+production. [OpenAI SDK 3.59.0 release](https://github.com/openai/openai-python/releases/tag/v3.59.0)
 
 Ruff leaves guarded imports in place. Some configuration failures occur before
 logging is configured, so the startup error path uses standard output.

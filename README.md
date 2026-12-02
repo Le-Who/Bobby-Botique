@@ -717,7 +717,7 @@ Exports and third-party published copies are outside automatic local erasure.
 
 ## Dependency maintenance
 
-`pyproject.toml` is the only manually edited dependency manifest and `uv.lock` is the committed exact graph. Use the pinned tool version for every lock operation:
+`pyproject.toml` declares the supported dependency ranges and requires uv 0.13.5 or later so Dependabot can use its bundled uv. `uv.lock` records the exact graph. Use uv 0.13.5 for local reproduction, as CI and the production build do.
 
 ```bash
 python -m pip install "uv==0.13.5"
@@ -726,7 +726,19 @@ uv sync --locked
 uv run --locked python scripts/dependency_frontier.py audit
 ```
 
-The `Dependency Frontier Audit` workflow wakes weekly but a fixed UTC epoch gate permits scheduled resolution only every 14 days; a manual dispatch runs immediately. It resolves the policy-constrained and unconstrained stable frontiers twice for Linux production and Windows development with a seven-day release cooldown. Its report is discovery evidence, not proof of compatibility. Dependabot groups post-1.0 patch/minor updates, while major and current `0.x` updates remain separate and are never auto-merged.
+GitHub schedules `Dependency Frontier Audit` every Monday at 05:23 UTC. You can also dispatch it from the Actions tab. The report gives the actual audit time and the separate release cutoff seven days earlier. It checks resolvability for Linux production and Windows development and shows which candidates fit the manifest and which require a manifest change. An eligible release can still lack a compatible wheel or conflict with other dependencies. Dependency pull requests still need all required checks. [GitHub Actions schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+A complete audit of the current default branch updates the open frontier issue with the latest actionable candidates. When a complete audit finds none, the workflow records that result in the issue and closes it. New findings after closure open a new issue. An incomplete audit reports its missing evidence in Actions. [Frontier workflow](.github/workflows/dependency-frontier.yml)
+
+Dependabot checks Python dependencies every Monday at 08:00 UTC and the Docker base every two weeks. Both use a seven-day cooldown. Dependabot groups low-risk Python minor and patch updates. Major updates, provider SDKs, and packages still at `0.x` receive individual review. Dependency pull requests require manual merge. [Dependabot configuration](.github/dependabot.yml)
+
+### Find a pull request for an audit candidate
+
+1. Search open pull requests for the package, including the changes in any grouped Dependabot PR.
+2. If there is no PR, open **Insights → Dependency graph → Dependabot → Recent update jobs** for the root uv manifest. Open the latest version-update log and search for the package. Check whether Dependabot hit the cooldown, a resolver conflict, or the open PR limit. For `tool_version_not_supported`, compare the uv version in the log with `[tool.uv].required-version` in `pyproject.toml`. After you address a blocker, use **Check for updates**. [GitHub's guide to Dependabot job logs](https://docs.github.com/en/code-security/how-tos/view-and-interpret-data/view-dependabot-logs)
+3. To prepare a manual PR for a candidate under **Review manifest changes**, review the upstream release notes and adjust the constraint in `pyproject.toml` if you accept the change. For either candidate type, run `uv lock --upgrade-package 'PACKAGE==VERSION'` with the audited package and version. Follow it with `uv lock --check` and `uv sync --locked`. Link the audit issue in the PR so reviewers can see the candidate evidence.
+
+### Check a dependency change against live services
 
 The manual `Dependency Live Canary` workflow accepts a same-repository dependency PR that changes only `pyproject.toml` and `uv.lock`. Before the protected job is entered, an unprivileged job rejects non-PyPI/direct sources, disables source builds, installs both locked graphs, and verifies exact environment parity. Both checkouts discard persisted Git credentials. The protected job repeats the wheel-only locked installation without secrets; dedicated credentials exist only in the probe step. The `dependency-canary` GitHub Environment must require a reviewer and provide dedicated, low-quota credentials:
 

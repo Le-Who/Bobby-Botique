@@ -542,15 +542,21 @@ guards direct callers, including the explicitly invoked smoke tool.
 
 ## Build, CI and deployment
 
-`pyproject.toml` requires Python `>=3.14,<3.15` and uv 0.13.5; `uv.lock` fixes the
-graph. The production Dockerfile uses a digest-pinned Python 3.14 slim image,
-locked non-dev dependencies, ffmpeg and a non-root application user.
+`pyproject.toml` requires Python `>=3.14,<3.15` and uv `>=0.13.5`. `uv.lock` fixes
+the dependency graph. CI and the production Dockerfile install uv 0.13.5. The
+production Dockerfile uses a digest-pinned Python 3.14 slim image, locked non-dev
+dependencies, ffmpeg, and a non-root application user.
 
 `.github/workflows/ci.yml` defines the required lint/format/documentation, Mypy,
 unit/E2E, serial PostgreSQL/Redis integration, Chromium and offline production
 container checks. Independent jobs run in parallel, dependencies use a
 lockfile-keyed uv cache, and CI/deploy image builds share a BuildKit cache.
 Unit/E2E excludes browser-marked tests, which the Chromium suite requires.
+The weekly dependency frontier audit resolves candidate graphs outside CI and
+tracks actionable findings in a GitHub issue. Dependabot proposes dependency
+pull requests on its own schedule. The issue and the pull requests use the same
+manifest and lockfile. [Dependency maintenance](../README.md#dependency-maintenance)
+
 `ci-advisory.yml` runs on the same pushes and PRs and retains production
 dependency audit/SBOM/license evidence and private-stack validation. Advisory
 failures remain visible without delaying

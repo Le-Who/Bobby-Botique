@@ -6,6 +6,7 @@ import tomllib
 from pathlib import Path
 
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -23,6 +24,7 @@ EXPECTED_PRODUCTION = {
     "geonamescache",
     "google-genai",
     "httpx",
+    "httpx2",
     "hypercorn",
     "orjson",
     "pillow",
@@ -34,21 +36,27 @@ EXPECTED_PRODUCTION = {
     "quart",
     "redis",
     "structlog",
+    "tenacity",
     "tzdata",
     "uvloop",
+    "werkzeug",
 }
 
 EXPECTED_DEV = {
+    "itsdangerous",
+    "jinja2",
     "mypy",
     "packaging",
     "pip-audit",
     "pre-commit",
+    "pygments",
     "pytest",
     "pytest-asyncio",
     "pytest-cov",
     "pytest-timeout",
     "pytest-xdist",
     "python-dotenv",
+    "pyyaml",
     "ruff",
 }
 
@@ -92,15 +100,21 @@ def test_direct_dependency_names_are_canonical_for_dependabot_replacement() -> N
         assert name == canonicalize_name(name), f"Dependabot cannot reliably replace {name!r} in pyproject.toml"
 
 
-def test_frontier_trial_dependencies_use_the_validated_major_ranges() -> None:
+def test_core_dependencies_use_the_validated_major_ranges() -> None:
     metadata = _metadata()
     requirements = {Requirement(item).name: Requirement(item) for item in metadata["project"]["dependencies"]}
 
     google_range = requirements["google-genai"].specifier
     structlog_range = requirements["structlog"].specifier
-    assert Version("2.25.0") in google_range
-    assert Version("2.24.99") not in google_range
-    assert Version("3.0.0") not in google_range
+    assert Version("3.6.1") in google_range
+    assert Version("3.7.0") in google_range
+    assert Version("3.6.0") not in google_range
+    assert Version("4.0.0") not in google_range
+    openai_range = requirements["openai"].specifier
+    assert Version("3.59.0") in openai_range
+    assert Version("3.60.0") in openai_range
+    assert Version("3.58.0") not in openai_range
+    assert Version("4.0.0") not in openai_range
     assert Version("26.1.0") in structlog_range
     assert Version("26.0.99") not in structlog_range
     assert Version("27.0.0") not in structlog_range
@@ -111,7 +125,7 @@ def test_uv_and_frontier_policy_are_explicit() -> None:
     metadata = _metadata()
 
     assert metadata["tool"]["uv"]["package"] is False
-    assert metadata["tool"]["uv"]["required-version"] == "==0.13.5"
+    assert SpecifierSet(metadata["tool"]["uv"]["required-version"]) == SpecifierSet(">=0.13.5")
     assert metadata["tool"]["dependency-frontier"] == {
         "python-version": "3.14",
         "production-platform": "x86_64-manylinux_2_28",

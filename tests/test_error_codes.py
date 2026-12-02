@@ -16,6 +16,7 @@ These tests verify behavior (observable transformations) not implementation deta
 
 import asyncpg
 import httpx
+import httpx2
 import pytest
 from telegram.error import BadRequest, RetryAfter, TimedOut
 from telegram.error import NetworkError as TelegramNetworkError
@@ -173,6 +174,9 @@ def test_empty_timeout_exception_retains_timeout_classification(exception_type):
         (httpx.ReadTimeout, ("",), ErrorCode.TIMEOUT),
         (httpx.ConnectError, ("",), ErrorCode.NETWORK),
         (httpx.RemoteProtocolError, ("",), ErrorCode.NETWORK),
+        (httpx2.ReadTimeout, ("",), ErrorCode.TIMEOUT),
+        (httpx2.ConnectError, ("",), ErrorCode.NETWORK),
+        (httpx2.RemoteProtocolError, ("",), ErrorCode.NETWORK),
         (TimedOut, (), ErrorCode.TIMEOUT),
         (TelegramNetworkError, ("",), ErrorCode.NETWORK),
         (BadRequest, ("synthetic rejected request",), ErrorCode.INVALID_REQUEST),
