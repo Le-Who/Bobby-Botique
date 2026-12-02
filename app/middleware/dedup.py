@@ -66,7 +66,7 @@ async def is_duplicate_request(
     user_hashes[request_hash] = now
 
     if len(user_hashes) > _MAX_TRACKED_PER_USER:
-        oldest_hash = min(user_hashes, key=user_hashes.get)  # type: ignore[arg-type]
+        oldest_hash = min(user_hashes, key=user_hashes.__getitem__)
         del user_hashes[oldest_hash]
 
     return False

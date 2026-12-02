@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 async def _noop_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """No-op callback for decorative buttons (e.g. confirmed feedback indicator)."""
-    await update.callback_query.answer()
+    if (query := update.callback_query) is not None:
+        await query.answer()
 
 
 async def feedback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

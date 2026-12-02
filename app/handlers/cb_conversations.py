@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 
 from app import state
 from app.handlers import menus
+from app.handlers.callback_input import callback_argument, callback_integer, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.metrics import role_conv_metrics
 from app.repos.conversations import (
@@ -73,10 +74,14 @@ async def send_conversation_selection(
 
 async def conv_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Обработка пагинации списка бесед"""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    page = int(query.data.split(":")[1])
+    page = callback_integer(callback_argument(query))
+    if page is None:
+        return
     user_id = query.from_user.id
 
     text, parse_mode, reply_markup = await menus.get_conversations_menu_content(user_id, page)
@@ -89,8 +94,9 @@ async def conv_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def conv_switch_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Переключение на беседу"""
-    query = update.callback_query
-    assert query is not None
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     await send_conversation_selection(
         query,
@@ -102,7 +108,7 @@ async def conv_switch_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def conv_switch_to_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Переключение на конкретную беседу"""
-    query = update.callback_query
+    query = await editable_callback(update)
     if query is None:
         return
     conv_id = _scoped_conversation_id(query, "conv_switch_to")
@@ -147,8 +153,9 @@ async def conv_switch_to_callback(update: Update, context: ContextTypes.DEFAULT_
 
 async def conv_rename_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Переименование беседы"""
-    query = update.callback_query
-    assert query is not None
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     await send_conversation_selection(
         query,
@@ -160,8 +167,9 @@ async def conv_rename_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def conv_delete_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Удаление беседы"""
-    query = update.callback_query
-    assert query is not None
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     await send_conversation_selection(
         query,
@@ -173,10 +181,14 @@ async def conv_delete_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def conv_delete_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Спрашивает подтверждение удаления беседы"""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    conv_id = int(query.data.split(":")[1])
+    conv_id = callback_integer(callback_argument(query))
+    if conv_id is None:
+        return
 
     keyboard = [
         [InlineKeyboardButton("✅ Да, удалить", callback_data=f"conv_delete_confirm:{conv_id}")],
@@ -196,11 +208,15 @@ async def conv_rename_ask_callback(update: Update, context: ContextTypes.DEFAULT
     """Спрашивает новое название беседы"""
     from app.handlers.interaction_work import begin_text_input_intent, bind_context_text_input, prepare_text_input
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
+    conv_id = callback_integer(callback_argument(query))
+    if conv_id is None:
+        await query.answer()
+        return
     input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
-
-    conv_id = int(query.data.split(":")[1])
 
     if not await prepare_text_input(
         query.from_user.id, query.message, query.answer, context.user_data, input_intent=input_intent
@@ -221,13 +237,14 @@ async def conv_rename_ask_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def conv_rename_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Отмена переименования"""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer("❌ Переименование отменено")
 
     if context.user_data is not None:
         context.user_data.pop("rename_conv_id", None)
 
-    assert query is not None
     await send_conversation_selection(
         query,
         query.from_user.id,
@@ -238,7 +255,7 @@ async def conv_rename_cancel_callback(update: Update, context: ContextTypes.DEFA
 
 async def conv_delete_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Подтверждение удаления беседы"""
-    query = update.callback_query
+    query = await editable_callback(update)
     if query is None:
         return
 
@@ -287,7 +304,9 @@ def _scoped_conversation_id(query, expected_action: str) -> int | None:
 
 async def conv_delete_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Отмена удаления беседы"""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
 
     text, parse_mode, reply_markup = await menus.get_conversations_menu_content(query.from_user.id, 1)
     await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
@@ -297,7 +316,9 @@ async def conv_delete_cancel_callback(update: Update, context: ContextTypes.DEFA
 @admin_only
 async def refresh_metrics_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Refreshes the metrics dashboard."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
 
     try:
         text = await menus.get_metrics_content()

@@ -298,6 +298,9 @@ async def send_daily_menu_for_user(
 
         await daily_trivia_command(update, context)
         return
+    chat = update.effective_chat
+    if chat is None:
+        return
     await repo.record_player_activity(user_id, event="daily_played")
     is_subscribed = bool(pref and pref.get("is_subscribed"))
     now = datetime.now(tz=UTC)
@@ -325,7 +328,7 @@ async def send_daily_menu_for_user(
         return
     await _send_daily_entry_message(
         context.bot,
-        chat_id=update.effective_chat.id,
+        chat_id=chat.id,
         user_id=user_id,
         puzzle_date=today,
         caption=_manual_daily_prompt_caption(),

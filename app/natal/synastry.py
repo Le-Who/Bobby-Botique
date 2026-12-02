@@ -80,6 +80,7 @@ async def _partner_chart(birth: BirthInput) -> tuple[PartnerChart, dict[str, tup
         resolved = await resolve_birth_data(birth, geocoder_provider="local")
         chart = await calculate_chart(resolved)
         timezone = resolved.timezone
+    samples: dict[str, tuple[float, ...]]
     if birth.time_precision == TimePrecision.UNKNOWN:
         start, end = possible_birth_interval(birth, timezone=timezone)
         samples = _sample_planets(start, end)

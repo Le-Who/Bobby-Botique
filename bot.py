@@ -2,10 +2,10 @@
 import os
 import sys
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(line_buffering=True)  # type: ignore[union-attr]
+for stream in (sys.stdout, sys.stderr):
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(line_buffering=True)
 
 from app.utils.logging_config import (
     install_asyncio_exception_handler,
@@ -477,7 +477,7 @@ async def run_bot_with_retry():
             webhook_path = _telegram_webhook_path(settings.TELEGRAM_BOT_TOKEN)
             full_url = f"{webhook_url.rstrip('/')}{webhook_path}"
             webhook_secret = (settings.WEBHOOK_SECRET_TOKEN or "").strip()
-            seen_update_ids: dict[int, float] = {}
+            seen_update_ids: dict[object, float] = {}
             seen_lock = asyncio.Lock()
             webhook_admission = WebhookAdmissionGate()
             dedup_ttl_seconds = 86_400.0
@@ -586,7 +586,10 @@ async def run_bot_with_retry():
             )
             logging.info("Bot started in WEBHOOK mode")
         else:
-            await application.updater.start_polling(
+            updater = application.updater
+            if updater is None:
+                raise RuntimeError("Polling mode requires a Telegram updater")
+            await updater.start_polling(
                 allowed_updates=_ALLOWED_UPDATES,
                 drop_pending_updates=True,
                 timeout=30,
@@ -717,11 +720,12 @@ async def run_bot_with_retry():
             bot_lifecycle.set("draining")
             if webhook_url:
                 logging.info("Webhook mode shutdown: preserving Telegram webhook for zero-downtime deploy.")
+                assert webhook_admission is not None
                 await webhook_admission.shutdown(application.stop)
             else:
 
                 async def stop_polling_application():
-                    await application.updater.stop()
+                    await updater.stop()
                     await application.stop()
 
                 await _await_owned(asyncio.create_task(stop_polling_application(), name="polling-application-stop"))

@@ -1,5 +1,6 @@
 """Tests for app.utils.network — retry logic with exponential backoff."""
 
+from functools import partial
 from unittest.mock import AsyncMock
 
 import httpx
@@ -24,6 +25,15 @@ class TestRetryWithBackoff:
         result = await NetworkErrorHandler.retry_with_backoff(func, max_retries=3, base_delay=0.01)
         assert result == "ok"
         assert func.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_retries_an_async_callable_without_a_name(self):
+        load = AsyncMock(side_effect=[httpx.ConnectError("synthetic connection failure"), "ok"])
+
+        result = await NetworkErrorHandler.retry_with_backoff(partial(load, "request"), max_retries=1, base_delay=0)
+
+        assert result == "ok"
+        assert load.await_count == 2
 
     @pytest.mark.asyncio
     async def test_raises_after_max_retries(self):

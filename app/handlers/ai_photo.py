@@ -240,7 +240,10 @@ async def _process_ai_vision(
 
 
 async def _handle_photo(placeholder_message: Message, original_message: Message, chat_state: ChatState):
-    user_id = int(original_message.from_user.id)
+    user = original_message.from_user
+    if user is None:
+        return
+    user_id = user.id
     known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
     expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
     if expected_epoch is None:
@@ -261,6 +264,7 @@ async def _handle_photo(placeholder_message: Message, original_message: Message,
             placeholder_message,
             original_message,
             chat_state,
+            user_id=user_id,
             _expected_epoch=expected_epoch,
         )
 
@@ -270,6 +274,7 @@ async def _handle_photo_leased_impl(
     original_message: Message,
     chat_state: ChatState,
     *,
+    user_id: int,
     _expected_epoch: int,
 ):
     stop_heartbeat(placeholder_message.message_id)
@@ -303,7 +308,6 @@ async def _handle_photo_leased_impl(
 
         await update_stage(placeholder_message, STAGES_PHOTO, 1)
 
-        user_id = original_message.from_user.id
         chat_id = placeholder_message.chat.id if placeholder_message.chat else None
 
         outcome = await _process_ai_vision(

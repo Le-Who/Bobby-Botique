@@ -9,6 +9,7 @@ from app.handlers.memory_commands import _send_memory_page, memory_callback_hand
 
 
 def _update(*, user_id=42, chat_type="private", data=None):
+    user = SimpleNamespace(id=user_id)
     message = SimpleNamespace(
         chat=SimpleNamespace(type=chat_type),
         reply_text=AsyncMock(),
@@ -16,9 +17,9 @@ def _update(*, user_id=42, chat_type="private", data=None):
     )
     query = None
     if data is not None:
-        query = SimpleNamespace(data=data, message=message, answer=AsyncMock())
+        query = SimpleNamespace(data=data, message=message, answer=AsyncMock(), from_user=user)
     return SimpleNamespace(
-        effective_user=SimpleNamespace(id=user_id),
+        effective_user=user,
         effective_chat=SimpleNamespace(type=chat_type),
         message=message,
         callback_query=query,

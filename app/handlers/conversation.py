@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from telegram.warnings import PTBUserWarning
@@ -17,7 +17,7 @@ _EXACT_CALLBACK_QUERY_WITHOUT_PER_MESSAGE_WARNING = rf"\A{re.escape(_CALLBACK_QU
 
 
 @contextmanager
-def suppress_hybrid_conversation_handler_warning() -> Iterator[None]:
+def suppress_hybrid_conversation_handler_warning() -> Generator[None]:
     """Hide PTB's generic callback-query warning for an intentional hybrid handler."""
     with warnings.catch_warnings():
         warnings.filterwarnings(

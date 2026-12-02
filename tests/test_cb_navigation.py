@@ -1,8 +1,10 @@
 """Tests for app.handlers.cb_navigation — navigation and menu callbacks."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram import Update
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +27,38 @@ def _make_update(callback_data: str, user_id: int = 42):
     return update, query
 
 
+def _decode_callback(data, bot, *, date=0):
+    return Update.de_json(
+        {
+            "update_id": 1,
+            "callback_query": {
+                "id": "menu-click",
+                "chat_instance": "private-chat",
+                "from": {"id": 42, "first_name": "Member", "is_bot": False},
+                "data": data,
+                "message": {"message_id": 2, "date": date, "chat": {"id": 42, "type": "private"}},
+            },
+        },
+        bot,
+    )
+
+
 class TestNewTopicCallback:
+    @pytest.mark.asyncio
+    async def test_deleted_keyboard_is_acknowledged_without_resetting_chat(self, monkeypatch):
+        from app.handlers import cb_navigation
+
+        bot = SimpleNamespace(answer_callback_query=AsyncMock())
+        update = _decode_callback("new_topic", bot)
+        reader = AsyncMock()
+        monkeypatch.setattr(cb_navigation, "get_user_chat", reader)
+
+        assert not update.callback_query.message.is_accessible
+        await cb_navigation.new_topic_callback(update, SimpleNamespace())
+
+        bot.answer_callback_query.assert_awaited_once()
+        reader.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_busy_user_rejected(self):
         from app.handlers.cb_navigation import new_topic_callback
@@ -164,6 +197,19 @@ class TestToggleLtmCallback:
 
 class TestDeepDiveCallback:
     @pytest.mark.asyncio
+    async def test_incomplete_payload_is_acknowledged_without_loading_chat(self, monkeypatch):
+        from app.handlers import cb_navigation
+
+        update, query = _make_update("deepdive:")
+        reader = AsyncMock()
+        monkeypatch.setattr(cb_navigation, "get_user_chat", reader)
+
+        await cb_navigation.deep_dive_callback(update, SimpleNamespace())
+
+        query.answer.assert_awaited_once()
+        reader.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_busy_user_rejected(self):
         from app.handlers.cb_navigation import deep_dive_callback
 
@@ -224,6 +270,51 @@ class TestHelpNavigation:
         await help_topic_callback(update, context)
 
         assert query.edit_message_text.await_args.args[0] == render_help_topic("games", "en")
+
+
+@pytest.mark.asyncio
+async def test_deleted_documents_button_preserves_new_upload_confirmation(monkeypatch):
+    from app.handlers import cb_navigation, msg_document
+
+    bot = SimpleNamespace(answer_callback_query=AsyncMock(), edit_message_text=AsyncMock())
+    update = _decode_callback("open_documents", bot)
+    confirmation = {"user_id": 42, "file_unique_id": "new-upload"}
+    context = SimpleNamespace(user_data={msg_document._DUPLICATE_UPLOAD_KEY: confirmation})
+    menu = AsyncMock()
+    monkeypatch.setattr(cb_navigation.menus, "get_documents_menu_content", menu)
+
+    await cb_navigation.open_documents_callback(update, context)
+
+    assert context.user_data[msg_document._DUPLICATE_UPLOAD_KEY] is confirmation
+    bot.answer_callback_query.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+    menu.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overflow", [False, True])
+async def test_conversation_page_preserves_postgres_offset_boundary(monkeypatch, overflow):
+    from app.handlers import cb_conversations, menus
+
+    last_page = (2**63 - 1) // 5 + 1
+    page = last_page + int(overflow)
+    bot = SimpleNamespace(answer_callback_query=AsyncMock(), edit_message_text=AsyncMock())
+    update = _decode_callback(f"conv_page:{page}", bot, date=1780000000)
+    conversations = AsyncMock(return_value=[])
+    count = AsyncMock(return_value=0)
+    monkeypatch.setattr(menus, "get_user_conversations", conversations)
+    monkeypatch.setattr(menus, "get_conversation_count", count)
+
+    await cb_conversations.conv_page_callback(update, SimpleNamespace())
+
+    bot.answer_callback_query.assert_awaited_once()
+    assert "Сохранённые беседы" in bot.edit_message_text.await_args.kwargs["text"]
+    if overflow:
+        conversations.assert_not_awaited()
+        count.assert_not_awaited()
+    else:
+        conversations.assert_awaited_once_with(42, 5, (last_page - 1) * 5)
+        count.assert_awaited_once_with(42)
 
 
 class TestExports:

@@ -282,12 +282,15 @@ Python socket guard не является firewall для Node/browser subproces
 
 ## Воспроизведение и критерий завершения будущих задач
 
-Из корня репозитория, после обычного `uv sync --locked`:
+Из корня репозитория после обычного `uv sync --locked` выполните команды ниже.
+Они используют текущий lock и добавляют фиксированные версии инструментов покрытия
+на время запуска. Опубликованные выше результаты относятся к ревизии аудита.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
-uv run --locked python -X utf8 docs/test-coverage/2026-10-09/offline_audit.py collect
-uv run --locked python -X utf8 docs/test-coverage/2026-10-09/offline_audit.py unit
+$coverageDeps = @("--with", "pytest-cov==7.1.0", "--with", "coverage==7.15.4")
+uv run --locked @coverageDeps python -X utf8 docs/test-coverage/2026-10-09/offline_audit.py collect
+uv run --locked @coverageDeps python -X utf8 docs/test-coverage/2026-10-09/offline_audit.py unit
 node docs/test-coverage/2026-10-09/audio_sample_probe.cjs "$env:TEMP\gemaibot-audio-sample-probe.json"
 ```
 

@@ -69,7 +69,8 @@ def test_overdue_sync_reader_keeps_next_async_reload_opportunity(monkeypatch, re
 
 
 @pytest.mark.asyncio
-async def test_overdue_async_reader_owns_one_reload_until_watcher_finishes(monkeypatch):
+@pytest.mark.parametrize("callable_object", [False, True])
+async def test_overdue_async_reader_owns_one_reload_until_watcher_finishes(monkeypatch, callable_object):
     manager, cached = isolated_manager(monkeypatch)
     refreshed = cached.model_copy(deep=True)
     refreshed.DEFAULT_MODEL = "synthetic-new-model"
@@ -91,8 +92,12 @@ async def test_overdue_async_reader_owns_one_reload_until_watcher_finishes(monke
         finally:
             exited.set()
 
+    class Watcher:
+        async def __call__(self, old, new):
+            await watcher(old, new)
+
     monkeypatch.setattr(config, "load_settings", load_settings)
-    manager.add_watcher(watcher)
+    manager.add_watcher(Watcher() if callable_object else watcher)
     assert manager.settings is cached
     reload_task = manager._reload_task
     assert reload_task is not None

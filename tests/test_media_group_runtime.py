@@ -19,7 +19,11 @@ async def test_single_photo_album_reaches_real_dispatcher_with_effective_message
     )
     placeholder = SimpleNamespace(edit_text=AsyncMock())
     context = SimpleNamespace(user_data={})
-    monkeypatch.setattr(msg_media, "MEDIA_GROUPS", {"one": {"messages": [message], "placeholder_message": placeholder}})
+    monkeypatch.setattr(
+        msg_media,
+        "MEDIA_GROUPS",
+        {"one": {"messages": [message], "placeholder_message": placeholder, "update_id": 1}},
+    )
     monkeypatch.setattr(
         agent, "get_user_chat", AsyncMock(return_value=SimpleNamespace(search_enabled=False, is_deep_dive=False))
     )
@@ -73,7 +77,10 @@ async def test_album_worker_is_drained_with_tracked_background_work(monkeypatch,
 
     monkeypatch.setattr(msg_media, "_process_single_image_from_group", process)
     try:
-        assert await msg_media.process_media_group_update(SimpleNamespace(message=message), object(), 42, 42) is True
+        assert (
+            await msg_media.process_media_group_update(SimpleNamespace(message=message, update_id=1), object(), 42, 42)
+            is True
+        )
         if cancel_before_start:
             owner = next(iter(msg_media._background_tasks))
             owner.cancel()
@@ -109,7 +116,7 @@ async def test_album_maintenance_owner_is_registered_before_admission_returns(mo
     monkeypatch.setattr(msg_media, "_cleanup_task", None)
     monkeypatch.setattr(msg_media, "submit_task", manager.submit)
     try:
-        await msg_media.process_media_group_update(SimpleNamespace(message=message), object(), 42, 42)
+        await msg_media.process_media_group_update(SimpleNamespace(message=message, update_id=1), object(), 42, 42)
         assert msg_media._cleanup_task is not None
         await msg_media.stop_media_groups_cleanup()
         await manager.drain(timeout=0)

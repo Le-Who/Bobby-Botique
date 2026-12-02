@@ -54,11 +54,12 @@ async def handle_voice_inline(
 
     This function raises on failure (caller handles the exception).
     """
-    user_id = update.effective_user.id
-    voice = update.message.voice
-
-    if not voice:
+    user = update.effective_user
+    message = update.message
+    if user is None or message is None or not message.voice:
         return
+    user_id = user.id
+    voice = message.voice
 
     lang = "ru"
 
@@ -304,7 +305,8 @@ async def _detect_show_and_tell(update: Update) -> dict | None:
     Returns a dict with 'bytes', 'mime_type', 'file_unique_id' if photo found,
     or None otherwise.
     """
-    reply = update.message.reply_to_message
+    message = update.message
+    reply = message.reply_to_message if message else None
     if not reply or not reply.photo:
         return None
 
@@ -324,7 +326,7 @@ async def _detect_show_and_tell(update: Update) -> dict | None:
             }
 
         photo_file = await photo.get_file()
-        photo_bytes = await get_file_bytes(update.message.reply_to_message.get_bot(), photo_file)
+        photo_bytes = await get_file_bytes(reply.get_bot(), photo_file)
         if photo_bytes:
             logging.info("Show & Tell: downloaded image %s (%d bytes)", file_unique_id, len(photo_bytes))
             return {

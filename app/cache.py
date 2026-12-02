@@ -554,7 +554,11 @@ async def store_inline_context(token: str, payload: dict, user_id: int | None = 
                 if cardinality > _INLINE_CTX_MAX_PER_USER:
                     num_to_remove = cardinality - _INLINE_CTX_MAX_PER_USER
                     zset_key = f"{_INLINE_CTX_ZSET_PREFIX}{user_id}"
-                    oldest_tokens = await redis_client.zrange(zset_key, 0, num_to_remove - 1)
+                    oldest_tokens = [
+                        member
+                        for member in await redis_client.zrange(zset_key, 0, num_to_remove - 1)
+                        if isinstance(member, (bytes, str))
+                    ]
                     if oldest_tokens:
                         tokens_str = [t.decode("utf-8") if isinstance(t, bytes) else t for t in oldest_tokens]
                         keys_to_del = [f"{_INLINE_CTX_PREFIX}{t}" for t in tokens_str]

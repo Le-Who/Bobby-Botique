@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import math
 import os
 import re
 import secrets
@@ -3243,6 +3244,18 @@ async def _resolve_live_transport(
     )
 
 
+def _live_go_away_seconds(time_left: str | float | timedelta | None) -> float:
+    if time_left is None:
+        return 60.0
+    if isinstance(time_left, timedelta):
+        return max(0.0, time_left.total_seconds())
+    try:
+        seconds = float(time_left.removesuffix("s") if isinstance(time_left, str) else time_left)
+    except ValueError:
+        return 60.0
+    return max(0.0, seconds) if math.isfinite(seconds) else 60.0
+
+
 @runtime_settings_scope()
 async def _handle_live_session(
     websocket,
@@ -3527,14 +3540,7 @@ async def _handle_live_session(
                                     )
 
                             if hasattr(response, "go_away") and response.go_away is not None:
-                                time_left = response.go_away.time_left
-                                seconds_left = 60.0
-                                if time_left is not None:
-                                    seconds_left = (
-                                        time_left.total_seconds()
-                                        if hasattr(time_left, "total_seconds")
-                                        else float(time_left)
-                                    )
+                                seconds_left = _live_go_away_seconds(response.go_away.time_left)
                                 logger.info(
                                     "live_audio_ws: GoAway received user=%d time_left=%.1fs",
                                     user_id,

@@ -6,7 +6,7 @@ import re
 import secrets
 import time
 from collections.abc import Generator, Mapping
-from typing import Any
+from typing import Any, TypedDict
 
 from quart import Blueprint, jsonify, render_template, request, session
 from quart.wrappers import Body, Request
@@ -30,6 +30,12 @@ from app.runtime_settings.store import (
     restore_revision,
     set_value,
 )
+
+
+class _RevisionOptions(TypedDict):
+    expected_revision: int
+    actor: str
+
 
 MAX_CONTROL_BODY_BYTES = 300_000
 _QUEUE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -308,7 +314,7 @@ def register_controls(app, require_auth) -> None:
         load = load_snapshot()
         try:
             async with asyncio.timeout(5):
-                queue = await task_queue.get_queue_stats()
+                queue: dict[str, Any] = await task_queue.get_queue_stats()
         except Exception:
             queue = {"available": False, "reason_code": "source_unavailable", "scope": "unknown", "lanes": {}}
         for lane in queue.get("lanes", {}).values():
@@ -384,14 +390,18 @@ def register_controls(app, require_auth) -> None:
         data = await _queue_command_body()
         try:
             async with asyncio.timeout(5):
-                result = await (task_queue.request_cancel if action == "cancel" else task_queue.retry_job)(
-                    task_id,
-                    expected_revision=data["expected_revision"],
-                    actor="admin",
-                    operation_id=data["operation_id"],
-                )
-            revision = result.revision if action == "cancel" else data["expected_revision"]
-            confirmed = action == "cancel" or result.state is not AdmissionState.UNKNOWN
+                revision = data["expected_revision"]
+                if action == "cancel":
+                    result = await task_queue.request_cancel(
+                        task_id, expected_revision=revision, actor="admin", operation_id=data["operation_id"]
+                    )
+                    revision = result.revision
+                    confirmed = True
+                else:
+                    result = await task_queue.retry_job(
+                        task_id, expected_revision=revision, actor="admin", operation_id=data["operation_id"]
+                    )
+                    confirmed = result.state is not AdmissionState.UNKNOWN
             emit(
                 "admin.queue_command",
                 actor_ref="configured_admin",
@@ -547,7 +557,7 @@ def register_controls(app, require_auth) -> None:
                 )
         data = await _mutation_body()
         section, identity, value = _validated(data)
-        options = {"expected_revision": data["expected_revision"], "actor": "admin"}
+        options: _RevisionOptions = {"expected_revision": data["expected_revision"], "actor": "admin"}
         try:
             if section == "prompt":
                 snapshot = (

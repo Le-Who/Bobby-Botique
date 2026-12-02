@@ -67,7 +67,7 @@ async def _resolve_host(hostname: str, port: int) -> Sequence[str]:
     addresses: list[str] = []
     for result in results:
         sockaddr = result[4]
-        if not isinstance(sockaddr, tuple) or not sockaddr or not isinstance(sockaddr[0], str):
+        if not isinstance(sockaddr, tuple) or len(sockaddr) < 2 or not isinstance(sockaddr[0], str):
             raise MediaDownloadError("dns_error")
         addresses.append(sockaddr[0])
     if not addresses:

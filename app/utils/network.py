@@ -46,6 +46,7 @@ class NetworkErrorHandler:
             Last exception if all retries fail
         """
         last_exception = None
+        function_name = getattr(func, "__name__", type(func).__name__)
 
         for attempt in range(max_retries + 1):
             try:
@@ -57,7 +58,7 @@ class NetworkErrorHandler:
                     logging.error(
                         "Max retries (%d) reached for %s: %s",
                         max_retries,
-                        func.__name__,
+                        function_name,
                         e,
                     )
                     raise
@@ -67,7 +68,7 @@ class NetworkErrorHandler:
                     "Network error on attempt %d/%d for %s: %s",
                     attempt + 1,
                     max_retries + 1,
-                    func.__name__,
+                    function_name,
                     e,
                 )
                 logging.info("Retrying in %s seconds...", delay)

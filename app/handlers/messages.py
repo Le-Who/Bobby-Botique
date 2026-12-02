@@ -352,11 +352,12 @@ async def _handle_request(
         return
 
     effective_msg = update.effective_message
-    if not effective_msg:
+    chat = update.effective_chat
+    if not effective_msg or chat is None:
         return
 
     user_id = update.effective_user.id
-    chat_id = update.effective_chat.id
+    chat_id = chat.id
 
     from app.state import ensure_state_loaded
 
@@ -668,7 +669,7 @@ async def _handle_request(
 
         if (
             effective_msg.text
-            and update.effective_chat.type == "private"
+            and chat.type == "private"
             and not (debounce_result and debounce_result.has_forwarded_content)
         ):
             from app.handlers.natal_chart import natal_command
@@ -952,12 +953,13 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
 
     Falls back to a fresh reply if the previous bot message is unavailable.
     """
-    if not update.effective_user or not update.edited_message:
+    chat = update.effective_chat
+    if not update.effective_user or not update.edited_message or chat is None:
         return
 
     user_id = update.effective_user.id
-    chat_id = update.effective_chat.id
     edited_msg = update.edited_message
+    chat_id = chat.id
 
     if not edited_msg.text:
         return

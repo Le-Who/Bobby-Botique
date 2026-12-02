@@ -41,9 +41,13 @@ LINE_FORMATS = {
     "redis.conf": r"^[ \t]*(#.*)",
 }
 EXCLUDED_DIRECTORIES = {".git", ".venv", "venv", "__pycache__", "node_modules", "vendor", "dist", "build", "htmlcov"}
+TY_RULE = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+TY_DIRECTIVE = rf"ty:\s*ignore\[\s*{TY_RULE}(?:\s*,\s*{TY_RULE})*\s*\]"
 PYTHON_DIRECTIVES = (
     r"(?:ruff:\s*)?noqa(?:\s*:\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?"
     r"|type:\s*ignore(?:\[[a-z0-9_-]+(?:\s*,\s*[a-z0-9_-]+)*\])?"
+    rf"(?:\s+#\s*{TY_DIRECTIVE})?"
+    rf"|{TY_DIRECTIVE}"
     r"|fmt:\s*(?:off|on|skip)"
     r"|isort:\s*(?:off|on|skip|skip_file|split)"
     r"|pragma:\s*no (?:cover|branch)"

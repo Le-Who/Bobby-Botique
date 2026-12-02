@@ -20,7 +20,6 @@ MIN_PERSONA_FACTS = 5
 CONSOLIDATION_MODEL = "gemini-3.5-flash-lite"
 
 GRAPH_EXTRACTION_MODEL = "gemini-3.6-flash"
-GRAPH_EXTRACTION_THINKING_LEVEL = ""
 MIN_EXTRACTION_LENGTH = 30
 
 TAXONOMY_WINGS = ("identity", "projects", "social", "knowledge", "temporal")

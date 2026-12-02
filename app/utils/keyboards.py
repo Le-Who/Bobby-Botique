@@ -199,7 +199,7 @@ def after_response_keyboard(
     include_new_topic: bool = True,
     include_retry: bool = True,
     custom_buttons: list[InlineKeyboardButton] | None = None,
-) -> InlineKeyboardMarkup:
+) -> InlineKeyboardMarkup | None:
     """
     Returns keyboard shown after AI response.
 
@@ -218,7 +218,7 @@ def after_response_keyboard(
     if custom_buttons:
         keyboard.append(list(custom_buttons))
 
-    return InlineKeyboardMarkup(keyboard) if keyboard else None  # type: ignore[return-value]
+    return InlineKeyboardMarkup(keyboard) if keyboard else None
 
 
 def ai_response_keyboard() -> InlineKeyboardMarkup:

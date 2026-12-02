@@ -2,10 +2,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import MessageEntity
+from telegram import MessageEntity, Update
 from telegram.constants import MessageLimit
 
 from app.handlers import cmd_image
+
+
+@pytest.mark.asyncio
+async def test_image_generation_without_message_does_not_start_provider_work(monkeypatch):
+    provider = AsyncMock()
+    monkeypatch.setattr(cmd_image, "get_pollinations_provider", lambda: SimpleNamespace(generate=provider))
+    context = SimpleNamespace(user_data={})
+
+    assert not await cmd_image._run_generation(Update(update_id=1), context, "a tree", "zimage", "1:1")
+    assert context.user_data == {}
+    provider.assert_not_awaited()
 
 
 def entity_text(caption, entity):

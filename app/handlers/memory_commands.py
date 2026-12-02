@@ -10,6 +10,7 @@ import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
+from app.handlers.callback_input import is_inaccessible_message
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
 
@@ -20,11 +21,14 @@ MEMORIES_PER_PAGE = 5
 @safe_handler("❌ Ошибка получения воспоминаний.")
 async def memory_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show paginated list of user's long-term memories."""
-    if getattr(update.effective_chat, "type", None) != "private":
-        await update.message.reply_text("🔒 Управление личной памятью доступно только в приватном чате с ботом.")
+    message = update.message
+    user = update.effective_user
+    if message is None or user is None:
         return
-    user_id = update.effective_user.id
-    await _send_memory_page(update.message, user_id, page=0)
+    if getattr(update.effective_chat, "type", None) != "private":
+        await message.reply_text("🔒 Управление личной памятью доступно только в приватном чате с ботом.")
+        return
+    await _send_memory_page(message, user.id, page=0)
 
 
 async def _send_memory_page(target, user_id: int, page: int = 0) -> None:
@@ -119,9 +123,12 @@ async def memory_callback_handler(update: Update, context: ContextTypes.DEFAULT_
     query = update.callback_query
     if query is None:
         return
-    user_id = update.effective_user.id
+    user_id = query.from_user.id
     if getattr(update.effective_chat, "type", None) != "private" or query.message is None:
         await query.answer("🔒 Личная память доступна только в приватном чате", show_alert=True)
+        return
+    if is_inaccessible_message(query.message):
+        await query.answer("Кнопка устарела. Откройте /memory заново.", show_alert=True)
         return
 
     parts = str(query.data or "").split(":")

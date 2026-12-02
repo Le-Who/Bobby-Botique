@@ -15,16 +15,20 @@ from telegram.ext import ContextTypes
 from app import state
 from app.config import get_model_hash, get_openrouter_keys, settings
 from app.handlers import menus
+from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.repos.chats import get_user_chat, update_user_chat
 
 
 async def model_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    if query.data == "model_none":
+    data = query.data
+    if not isinstance(data, str) or data == "model_none":
         return
     user_id = query.from_user.id
 
@@ -36,9 +40,9 @@ async def model_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     model_name: str | None = None
-    if query.data.startswith("model:"):
+    if data.startswith("model:"):
         try:
-            parts = query.data.split(":")
+            parts = data.split(":")
             model_index = int(parts[1])
             expected_hash = parts[2] if len(parts) > 2 else None
 
@@ -86,7 +90,6 @@ async def model_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
             logging.error("Error parsing model callback: %s, data: %s", e, query.data)
             return
     else:
-        data = query.data or ""
         model_name = data.split("_", 1)[1] if "_" in data else None
         if not model_name:
             from app.utils.keyboards import error_with_back_keyboard
@@ -126,7 +129,9 @@ async def model_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def switch_model_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle model switch from smart suggestion hint."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     user_id = query.from_user.id
 

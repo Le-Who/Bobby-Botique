@@ -35,11 +35,11 @@ dependencies = [
 dev = [
     "pytest>=7.0.0,<10.0.0",
     "pytest-asyncio>=0.21.0,<2.0.0",
-    "pytest-cov>=4.0.0,<8.0.0",
     "pytest-timeout>=2.0.0,<3.0.0",
     "pytest-xdist>=3.0.0,<4.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
     "mypy>=1.0.0,<3.0.0",
+    "ty>=1.0.0,<2.0.0",
     "packaging>=24.0.0,<27.0.0",
     "pyyaml>=6.0.3,<7.0.0",
     "pygments>=2.21.0,<3.0.0",
@@ -118,38 +118,3 @@ warn_unreachable = true
 show_error_codes = true
 disallow_untyped_defs = false
 disable_error_code = ["no-any-return", "import-untyped"]
-
-[[tool.mypy.overrides]]
-module = [
-    "app.handlers.agent",
-    "app.handlers.ai_photo",
-    "app.handlers.callbacks",
-    "app.handlers.cb_ai_actions",
-    "app.handlers.cb_branches",
-    "app.handlers.cb_conversations",
-    "app.handlers.cb_feedback",
-    "app.handlers.cb_fwd_save",
-    "app.handlers.cb_image",
-    "app.handlers.cb_models",
-    "app.handlers.cb_navigation",
-    "app.handlers.cb_roles",
-    "app.handlers.cb_voice",
-    "app.handlers.cmd_admin",
-    "app.handlers.cmd_asr_test",
-    "app.handlers.cmd_conversations",
-    "app.handlers.cmd_image",
-    "app.handlers.cmd_keys",
-    "app.handlers.cmd_models",
-    "app.handlers.cmd_reminders",
-    "app.handlers.cmd_tarot",
-    "app.handlers.commands",
-    "app.handlers.daily_crocodile",
-    "app.handlers.horoscope_subscription",
-    "app.handlers.memory_commands",
-    "app.handlers.messages",
-    "app.handlers.msg_roles",
-    "app.handlers.msg_voice",
-    "app.handlers.natal_chart",
-]
-disable_error_code = ["union-attr"]
-

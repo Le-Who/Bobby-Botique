@@ -7,10 +7,11 @@ Handles the inline button flow:
 
 import logging
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.ext import ContextTypes
 
 from app import state
+from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.repos.branches import create_branch, delete_branch, restore_branch
 from app.repos.chats import get_user_chat, update_user_chat
@@ -22,10 +23,12 @@ __all__ = ["branch_create_callback", "branch_return_callback"]
 
 async def branch_create_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """🔀 Что если… — fork current history into a branch."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    user_id = update.effective_user.id
+    user_id = query.from_user.id
     if _is_user_busy(user_id):
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
@@ -59,21 +62,24 @@ async def branch_create_callback(update: Update, context: ContextTypes.DEFAULT_T
                 [InlineKeyboardButton("↩️ К основной ветке", callback_data="branch_return")],
             ]
         )
-        await query.message.reply_text(
-            "🔀 <b>Ветка создана!</b>\n\n"
-            "Теперь вы можете задавать вопросы «что если» без влияния на основной разговор.\n"
-            "Нажмите ↩️ чтобы вернуться к основной ветке.",
-            parse_mode="HTML",
-            reply_markup=keyboard,
-        )
+        if isinstance(message := query.message, Message):
+            await message.reply_text(
+                "🔀 <b>Ветка создана!</b>\n\n"
+                "Теперь вы можете задавать вопросы «что если» без влияния на основной разговор.\n"
+                "Нажмите ↩️ чтобы вернуться к основной ветке.",
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
 
 
 async def branch_return_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """↩️ К основной ветке — restore original history from snapshot."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    user_id = update.effective_user.id
+    user_id = query.from_user.id
     if _is_user_busy(user_id):
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
@@ -105,7 +111,8 @@ async def branch_return_callback(update: Update, context: ContextTypes.DEFAULT_T
 
         await delete_branch(branch_id, user_id)
 
-        await query.message.reply_text(
-            "↩️ <b>Вернулись в основную ветку!</b>\n\nИстория разговора восстановлена.",
-            parse_mode="HTML",
-        )
+        if isinstance(message := query.message, Message):
+            await message.reply_text(
+                "↩️ <b>Вернулись в основную ветку!</b>\n\nИстория разговора восстановлена.",
+                parse_mode="HTML",
+            )

@@ -53,12 +53,12 @@ EXPECTED_DEV = {
     "pygments",
     "pytest",
     "pytest-asyncio",
-    "pytest-cov",
     "pytest-timeout",
     "pytest-xdist",
     "python-dotenv",
     "pyyaml",
     "ruff",
+    "ty",
 }
 
 

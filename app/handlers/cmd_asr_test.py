@@ -16,7 +16,10 @@ async def asr_test_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     Usage: Reply to a voice message with `/asr gemini-3.1-flash-lite`
     """
     message = update.message
-    if not message.reply_to_message or not message.reply_to_message.voice:
+    if message is None:
+        return
+    voice = message.reply_to_message.voice if message.reply_to_message else None
+    if voice is None:
         await message.reply_text("❌ Нужно сделать Reply (Ответить) на голосовое сообщение.")
         return
 
@@ -25,7 +28,6 @@ async def asr_test_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     model_name = context.args[0].strip()
-    voice = message.reply_to_message.voice
 
     status_msg = await message.reply_text(f"⏳ Транскрибирую через `{model_name}`...", parse_mode="Markdown")
 

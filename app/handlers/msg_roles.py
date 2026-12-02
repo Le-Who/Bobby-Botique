@@ -59,14 +59,17 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     from app.state import begin_interaction, get_user_state, run_interaction
 
     data = context.user_data
-    message_text = (update.message.text or "").strip() if update.message else ""
+    message = update.message
+    if message is None:
+        return False
+    message_text = (message.text or "").strip()
     if not data or not message_text:
         return False
     ai = bool(data.get("edit_prompt_ai_role_id"))
     role_raw = data.get("edit_prompt_ai_role_id" if ai else "edit_prompt_role_id")
     if not role_raw:
         return False
-    if await reject_busy_interaction(user_id, update.message.reply_text):
+    if await reject_busy_interaction(user_id, message.reply_text):
         return True
     state = get_user_state(user_id)
     owner = state.interaction
@@ -75,7 +78,7 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         clear_role_edit_state(data)
         return False
     if owner is not None and owner.task is not None:
-        await update.message.reply_text("⏳ Дождитесь завершения текущего запроса или отмените его.")
+        await message.reply_text("⏳ Дождитесь завершения текущего запроса или отмените его.")
         return True
     if owner is None or owner.kind != "role_edit":
         owner = begin_interaction(user_id, "role_edit")
@@ -101,7 +104,7 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     if not await interaction_current(owner):
                         return
                     if not success:
-                        await update.message.reply_text(t("role.prompt_update_failed"))
+                        await message.reply_text(t("role.prompt_update_failed"))
                         return
                     if old_prompt and chat_state.system_prompt == old_prompt:
                         from app.repos.chats import update_user_chat
@@ -111,18 +114,18 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         if not await interaction_current(owner):
                             return
                         if applied is False:
-                            await update.message.reply_text(
+                            await message.reply_text(
                                 "Промпт роли обновлён. Не удалось применить его к текущему диалогу: запрос устарел. Выберите роль заново."
                             )
                             return
                     if not await interaction_current(owner):
                         return
-                    await update.message.reply_text(t("role.prompt_updated"))
+                    await message.reply_text(t("role.prompt_updated"))
                     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
                         user_id, chat_state, view_mode="role_details", role_key=role_key
                     )
                     if await interaction_current(owner):
-                        await update.message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+                        await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
                         clear_role_edit_state(data)
                     return
                 from app.config import settings
@@ -136,7 +139,7 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 )
                 if not await interaction_current(owner):
                     return
-                progress = await update.message.reply_text(t("role.ai_enhancing"))
+                progress = await message.reply_text(t("role.ai_enhancing"))
                 if not await interaction_current(owner):
                     return
                 if not key_data and not policy.explicit:
@@ -192,7 +195,7 @@ async def handle_edit_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except Exception as exc:
             logging.error("Error updating role prompt: %s", exc, exc_info=True)
             if await interaction_current(owner):
-                await update.message.reply_text(t("role.ai_enhance_error" if ai else "role.prompt_update_error"))
+                await message.reply_text(t("role.ai_enhance_error" if ai else "role.prompt_update_error"))
         finally:
             if progress is not None and not owner.current():
                 try:
@@ -210,35 +213,39 @@ def _text_input_current(user_data, owner) -> bool:
 
 async def handle_conversation_rename(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
     """Handle text input for conversation rename. Returns True if consumed."""
-    rename_conv_id = context.user_data.get("rename_conv_id")
-    if rename_conv_id and update.message and update.message.text:
-        owner = context.user_data.get("_text_input_owner")
+    data = context.user_data
+    message = update.message
+    if data is None or message is None or not message.text:
+        return False
+    rename_conv_id = data.get("rename_conv_id")
+    if rename_conv_id:
+        owner = data.get("_text_input_owner")
         try:
-            new_title = update.message.text.strip()
+            new_title = message.text.strip()
             if 1 <= len(new_title) <= 100:
                 renamed = await rename_conversation(user_id, rename_conv_id, new_title)
-                if not _text_input_current(context.user_data, owner):
+                if not _text_input_current(data, owner):
                     return True
                 if not renamed:
-                    await update.message.reply_text(t("role.rename_error"))
+                    await message.reply_text(t("role.rename_error"))
                     return True
-                context.user_data.pop("rename_conv_id", None)
+                data.pop("rename_conv_id", None)
                 await role_conv_metrics.record_conversation_renamed()
 
                 text, parse_mode, reply_markup = await menus.get_conversations_menu_content(user_id, 1)
-                if not _text_input_current(context.user_data, owner):
+                if not _text_input_current(data, owner):
                     return True
-                await update.message.reply_text(t("role.renamed", title=new_title))
-                if _text_input_current(context.user_data, owner):
-                    await update.message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+                await message.reply_text(t("role.renamed", title=new_title))
+                if _text_input_current(data, owner):
+                    await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
                 return True
             else:
-                await update.message.reply_text(t("role.name_length_error"))
+                await message.reply_text(t("role.name_length_error"))
                 return True
         except Exception as e:
             logging.error("Error renaming conversation: %s", e, exc_info=True)
-            if _text_input_current(context.user_data, owner):
-                await update.message.reply_text(t("role.rename_error"))
+            if _text_input_current(data, owner):
+                await message.reply_text(t("role.rename_error"))
             return True
     return False
 
@@ -259,7 +266,10 @@ async def handle_manual_role_input(
         set_manual_role_title,
     )
 
-    message_text = (update.message.text or "").strip() if update.message else ""
+    message = update.message
+    if message is None:
+        return False
+    message_text = (message.text or "").strip()
     if not message_text:
         return False
 
@@ -272,19 +282,19 @@ async def handle_manual_role_input(
         (owner is not None and owner.kind == "manual_role")
         or is_awaiting_manual_role_title(user_id)
         or is_awaiting_manual_role_prompt(user_id)
-    ) and await reject_busy_interaction(user_id, update.message.reply_text):
+    ) and await reject_busy_interaction(user_id, message.reply_text):
         return True
     if owner is None and (is_awaiting_manual_role_title(user_id) or is_awaiting_manual_role_prompt(user_id)):
         owner = begin_interaction(user_id, "manual_role")
     if owner is None or owner.kind != "manual_role":
         return False
     if owner.task is not None:
-        await update.message.reply_text("⏳ Дождитесь завершения текущего действия или отмените его.")
+        await message.reply_text("⏳ Дождитесь завершения текущего действия или отмените его.")
         return True
 
     if is_awaiting_manual_role_title(user_id):
         if len(message_text) > 100:
-            await update.message.reply_text(t("role.title_too_long"))
+            await message.reply_text(t("role.title_too_long"))
             return True
         set_manual_role_title(user_id, message_text)
         kb = InlineKeyboardMarkup(
@@ -292,7 +302,7 @@ async def handle_manual_role_input(
         )
         title_text = t("role.title_set", title=message_text)
         fmt_text, fmt_pm = TelegramFormatter.format_text(title_text)
-        await update.message.reply_text(
+        await message.reply_text(
             fmt_text,
             parse_mode=fmt_pm,
             reply_markup=kb,
@@ -315,7 +325,7 @@ async def handle_manual_role_input(
         )
         preview_text = t("role.preview_title", title=title, prompt=prompt_preview)
         fmt_text, fmt_pm = TelegramFormatter.format_text(preview_text)
-        await update.message.reply_text(
+        await message.reply_text(
             fmt_text,
             parse_mode=fmt_pm,
             reply_markup=kb,
@@ -472,31 +482,38 @@ async def handle_custom_role_generation(
     """Consume custom-role input before the dispatcher admits ordinary chat."""
     from app.state import get_user_state
 
+    message = update.message
+    if message is None:
+        return False
     if not is_awaiting_custom_role_input(user_id) and not get_user_state(user_id).generating_custom_role:
         return False
-    await generate_custom_role(user_id, chat_id, message_text, update.message.reply_text, get_chat=get_user_chat)
+    await generate_custom_role(user_id, chat_id, message_text, message.reply_text, get_chat=get_user_chat)
     return True
 
 
 async def handle_role_rename(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
     """Handle text input for role renaming. Returns True if consumed."""
-    rename_role_raw = context.user_data.get("rename_role_id") if context.user_data else None
-    if rename_role_raw and update.message and update.message.text:
-        owner = context.user_data.get("_text_input_owner")
+    data = context.user_data
+    message = update.message
+    if data is None or message is None or not message.text:
+        return False
+    rename_role_raw = data.get("rename_role_id")
+    if rename_role_raw:
+        owner = data.get("_text_input_owner")
         try:
-            new_title = update.message.text.strip()
+            new_title = message.text.strip()
             role_id = int(rename_role_raw)
             if 1 <= len(new_title) <= 100:
                 from app.repos.roles import rename_custom_role
 
                 renamed = await rename_custom_role(role_id, user_id, new_title)
-                if not _text_input_current(context.user_data, owner):
+                if not _text_input_current(data, owner):
                     return True
                 if not renamed:
-                    await update.message.reply_text(t("role.role_rename_error"))
+                    await message.reply_text(t("role.role_rename_error"))
                     return True
-                context.user_data.pop("rename_role_id", None)
-                await update.message.reply_text(t("role.role_renamed", title=new_title))
+                data.pop("rename_role_id", None)
+                await message.reply_text(t("role.role_renamed", title=new_title))
                 chat_state = await get_user_chat(user_id)
                 text, parse_mode, reply_markup = await menus.get_roles_menu_content(
                     user_id,
@@ -504,15 +521,15 @@ async def handle_role_rename(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     view_mode="role_details",
                     role_key=f"user_role:{role_id}",
                 )
-                if _text_input_current(context.user_data, owner):
-                    await update.message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+                if _text_input_current(data, owner):
+                    await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
                 return True
             else:
-                await update.message.reply_text(t("role.name_length_error"))
+                await message.reply_text(t("role.name_length_error"))
                 return True
         except Exception as e:
             logging.error("Error renaming role: %s", e, exc_info=True)
-            if _text_input_current(context.user_data, owner):
-                await update.message.reply_text(t("role.role_rename_error"))
+            if _text_input_current(data, owner):
+                await message.reply_text(t("role.role_rename_error"))
             return True
     return False

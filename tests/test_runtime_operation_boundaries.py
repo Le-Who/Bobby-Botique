@@ -4,9 +4,10 @@ import asyncio
 import json
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram import Message
 
 from app.games import crocodile_daily, daily_ai, daily_trivia, daily_trivia_authoring
 from app.handlers import ai_core, cb_roles
@@ -48,11 +49,13 @@ def _role_update(monkeypatch):
     state._loaded_from_db = True
     state.last_custom_role_prompt = "Create a science teacher"
     progress = SimpleNamespace(edit_text=AsyncMock())
+    message = MagicMock(spec=Message)
+    message.reply_text = AsyncMock(return_value=progress)
     query = SimpleNamespace(
         from_user=SimpleNamespace(id=user_id),
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
-        message=SimpleNamespace(reply_text=AsyncMock(return_value=progress)),
+        message=message,
     )
     monkeypatch.setattr(cb_roles, "get_user_chat", AsyncMock(return_value=SimpleNamespace(model="gemini-user-c")))
     return SimpleNamespace(callback_query=query), progress, user_id

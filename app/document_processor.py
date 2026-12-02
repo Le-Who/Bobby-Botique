@@ -18,6 +18,7 @@ from typing import Any
 import asyncpg
 import pypdf
 from docx import Document as DocxDocument
+from pypdf.errors import PdfReadError
 
 from app.documents.parsers import (
     MAX_DOCUMENT_TEXT_LENGTH,  # noqa: F401
@@ -282,7 +283,7 @@ class DocumentProcessor:
                 "truncated": result.get("truncated", False),
             }
 
-        except (ValueError, OSError, pypdf.errors.PdfReadError) as e:
+        except (ValueError, OSError, PdfReadError) as e:
             logging.error("Error processing PDF %s: %s", filename, e, exc_info=True)
             await metrics_collector.record_error("pdf_processing", str(e))
             return {"error": f"Error processing PDF: {str(e)}"}

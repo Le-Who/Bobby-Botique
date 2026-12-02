@@ -33,6 +33,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.providers.imagen_provider import SUPPORTED_ASPECT_RATIOS
 from app.utils.metrics_middleware import MetricsMiddleware
@@ -46,7 +47,7 @@ def _get_draw_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
     from app.config import settings
 
     default_model = settings.POLLINATIONS_DEFAULT_IMAGE_MODEL
-    return context.user_data.get(  # type: ignore[union-attr]
+    return (context.user_data or {}).get(
         _DRAW_STATE_KEY,
         {
             "prompt": "",
@@ -63,7 +64,8 @@ def _patch_draw_state(context: ContextTypes.DEFAULT_TYPE, **kwargs) -> dict:
     """Apply kwargs as key-value patches to draw_state and return updated dict."""
     state = _get_draw_state(context)
     state.update(kwargs)
-    context.user_data[_DRAW_STATE_KEY] = state  # type: ignore[index]
+    if context.user_data is not None:
+        context.user_data[_DRAW_STATE_KEY] = state
     return state
 
 
@@ -131,7 +133,12 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     Parses action from callback_data and routes to the right sub-handler.
     """
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
+    if context.user_data is None:
+        await query.answer()
+        return
     from app.handlers.interaction_work import begin_text_input_intent
 
     input_intent = None
@@ -139,7 +146,7 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
 
-    user_id = query.from_user.id if query.from_user else 0
+    user_id = query.from_user.id
 
     if _is_user_busy(user_id):
         await query.answer(_BUSY_TOAST, show_alert=True)

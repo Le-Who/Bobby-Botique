@@ -2,6 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Update, User
+from telegram.ext import ConversationHandler
 
 from app.repos.models_repo import (
     ModelCatalog,
@@ -9,6 +11,38 @@ from app.repos.models_repo import (
     ModelMutationCode,
     ModelMutationResult,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "data", "mutation"),
+    [("models", "models:reset:gemini", "reset_models_to_env"), ("keys", "keys:clear:gemini", "clear_provider_key")],
+)
+async def test_admin_callbacks_answer_inaccessible_message_before_mutating(monkeypatch, handler_name, data, mutation):
+    from app.handlers import cmd_keys, cmd_models
+
+    module = {"keys": cmd_keys, "models": cmd_models}[handler_name]
+    mutate = AsyncMock()
+    monkeypatch.setattr(module, mutation, mutate)
+    monkeypatch.setattr("app.utils.decorators.is_admin", lambda user_id: user_id == 42)
+    bot = MagicMock(spec=Bot)
+    user = User(id=42, first_name="Offline", is_bot=False)
+    query = CallbackQuery(
+        id="stale-provider-menu",
+        from_user=user,
+        chat_instance="chat",
+        message=InaccessibleMessage(Chat(id=42, type=Chat.PRIVATE), 100),
+        data=data,
+    )
+    query.set_bot(bot)
+
+    handler = getattr(module, f"{handler_name}_callback")
+    result = await handler(Update(update_id=1, callback_query=query), SimpleNamespace(user_data={}))
+
+    assert result == ConversationHandler.END
+    bot.answer_callback_query.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+    mutate.assert_not_awaited()
 
 
 def test_provider_selector_includes_all_chat_providers():

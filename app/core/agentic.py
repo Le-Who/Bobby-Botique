@@ -94,7 +94,7 @@ def _set_cached_page(url: str, content: str) -> None:
     """Cache page content with monotonic timestamp."""
     key = hashlib.sha256(url.encode()).hexdigest()
     if len(_page_cache) >= 500 and key not in _page_cache:
-        oldest_key = min(_page_cache_times, key=_page_cache_times.get)  # type: ignore[arg-type]
+        oldest_key = min(_page_cache_times, key=_page_cache_times.__getitem__)
         _page_cache.pop(oldest_key, None)
         _page_cache_times.pop(oldest_key, None)
     _page_cache[key] = content
@@ -921,7 +921,9 @@ class AgenticSearch:
                             result_dict = {"error": f"Execution failed: {result}"}
                         else:
                             result_dict = dict(result)  # type: ignore[arg-type]
-                        pages_deduplicated += result_dict.pop("_dedup_count", 0)
+                        duplicate_count = result_dict.pop("_dedup_count", 0)
+                        if isinstance(duplicate_count, int):
+                            pages_deduplicated += duplicate_count
                         responses_by_call[id(_call_obj)] = _function_response_part(_call_obj, call_name, result_dict)
 
                     function_responses = [responses_by_call[id(call)] for _, _, call in parsed_calls]

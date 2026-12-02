@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram import Message
 
 from app.database import ChatState
 
@@ -39,7 +40,9 @@ def _make_update(user_id: int = 42):
     update = MagicMock()
     update.effective_user.id = user_id
     query = MagicMock()
+    query.from_user = update.effective_user
     query.answer = AsyncMock()
+    query.message = MagicMock(spec=Message)
     query.message.reply_text = AsyncMock()
     update.callback_query = query
     return update, query

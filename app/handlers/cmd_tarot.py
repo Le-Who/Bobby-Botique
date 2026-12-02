@@ -7,6 +7,7 @@ import time
 from telegram import ReplyKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
+from app.handlers.callback_input import editable_callback
 from app.handlers.tarot_chat import TAROT_END_SESSION_TEXT
 from app.i18n import detect_language, t
 from app.state import _schedule_persist, begin_interaction, ensure_state_loaded, run_interaction
@@ -20,11 +21,18 @@ from app.utils.formatting import TelegramFormatter
 async def tarot_command(
     update: Update, context: ContextTypes.DEFAULT_TYPE, *, question_context: str | None = None
 ) -> bool | None:
-    user_id = update.effective_user.id
+    query = await editable_callback(update)
+    if update.callback_query is not None and query is None:
+        return None
+    user, message = update.effective_user, update.effective_message
+    if user is None or message is None:
+        if query is not None:
+            await query.answer()
+        return None
+    user_id = user.id
     await ensure_state_loaded(user_id)
     from app.handlers.interaction_work import reject_busy_interaction
 
-    message = update.message or update.callback_query.message
     if await reject_busy_interaction(user_id, message.reply_text):
         return None
 

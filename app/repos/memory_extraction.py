@@ -1,9 +1,8 @@
 """Real-time graph knowledge extraction from user messages.
 
 Replaces the batch-only consolidation graph extraction with a streaming
-pipeline that fires on every qualifying user message.  Uses Gemini
-Structured Outputs (Pydantic schema) + ThinkingConfig(medium) for
-reliable, hallucination-resistant entity/relation extraction.
+pipeline that fires on every qualifying user message. Uses Gemini
+Structured Outputs (Pydantic schema) for entity and relation extraction.
 
 Architecture:
     1. User sends message → ai_chat._store_memory_in_background()
@@ -21,7 +20,6 @@ import asyncio
 import logging
 from typing import Any
 
-from google.genai import types
 from pydantic import BaseModel, Field
 
 from app.observability.events import emit, record_exception
@@ -30,7 +28,6 @@ from app.prompt_registry import get_prompt_text, register_controlled_text, rende
 from app.providers.gemini_config import build_generate_content_config
 from app.repos.memory_config import (
     GRAPH_EXTRACTION_MODEL,
-    GRAPH_EXTRACTION_THINKING_LEVEL,
     MIN_EXTRACTION_LENGTH,
     TAXONOMY_WINGS,
     get_taxonomy_model,
@@ -158,10 +155,6 @@ async def extract_graph_structured(
                 "temperature": 0.1,
                 "max_output_tokens": 2048,
             }
-            if GRAPH_EXTRACTION_THINKING_LEVEL and any(token in model.lower() for token in ("pro", "think")):
-                config_kwargs["thinking_config"] = types.ThinkingConfig(
-                    thinking_level=GRAPH_EXTRACTION_THINKING_LEVEL,  # type: ignore[arg-type]
-                )
             client = get_cached_genai_client(selected_key)
             request_attempt.record_dispatch()
             response = await client.aio.models.generate_content(
@@ -239,10 +232,6 @@ async def extract_graph_structured(
                 "temperature": 0.1,
                 "max_output_tokens": current_max_tokens,
             }
-            if GRAPH_EXTRACTION_THINKING_LEVEL and any(x in GRAPH_EXTRACTION_MODEL.lower() for x in ("pro", "think")):
-                config_kwargs["thinking_config"] = types.ThinkingConfig(
-                    thinking_level=GRAPH_EXTRACTION_THINKING_LEVEL,  # type: ignore[arg-type]
-                )
 
             request_attempt.record_dispatch()
             response = await client.aio.models.generate_content(

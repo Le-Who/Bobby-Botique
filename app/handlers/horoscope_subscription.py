@@ -46,6 +46,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.conversation import suppress_hybrid_conversation_handler_warning
 from app.handlers.menu_intents import COMPATIBILITY_ENTRY_RE, NATAL_MENU_RE, TAROT_MENU_RE
 from app.horoscope_signs import HOROSCOPE_SIGN_LABELS
@@ -163,30 +164,33 @@ def _horoscope_invite_text() -> str:
 
 async def start_subscribe_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
     """Called from /start handler when payload starts with 'subscribe_horoscope_' or via callback."""
-    if not update.effective_message:
+    query = await editable_callback(update)
+    if update.callback_query is not None and query is None:
+        return ConversationHandler.END
+    if query is not None:
+        await query.answer()
+    message = update.effective_message
+    if message is None:
+        return ConversationHandler.END
+    chat = update.effective_chat
+    if query is not None and chat is None:
         return ConversationHandler.END
 
     if update.effective_user:
         sub = await get_horoscope_subscription(update.effective_user.id)
         if sub:
-            if update.callback_query:
-                await update.callback_query.answer()
-            await _show_subscription_settings(update.effective_message, sub)
+            await _show_subscription_settings(message, sub)
             return ConversationHandler.END
 
     user_data = context.user_data
     if user_data is None:
-        if update.callback_query:
-            await update.callback_query.answer()
         return ConversationHandler.END
 
     payload: str = user_data.get("horo_payload", "")
     sign = payload.replace("subscribe_horoscope_", "").lower().strip()
 
-    if update.callback_query:
-        await update.callback_query.answer()
-        if update.callback_query.data == "start_horoscope":
-            sign = ""
+    if query is not None and query.data == "start_horoscope":
+        sign = ""
 
     if sign not in HOROSCOPE_SIGN_LABELS:
         sign = ""
@@ -207,15 +211,15 @@ async def start_subscribe_horoscope(update: Update, context: ContextTypes.DEFAUL
             "и/или вечерний прогноз на завтра."
         )
 
-    if update.callback_query:
+    if query is not None and chat is not None:
         await context.bot.send_message(
-            chat_id=update.effective_chat.id,
+            chat_id=chat.id,
             text=text,
             parse_mode="HTML",
             reply_markup=_sign_keyboard(),
         )
     else:
-        await update.message.reply_text(
+        await message.reply_text(
             text,
             parse_mode="HTML",
             reply_markup=_sign_keyboard(),
@@ -224,7 +228,7 @@ async def start_subscribe_horoscope(update: Update, context: ContextTypes.DEFAUL
 
 
 async def on_sign_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return CHOOSE_SIGN
     await query.answer()
@@ -233,7 +237,9 @@ async def on_sign_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if user_data is None:
         return ConversationHandler.END
 
-    sign = query.data.replace("horo_sign:", "")
+    sign = callback_argument(query)
+    if sign not in HOROSCOPE_SIGN_LABELS:
+        return CHOOSE_SIGN
     user_data["horo_sign"] = sign
 
     await query.edit_message_text(
@@ -247,7 +253,7 @@ async def on_sign_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def on_time_today_btn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return CHOOSE_TIME_TODAY
     await query.answer()
@@ -256,7 +262,9 @@ async def on_time_today_btn(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if user_data is None:
         return ConversationHandler.END
 
-    value = query.data.replace("horo_time_today:", "")
+    value = callback_argument(query)
+    if value != "skip" and not _TIME_RE.fullmatch(value):
+        return CHOOSE_TIME_TODAY
     user_data["horo_time_today"] = None if value == "skip" else value
 
     await query.edit_message_text(
@@ -295,16 +303,21 @@ async def on_time_today_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def on_time_tomorrow_btn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return CHOOSE_TIME_TOMORROW
     await query.answer()
+    message = update.effective_message
+    if message is None:
+        return CHOOSE_TIME_TOMORROW
 
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
 
-    value = query.data.replace("horo_time_tomorrow:", "")
+    value = callback_argument(query)
+    if value != "skip" and not _TIME_RE.fullmatch(value):
+        return CHOOSE_TIME_TOMORROW
     user_data["horo_time_tomorrow"] = None if value == "skip" else value
 
     text = (
@@ -313,9 +326,9 @@ async def on_time_tomorrow_btn(update: Update, context: ContextTypes.DEFAULT_TYP
         "или нажмите кнопку «Отправить локацию».\n\n"
         "Бот автоматически рассчитает смещение UTC."
     )
-    await query.message.delete()
+    await message.delete()
     await context.bot.send_message(
-        chat_id=query.message.chat_id,
+        chat_id=message.chat_id,
         text=text,
         reply_markup=_location_request_keyboard(),
         parse_mode="HTML",
@@ -419,7 +432,7 @@ async def on_tz_manual(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
 
 async def on_tz_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return CHOOSE_TZ
     await query.answer()
@@ -428,7 +441,12 @@ async def on_tz_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     if user_data is None:
         return ConversationHandler.END
 
-    utc_offset = int(query.data.replace("horo_tz:", ""))
+    try:
+        utc_offset = int(callback_argument(query))
+    except ValueError:
+        return CHOOSE_TZ
+    if not -12 <= utc_offset <= 14:
+        return CHOOSE_TZ
     user_data["horo_utc_offset"] = utc_offset
 
     sign = user_data.get("horo_sign", "aries")
@@ -444,7 +462,7 @@ async def on_tz_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
 
 async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return CONFIRM
     await query.answer()
@@ -453,13 +471,15 @@ async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int 
     if user_data is None:
         return ConversationHandler.END
 
-    action = query.data.replace("horo_confirm:", "")
+    action = callback_argument(query)
     if action == "edit":
         await query.edit_message_text(
             "✨ Выберите ваш знак зодиака:",
             reply_markup=_sign_keyboard(),
         )
         return CHOOSE_SIGN
+    if action != "yes":
+        return CONFIRM
 
     user_id = update.effective_user.id if update.effective_user else None
     if not user_id:
@@ -582,12 +602,16 @@ def _instant_horoscope_buttons() -> list[InlineKeyboardButton]:
 
 async def horoscope_now_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """One-off delivery, independent of subscription state and scheduler bookkeeping."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return ConversationHandler.END
     message = update.effective_message
     user = update.effective_user
-    if not query or not user or not message:
+    if user is None or message is None:
+        await query.answer()
         return ConversationHandler.END
-    parts = (query.data or "").split(":")
+    data = query.data
+    parts = data.split(":") if isinstance(data, str) else []
     if (
         len(parts) not in (3, 4)
         or parts[:2] != ["horo_settings", "now"]
@@ -656,17 +680,18 @@ async def horoscope_now_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def horoscope_settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query or not update.effective_user:
         return ConversationHandler.END
-    if (query.data or "").startswith("horo_settings:now:"):
+    data = query.data
+    if isinstance(data, str) and data.startswith("horo_settings:now:"):
         return await horoscope_now_callback(update, context)
-    if query.data == "horo_settings:start":
+    if data == "horo_settings:start":
         return await start_subscribe_horoscope(update, context)
     await query.answer()
 
     user_id = update.effective_user.id
-    action = query.data.replace("horo_settings:", "")
+    action = callback_argument(query)
 
     if action == "edit":
         user_data = context.user_data

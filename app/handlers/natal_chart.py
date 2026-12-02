@@ -22,6 +22,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.handlers.callback_input import callback_argument, editable_callback, is_inaccessible_message
 from app.handlers.conversation import suppress_hybrid_conversation_handler_warning
 from app.handlers.menu_intents import COMPATIBILITY_ENTRY_RE, HOROSCOPE_MENU_RE, TAROT_MENU_RE
 from app.natal.city_catalog import CityRecord, CountryRecord, find_city_by_id, search_cities, search_countries
@@ -154,13 +155,16 @@ _FAST_CITIES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
 }
 
 
-async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
-    if not message:
-        return ConversationHandler.END
-    query = getattr(update, "callback_query", None)
-    if query:
+async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str | None:
+    if getattr(update, "callback_query", None) is not None:
+        query = await editable_callback(update)
+        if query is None:
+            return None
         await query.answer()
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    user = update.effective_user
+    if not message or user is None or is_inaccessible_message(message):
+        return ConversationHandler.END
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
@@ -171,7 +175,7 @@ async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if not _natal_reports_enabled_for_handler():
         await message.reply_text("Натальные карты временно недоступны.")
         return ConversationHandler.END
-    epoch = await capture_natal_epoch(update.effective_user.id)
+    epoch = await capture_natal_epoch(user.id)
     if epoch is None:
         await message.reply_text("Не удалось начать разбор. Попробуйте /natal ещё раз.")
         return ConversationHandler.END
@@ -189,20 +193,25 @@ async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 
 async def on_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = getattr(update, "callback_query", None)
+    query = await editable_callback(update)
     if not query:
         return NATAL_MODE
     await query.answer()
     user_data = context.user_data
-    mode = query.data.replace("natal_mode:", "")
+    mode = callback_argument(query)
     if mode == "cancel":
         clear_natal_user_data(user_data)
         await query.edit_message_text("Отменено.")
         return ConversationHandler.END
     if user_data is None:
         return ConversationHandler.END
+    if mode not in {"table", "matrix", "step"}:
+        return NATAL_MODE
     if "natal_memory_epoch" not in user_data:
-        epoch = await capture_natal_epoch(update.effective_user.id)
+        user = update.effective_user
+        if user is None:
+            return ConversationHandler.END
+        epoch = await capture_natal_epoch(user.id)
         if epoch is None:
             await _show_flow_prompt(update, context, "Не удалось начать разбор. Попробуйте /natal ещё раз.")
             return ConversationHandler.END
@@ -484,14 +493,14 @@ async def on_place(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | 
 
 
 async def on_place_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return NATAL_PLACE
     await query.answer()
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
-    geoname_id = query.data.replace("natal_place:", "")
+    geoname_id = callback_argument(query)
     city = find_city_by_id(geoname_id)
     if city is None:
         await _show_flow_prompt(
@@ -570,16 +579,20 @@ async def on_focus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | 
 
 
 async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
-    query = update.callback_query
+    query = await editable_callback(update)
     if not query:
         return NATAL_CONFIRM
     await query.answer()
     user_data = context.user_data
-    action = query.data.replace("natal_confirm:", "")
+    action = callback_argument(query)
     if action == "cancel":
         clear_natal_user_data(user_data)
         await query.edit_message_text("Отменено.")
         return ConversationHandler.END
+    user = update.effective_user
+    chat = update.effective_chat
+    if action != "yes" or user is None or chat is None:
+        return NATAL_CONFIRM
     birth_input = user_data.get("natal_birth_input") if user_data is not None else None
     if user_data is None or not isinstance(birth_input, BirthInput):
         await query.edit_message_text("Данные не найдены. Запустите /natal заново.")
@@ -594,14 +607,14 @@ async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int 
     try:
         from app.repos.memory_consent import is_private_data_snapshot_current, private_data_lease
 
-        user_id = update.effective_user.id
+        user_id = user.id
         async with private_data_lease(user_id, epoch, purpose="natal:delivery", require_ltm=False) as current:
             if not current:
                 raise NatalAccessRevoked("Natal input account generation is no longer current.")
             report = await create_natal_report(
                 birth_input=birth_input,
                 user_id=user_id,
-                chat_id=update.effective_chat.id,
+                chat_id=chat.id,
                 webhook_url=webhook_url,
                 expected_epoch=epoch,
             )
@@ -622,7 +635,7 @@ async def on_input_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if not query:
         return NATAL_DATE
     await query.answer("Введите значение сообщением. Я удалю его после обработки.")
-    target = query.data.replace("natal_input:", "")
+    target = callback_argument(query)
     if target == "country":
         return NATAL_COUNTRY
     if target == "city":
@@ -713,9 +726,11 @@ async def _send_natal_result_card(
 ) -> None:
     from app.repos.memory_consent import is_private_data_snapshot_current
 
+    user = update.effective_user
+
     async def check_generation() -> None:
-        if expected_epoch is not None and not await is_private_data_snapshot_current(
-            update.effective_user.id, expected_epoch, require_ltm=False
+        if expected_epoch is not None and (
+            user is None or not await is_private_data_snapshot_current(user.id, expected_epoch, require_ltm=False)
         ):
             raise NatalAccessRevoked("Natal delivery account generation is no longer current.")
 

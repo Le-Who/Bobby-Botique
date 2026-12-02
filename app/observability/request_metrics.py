@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import Context, ContextVar
 
@@ -35,7 +35,7 @@ class RequestObservation:
         self._stages: dict[str, float] = {}
 
     @contextmanager
-    def bind(self) -> Iterator[RequestObservation]:
+    def bind(self) -> Generator[RequestObservation]:
         token = _current.set(self)
         try:
             yield self

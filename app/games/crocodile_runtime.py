@@ -457,9 +457,12 @@ class GameEventSubscription:
         if self._queue is not None:
             return await self._queue.get()
 
+        pubsub = self._pubsub
+        if pubsub is None:
+            raise RuntimeError("Game event subscription has no event source")
         channel = _events_channel(self.game_id)
         while True:
-            message = await self._pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if not message:
                 await asyncio.sleep(0.05)
                 continue

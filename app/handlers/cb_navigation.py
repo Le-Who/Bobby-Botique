@@ -22,7 +22,7 @@ __all__ = [
 import contextlib
 
 import telegram
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.ext import ContextTypes
 
 from app import state
@@ -33,6 +33,7 @@ from app.bot_commands import (
     render_help_topic,
 )
 from app.handlers import menus
+from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
@@ -60,11 +61,14 @@ def _help_lang(update: Update, context: ContextTypes.DEFAULT_TYPE, explicit: str
 
 async def deep_dive_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handles callbacks from deep dive mode buttons."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    action = query.data.split(":")[1]
+    action = callback_argument(query)
     user_id = query.from_user.id
+    message = query.message
 
     if action == "new_topic" and _is_user_busy(user_id):
         await query.answer(_BUSY_TOAST, show_alert=True)
@@ -82,7 +86,8 @@ async def deep_dive_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             from app.state import clear_retry_request
 
             clear_retry_request(user_id)
-        await query.message.reply_text(t("chat.new_topic", _lang(update)))
+        if isinstance(message, Message):
+            await message.reply_text(t("chat.new_topic", _lang(update)))
         await query.edit_message_reply_markup(reply_markup=None)
 
     elif action == "exit_search":
@@ -91,18 +96,22 @@ async def deep_dive_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update_user_chat(user_id, chat_state)
         await query.answer(t("chat.research_ended", _lang(update)))
         await query.edit_message_reply_markup(reply_markup=None)
-        await query.message.reply_text(t("chat.returned_to_chat", _lang(update)))
+        if isinstance(message, Message):
+            await message.reply_text(t("chat.returned_to_chat", _lang(update)))
 
     elif action == "deeper_dive":
         await query.edit_message_reply_markup(reply_markup=None)
         text = t("chat.deeper_dive", _lang(update))
         formatted_text, parse_mode = TelegramFormatter.format_text(text)
-        await query.message.reply_text(formatted_text, parse_mode=parse_mode)
+        if isinstance(message, Message):
+            await message.reply_text(formatted_text, parse_mode=parse_mode)
 
 
 async def new_topic_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handles the 'new_topic' button press, clearing the chat context."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     lang = _lang(update)
     await query.answer("...")
 
@@ -128,12 +137,15 @@ async def new_topic_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     await query.edit_message_reply_markup(reply_markup=None)
 
-    await query.message.reply_text(t("chat.new_topic", lang))
+    if isinstance(message := query.message, Message):
+        await message.reply_text(t("chat.new_topic", lang))
 
 
 async def new_chat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Inline new chat — edits current message, no flooding."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
 
     if _is_user_busy(user_id):
@@ -174,7 +186,9 @@ async def new_chat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def model_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Inline model menu — edits current message, no flooding."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
@@ -185,7 +199,9 @@ async def model_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Categorized help with sub-topic buttons — no flooding."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
     data = str(query.data or "")
@@ -202,7 +218,9 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def help_topic_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Shows a specific help topic with back-to-help button."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     parts = str(query.data or "").split(":")
     if len(parts) >= 3 and parts[1] in {"ru", "en"}:
@@ -226,8 +244,10 @@ async def open_documents_callback(update: Update, context: ContextTypes.DEFAULT_
     """Opens documents menu from start menu button."""
     from app.handlers.msg_document import clear_pending_document_upload
 
+    query = await editable_callback(update)
+    if query is None:
+        return
     clear_pending_document_upload(context)
-    query = update.callback_query
     await query.answer()
     user_id = query.from_user.id
     formatted_text, parse_mode, reply_markup = await menus.get_documents_menu_content(user_id)
@@ -237,7 +257,9 @@ async def open_documents_callback(update: Update, context: ContextTypes.DEFAULT_
 
 async def open_conversations_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Opens conversations menu from start menu button."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     user_id = query.from_user.id
     text, parse_mode, reply_markup = await menus.get_conversations_menu_content(user_id)
@@ -246,7 +268,9 @@ async def open_conversations_callback(update: Update, context: ContextTypes.DEFA
 
 
 async def toggle_search_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
 
     if _is_user_busy(user_id):
@@ -266,7 +290,9 @@ async def toggle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def settings_thinking_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
 
     if _is_user_busy(user_id):
@@ -320,7 +346,9 @@ async def settings_thinking_callback(update: Update, context: ContextTypes.DEFAU
 
 async def toggle_ltm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Toggle long-term memory on/off from /settings inline keyboard."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
 
     if _is_user_busy(user_id):

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, WebAppInfo
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
@@ -16,6 +16,7 @@ from app.cache import get_cache_stats
 from app.config import KYIV_TZ, settings
 from app.group_chat import group_chat_manager
 from app.handlers import menus
+from app.handlers.callback_input import callback_integer, editable_callback
 from app.metrics import role_conv_metrics
 from app.observability.workload_events import start_workload_attempt
 from app.prompt_registry import DEFAULT_ROLES
@@ -276,26 +277,24 @@ async def build_dailycroc_status_snapshot(*, now: datetime | None = None) -> tup
     current = now or datetime.now(tz=UTC)
     today = daily_croc_repo.today_puzzle_date(current)
 
-    _results = await asyncio.gather(
-        daily_croc_repo.get_delivery_status(today),
-        daily_croc_repo.get_puzzles_for_date(today),
-        get_global_setting(daily_croc_repo.DAILY_DELIVERY_SETTING_KEY, "on"),
-        get_global_setting("daily_croc_placeholder_file_id", ""),
-        get_global_setting(_DAILYCROC_PLACEHOLDER_TEST_KEY, ""),
-        get_crocodile_runtime_switches(),
-        get_hint_prewarm_health(),
-        get_daily_image_model(),
-        get_global_setting(daily_2048_repo.DAILY_GAME_MODE_SETTING_KEY, daily_2048_repo.DAILY_GAME_MODE_CROCODILE),
+    (
+        (stats, puzzles, switches, hint_health),
+        (delivery_on, placeholder, placeholder_test, image_model_raw, active_daily_mode),
+    ) = await asyncio.gather(
+        asyncio.gather(
+            daily_croc_repo.get_delivery_status(today),
+            daily_croc_repo.get_puzzles_for_date(today),
+            get_crocodile_runtime_switches(),
+            get_hint_prewarm_health(),
+        ),
+        asyncio.gather(
+            get_global_setting(daily_croc_repo.DAILY_DELIVERY_SETTING_KEY, "on"),
+            get_global_setting("daily_croc_placeholder_file_id", ""),
+            get_global_setting(_DAILYCROC_PLACEHOLDER_TEST_KEY, ""),
+            get_daily_image_model(),
+            get_global_setting(daily_2048_repo.DAILY_GAME_MODE_SETTING_KEY, daily_2048_repo.DAILY_GAME_MODE_CROCODILE),
+        ),
     )
-    stats: dict = _results[0]  # type: ignore[assignment]
-    puzzles: dict = _results[1]  # type: ignore[assignment]
-    delivery_on: str = _results[2]  # type: ignore[assignment]
-    placeholder: str = _results[3]  # type: ignore[assignment]
-    placeholder_test: str = _results[4]  # type: ignore[assignment]
-    switches: dict = _results[5]  # type: ignore[assignment]
-    hint_health: dict = _results[6]  # type: ignore[assignment]
-    image_model_raw: str = _results[7]  # type: ignore[assignment]
-    active_daily_mode: str = _results[8]  # type: ignore[assignment]
     runtime_health = get_runtime_health_snapshot()
     vertex_ready = get_vertex_client() is not None
     live_cooldown = await _get_live_model_cooldown_seconds()
@@ -354,6 +353,8 @@ async def _refresh_dailycroc_status_message(query, *, now: datetime | None = Non
 
 @admin_only
 async def list_models_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     key_data = await get_available_gemini_key(settings.RESEARCH_MODEL)
     if not key_data:
         await update.message.reply_text("Нет доступных API ключей для выполнения запроса.")
@@ -451,6 +452,8 @@ async def _send_welcome_to_new_user(user_id: int, context: ContextTypes.DEFAULT_
 
 @admin_only
 async def add_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     try:
         args = context.args
         if not args:
@@ -466,6 +469,8 @@ async def add_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 @admin_only
 async def del_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     try:
         args = context.args
         if not args:
@@ -483,33 +488,54 @@ async def del_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 @admin_only
 async def list_users_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     user_ids = await list_authorized_users()
     await update.message.reply_text("Авторизованные пользователи:\n" + "\n".join(str(uid) for uid in user_ids))
 
 
 async def unauthorized_add_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if update.effective_user.id != settings.ADMIN_ID:
+    query = await editable_callback(update)
+    if query is None:
+        return
+    if query.from_user.id != settings.ADMIN_ID:
         await query.answer("Только администратор может использовать эту кнопку", show_alert=True)
         return
 
+    message = query.message
+    if not isinstance(message, Message):
+        await query.answer("Исходное сообщение недоступно", show_alert=True)
+        return
+    data = query.data if isinstance(query.data, str) else ""
+    prefix, _, target = data.partition(":")
+    user_id = callback_integer(target)
+    if prefix != "unauthorized_add" or user_id is None:
+        await query.answer("Некорректный идентификатор пользователя", show_alert=True)
+        return
     try:
-        user_id = int(query.data.split(":")[1])
         await authorize_user(user_id)
         await invalidate_user_auth_cache(user_id)
-        await query.answer(f"Пользователь {user_id} добавлен в белый список!")
+    except Exception:
+        logging.exception("Could not authorize user %s", user_id)
+        await query.answer("Не удалось добавить пользователя", show_alert=True)
+        return
 
-        text = query.message.text_html if query.message else ""
-        text += f"\n\n✅ <b>Пользователь {user_id} добавлен в whitelist!</b>"
-        await query.edit_message_text(text, parse_mode="HTML")
-        await _send_welcome_to_new_user(user_id, context)
-    except Exception as e:
-        await query.answer(f"Ошибка: {e}", show_alert=True)
+    try:
+        await query.answer(f"Пользователь {user_id} добавлен в белый список!")
+        text = message.text_html or ""
+        await query.edit_message_text(
+            f"{text}\n\n✅ <b>Пользователь {user_id} добавлен в whitelist!</b>", parse_mode="HTML"
+        )
+    except TelegramError as exc:
+        logging.info("Authorization alert could not be updated (%s)", type(exc).__name__)
+    await _send_welcome_to_new_user(user_id, context)
 
 
 async def unauthorized_dismiss_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if update.effective_user.id != settings.ADMIN_ID:
+    query = await editable_callback(update)
+    if query is None:
+        return
+    if query.from_user.id != settings.ADMIN_ID:
         await query.answer("Только администратор может использовать эту кнопку", show_alert=True)
         return
 
@@ -523,6 +549,8 @@ async def unauthorized_dismiss_callback(update: Update, context: ContextTypes.DE
 @admin_only
 async def metrics_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает полную сводку метрик, статуса ключей и кредитов"""
+    if update.message is None:
+        return
     try:
         text = await menus.get_metrics_content()
 
@@ -549,6 +577,8 @@ async def metrics_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 @admin_only
 async def cache_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает статистику кэша"""
+    if update.message is None:
+        return
     try:
         stats = await get_cache_stats()
 
@@ -576,6 +606,8 @@ async def cache_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 @admin_only
 async def queue_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает статистику очереди задач"""
+    if update.message is None:
+        return
     try:
         stats = await task_queue.get_queue_stats()
 
@@ -606,6 +638,8 @@ async def queue_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 @admin_only
 async def clear_cache_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Очищает кэш"""
+    if update.message is None:
+        return
     try:
         from app.cache import clear_cache
 
@@ -619,6 +653,8 @@ async def clear_cache_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 @admin_only
 async def clear_old_metrics_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Очищает старые метрики (старше 30 дней)"""
+    if update.message is None:
+        return
     try:
         await clear_old_metrics()
 
@@ -631,6 +667,8 @@ async def clear_old_metrics_command(update: Update, context: ContextTypes.DEFAUL
 @admin_only
 async def update_tavily_keys_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Команда для обновления ключей Tavily API"""
+    if update.message is None:
+        return
     try:
         await update.message.reply_text("🔄 Обновляю ключи Tavily API...")
 
@@ -654,6 +692,8 @@ async def update_tavily_keys_command(update: Update, context: ContextTypes.DEFAU
 @admin_only
 async def check_tavily_keys_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Команда для проверки статуса ключей Tavily API"""
+    if update.message is None:
+        return
     try:
         await update.message.reply_text("🔍 Проверяю статус ключей Tavily API...")
 
@@ -704,6 +744,8 @@ async def check_tavily_keys_command(update: Update, context: ContextTypes.DEFAUL
 @authorized_only
 async def register_group_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Регистрирует групповой чат"""
+    if update.message is None or update.effective_user is None or update.effective_chat is None:
+        return
     user_id = update.effective_user.id
 
     chat = update.effective_chat
@@ -726,6 +768,8 @@ async def register_group_command(update: Update, context: ContextTypes.DEFAULT_T
 async def group_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает статистику группы"""
 
+    if update.message is None or update.effective_chat is None:
+        return
     chat = update.effective_chat
     if chat.type == "private":
         await update.message.reply_text("Эта команда работает только в групповых чатах.")
@@ -752,6 +796,8 @@ async def group_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 @admin_only
 async def document_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает статистику документов"""
+    if update.message is None:
+        return
     try:
         from app.document_processor import document_processor
 
@@ -780,6 +826,8 @@ async def document_stats_command(update: Update, context: ContextTypes.DEFAULT_T
 @admin_only
 async def clear_old_documents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Очищает старые документы (старше 3 дней)"""
+    if update.message is None:
+        return
     try:
         from app.document_processor import document_processor
 
@@ -808,6 +856,8 @@ async def clear_old_documents_command(update: Update, context: ContextTypes.DEFA
 @admin_only
 async def role_conv_metrics_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показать метрики ролей и бесед"""
+    if update.message is None:
+        return
     try:
         metrics = await role_conv_metrics.get_metrics_summary()
 
@@ -861,6 +911,8 @@ async def role_conv_metrics_command(update: Update, context: ContextTypes.DEFAUL
 @admin_only
 async def reload_config_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Перезагружает конфигурацию из переменных окружения"""
+    if update.message is None:
+        return
     try:
         await update.message.reply_text("🔄 Перезагружаю конфигурацию...")
 
@@ -903,6 +955,8 @@ async def reload_config_command(update: Update, context: ContextTypes.DEFAULT_TY
 @admin_only
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает справку по админским командам"""
+    if update.message is None:
+        return
     try:
         logging.info("Admin command")
 
@@ -953,6 +1007,8 @@ async def _check_single_gemini_key(client: httpx.AsyncClient, key_hash: str, api
 @admin_only
 async def check_gemini_keys_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Секретная команда для асинхронной проверки всех ключей Gemini в БД."""
+    if update.message is None:
+        return
     try:
         msg = await update.message.reply_text("🔄 Запускаю прямую проверку ключей Gemini к Google API...")
 
@@ -999,6 +1055,8 @@ async def set_inline_thinking_command(update: Update, context: ContextTypes.DEFA
     Usage: /set_inline_thinking <level>
     Valid levels: minimal, low, medium, high
     """
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     if not args or args[0].lower() not in _VALID_THINKING_LEVELS:
         current = await get_global_setting("inline_thinking_level", settings.INLINE_THINKING_LEVEL)
@@ -1032,6 +1090,8 @@ async def set_inline_tabs_command(update: Update, context: ContextTypes.DEFAULT_
     Usage: /set_inline_tabs <on|off>
     Default: off
     """
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     if not args or args[0].lower() not in _VALID_TABS_VALUES:
         current = await get_global_setting("inline_tabs_enabled", "off")
@@ -1079,6 +1139,8 @@ async def set_provider_command(update: Update, context: ContextTypes.DEFAULT_TYP
       still accessible via /model if explicitly selected.
     - ``freetheai``: Route requests through FreeTheAI models.
     """
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     current_raw = await get_global_setting("primary_provider", settings.PRIMARY_PROVIDER)
 
@@ -1122,6 +1184,8 @@ async def set_provider_command(update: Update, context: ContextTypes.DEFAULT_TYP
 async def set_daily_game_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Set the default daily game for players without a personal choice."""
 
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
 
     if not args or args[0].lower() not in _VALID_DAILY_GAME_MODES:
@@ -1161,6 +1225,8 @@ async def set_daily_game_command(update: Update, context: ContextTypes.DEFAULT_T
 async def set_dailycroc_delivery_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Toggle outgoing Daily Crocodile delivery without stopping preparation."""
 
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     current = await get_global_setting(daily_croc_repo.DAILY_DELIVERY_SETTING_KEY, "on")
 
@@ -1199,6 +1265,8 @@ async def set_inline_model_command(update: Update, context: ContextTypes.DEFAULT
 
     Usage: /set_inline_model <model_name>
     """
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     from app.runtime_settings.processes import effective_primary_model, save_primary_model
 
@@ -1243,6 +1311,8 @@ async def set_dailycroc_model_command(update: Update, context: ContextTypes.DEFA
     from app.games.crocodile_daily import get_daily_image_model
     from app.runtime_settings.legacy_models import save_croc_image_model
 
+    if update.message is None or update.effective_user is None:
+        return
     args = context.args or []
     current = await get_daily_image_model()
 
@@ -1273,6 +1343,8 @@ async def set_dailycroc_model_command(update: Update, context: ContextTypes.DEFA
 @admin_only
 async def dailycroc_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show a snapshot of today's Daily Crocodile delivery pipeline."""
+    if update.message is None:
+        return
     text, keyboard = await build_dailycroc_status_snapshot()
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
 
@@ -1360,7 +1432,10 @@ async def regenerate_dailycroc_image_callback(update: Update, context: ContextTy
     if not query:
         return
 
-    diff = query.data.split(":")[-1]
+    diff = (query.data or "").removeprefix(_DAILYCROC_REGEN_IMAGE)
+    if diff not in daily_croc_repo.DAILY_DIFFICULTIES:
+        await query.answer("Неизвестная сложность", show_alert=True)
+        return
     await query.answer(f"🖼 Перегенерация {diff}...", show_alert=False)
     try:
         today = daily_croc_repo.today_puzzle_date(datetime.now(tz=UTC))
@@ -1427,6 +1502,8 @@ async def set_dailytrivia_cover_command(update: Update, context: ContextTypes.DE
 
 @admin_only
 async def set_game_cover_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     args = context.args or []
     if not args:
         await update.message.reply_text(
@@ -1516,6 +1593,8 @@ async def wordbank_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     """Show word bank management menu."""
     from app.games.word_bank import WORD_BANK
 
+    if update.message is None:
+        return
     cats = list((WORD_BANK.get("ru") or {}).keys())
     total_words = sum(len(v) for v in (WORD_BANK.get("ru") or {}).values())
     text = f"🗂 <b>Word Bank</b>\nКатегорий: <b>{len(cats)}</b> | Слов: <b>{total_words}</b>\n\nВыберите действие:"
