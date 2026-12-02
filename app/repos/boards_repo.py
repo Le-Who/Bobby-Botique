@@ -13,12 +13,18 @@ import logging
 import time
 from typing import Any
 
+from asyncpg import ForeignKeyViolationError
+
 from app import database as db
 from app.utils.json_compat import json
 
 logger = logging.getLogger(__name__)
 
 _TABLE_VERIFIED = False
+
+
+class BoardCreatorUnavailable(Exception):
+    """The creator has no account to own this board."""
 
 
 _CREATE_DDL_STATEMENTS = [
@@ -74,37 +80,48 @@ async def create_board(
         )
         return rows[0]["id"] if rows else None
     except Exception as exc:
+        if (
+            isinstance(exc, ForeignKeyViolationError)
+            and getattr(exc, "constraint_name", None) == "inline_boards_creator_fk"
+        ):
+            raise BoardCreatorUnavailable from None
         logger.error("boards_repo.create_board: %s", exc, exc_info=True)
         return None
 
 
-async def link_board_to_chat(
-    inline_msg_id: str,
+async def bind_board_reply(
+    *,
+    board_id: int,
+    creator_id: int,
     chat_id: int,
     message_id: int,
-) -> bool:
-    """Set chat_id and message_id for a board (called on first callback press).
-
-    Returns True if a row was updated, False otherwise.
-    """
+) -> dict[str, Any] | None:
+    """Bind the original chat message once and accept subsequent replies at that position."""
     await _ensure_table()
     try:
         rows = await db.db_query(
             """
             UPDATE inline_boards
-               SET chat_id    = $2,
-                   message_id = $3,
-                   updated_at = NOW()
-             WHERE inline_msg_id = $1
-               AND chat_id IS NULL
-            RETURNING id
+               SET chat_id = $3,
+                   message_id = $4,
+                   updated_at = CASE WHEN chat_id IS NULL THEN NOW() ELSE updated_at END
+             WHERE id = $1 AND creator_id = $2 AND NOT closed
+               AND ((chat_id IS NULL AND message_id IS NULL) OR (chat_id = $3 AND message_id = $4))
+            RETURNING *
             """,
-            (inline_msg_id, chat_id, message_id),
+            (board_id, creator_id, chat_id, message_id),
         )
-        return bool(rows)
+        return _decode_board(rows[0]) if rows else None
     except Exception as exc:
-        logger.error("boards_repo.link_board_to_chat: %s", exc, exc_info=True)
-        return False
+        logger.error("boards_repo.bind_board_reply: %s", exc, exc_info=True)
+        return None
+
+
+def _decode_board(record: Any) -> dict[str, Any]:
+    board = dict(record)
+    if isinstance(board.get("entries"), str):
+        board["entries"] = json.loads(board["entries"])
+    return board
 
 
 async def get_board_by_inline_msg(inline_msg_id: str) -> dict[str, Any] | None:
@@ -115,12 +132,7 @@ async def get_board_by_inline_msg(inline_msg_id: str) -> dict[str, Any] | None:
             "SELECT * FROM inline_boards WHERE inline_msg_id = $1 AND NOT closed",
             (inline_msg_id,),
         )
-        if not rows:
-            return None
-        row = dict(rows[0])
-        if isinstance(row.get("entries"), str):
-            row["entries"] = json.loads(row["entries"])
-        return row
+        return _decode_board(rows[0]) if rows else None
     except Exception as exc:
         logger.error("boards_repo.get_board_by_inline_msg: %s", exc, exc_info=True)
         return None
@@ -137,12 +149,7 @@ async def get_board_by_chat_msg(chat_id: int, message_id: int) -> dict[str, Any]
             """,
             (chat_id, message_id),
         )
-        if not rows:
-            return None
-        row = dict(rows[0])
-        if isinstance(row.get("entries"), str):
-            row["entries"] = json.loads(row["entries"])
-        return row
+        return _decode_board(rows[0]) if rows else None
     except Exception as exc:
         logger.error("boards_repo.get_board_by_chat_msg: %s", exc, exc_info=True)
         return None
@@ -152,10 +159,12 @@ async def add_entry(
     board_id: int,
     user_name: str,
     text: str,
+    *,
+    message_id: int | None = None,
 ) -> list[dict] | None:
-    """Append one entry to the board and increment the new-entries counter.
+    """Append one distinct reply to the board and increment the new-entries counter.
 
-    Returns the updated entries list, or None on error.
+    Returns the updated entries list, or None if the reply was not appended.
     """
     await _ensure_table()
     entry = {
@@ -163,6 +172,9 @@ async def add_entry(
         "text": text[:1000],
         "ts": time.time(),
     }
+    if message_id is not None:
+        entry["message_id"] = message_id
+    duplicate = [{"message_id": message_id}] if message_id is not None else None
     try:
         rows = await db.db_query(
             """
@@ -171,9 +183,10 @@ async def add_entry(
                    entries_since_last_synthesis = entries_since_last_synthesis + 1,
                    updated_at                  = NOW()
              WHERE id = $1 AND NOT closed
+               AND ($3::jsonb IS NULL OR NOT (entries @> $3::jsonb))
             RETURNING entries, entries_since_last_synthesis
             """,
-            (board_id, [entry]),
+            (board_id, [entry], duplicate),
         )
         if not rows:
             return None
@@ -182,7 +195,7 @@ async def add_entry(
             entries = json.loads(entries)
         return entries
     except Exception as exc:
-        logger.error("boards_repo.add_entry board_id=%s: %s", board_id, exc, exc_info=True)
+        logger.error("boards_repo.add_entry board_id=%s: %s", board_id, type(exc).__name__)
         return None
 
 
@@ -201,6 +214,8 @@ async def get_new_entries_count(board_id: int) -> int:
 
 async def update_summary(board_id: int, summary: str, *, expected_entry_count: int | None = None) -> bool:
     """Publish a summary only while its board and entry snapshot remain current."""
+    if not summary.strip():
+        return False
     await _ensure_table()
     try:
         rows = await db.db_query(

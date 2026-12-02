@@ -80,6 +80,7 @@ Telegram update → bot.py / handlers → context + provider routing
 | Research | `app/core/agentic.py`, `app/search_services.py`, `app/search_jina.py`: bounded research/tool execution |
 | Context | `app/context/`, `app/prompt_registry.py`: history, budgets, summaries and prompt templates |
 | Documents | `app/documents/`, `app/document_processor.py`: extraction, chunking, persistence and Q&A |
+| Inline boards | `app/handlers/board_handler.py` and `app/repos/boards_repo.py` bind the original card, collect each reply once and [render the current summary](adr/0008-telegram-interfaces-and-rendering.md). |
 | Persistence | `app/database.py`: pool/lifecycle; `app/repos/`: domain queries; `app/db/`: migrations, validation, RLS and seed |
 | State/concurrency | `app/state.py`: local state and DB persistence; `app/adapters/concurrency.py`: Redis/local semaphores; `app/utils/background_tasks.py`: tracked detached work |
 | Daily products | `app/games/`: Crocodile, 2048, trivia and shared daily AI authoring; matching handlers/repositories own Telegram delivery and storage. `crocodile_daily_preferences.daily_game` stores a player's optional choice; the admin mode is the fallback. The scheduler prepares all three games, with a seven-day lookahead for the admin default and tomorrow for the others. |

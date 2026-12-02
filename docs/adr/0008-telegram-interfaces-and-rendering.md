@@ -47,10 +47,22 @@ When a buffered album falls back to a single image, the adapter constructs
 the update fields expected by the shared request dispatcher.
 
 Board replies use Telegram's `via_bot` exception and are intercepted before
-ordinary message deduplication and authorization. A board binds to its chat
-once, and claimed replies do not fall through to standard handling after a
-board error. Forwarded-memory callbacks acknowledge immediately because their
-callback can be answered once and embedding can outlive its deadline. A bot's
+ordinary message handlers, including request logging and authorization. Inline
+result feedback persists the board for an existing account and installs its
+action keyboard. An inline callback carries
+the inline message ID, so the first reply to the original card supplies the
+chat and message IDs. The sender and board-specific callback buttons identify
+the original, and storage accepts a single chat position and one entry per
+reply message. A legacy pending button can restore the action keyboard. Replies
+to a recognized pending, closed, or unavailable card stay out of normal request
+handling and may receive a status message. Participants can repeat an early
+reply once the action keyboard appears. Empty synthesis results preserve the
+previous summary and pending entries. Automatic synthesis is admitted as a
+tracked job after the idea is saved. If capacity is exhausted, a later reply
+or manual refresh can synthesize the saved ideas. Both active and closed cards
+render summary content as bounded plaintext. Forwarded-memory callbacks
+acknowledge immediately because their callback can be answered once and
+embedding can outlive its deadline. A bot's
 own reactions cannot count as user feedback. The feedback keyboard reveals the
 two choices behind one button because Telegram only allows the bot one reaction
 on a message and the response keyboard has finite space. Tarot choice sends a
