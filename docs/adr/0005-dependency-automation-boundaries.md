@@ -21,6 +21,12 @@ pre-1.0 packages in individual pull requests. A minor release can change a
 pre-1.0 interface, and provider releases can change API defaults, request
 serialization, or retry behavior even when the dependency still resolves.
 
+Dependabot skips Tenacity 9.2.1 because the locked Google Gen AI SDK requires
+`tenacity<9.2.0`. The frontier audit checks the newest eligible Tenacity release
+independently of this exception. Review the exception with each Google SDK
+update. Remove it when the locked SDK permits 9.2.1 or the frontier resolves
+that release. [Dependabot job](https://github.com/Le-Who/Bobby-Botique/actions/runs/46841338839)
+
 Use canonical package names in `pyproject.toml`. Dependabot's uv updater has
 failed to rewrite a manifest requirement when its case differs from the
 canonical name in `uv.lock`. The repository validates the spelling in

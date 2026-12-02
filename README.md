@@ -730,7 +730,7 @@ GitHub schedules `Dependency Frontier Audit` every Monday at 05:23 UTC. You can 
 
 A complete audit of the current default branch updates the open frontier issue with the latest actionable candidates. When a complete audit finds none, the workflow records that result in the issue and closes it. New findings after closure open a new issue. An incomplete audit reports its missing evidence in Actions. [Frontier workflow](.github/workflows/dependency-frontier.yml)
 
-Dependabot checks Python dependencies every Monday at 08:00 UTC and the Docker base every two weeks. Both use a seven-day cooldown. Dependabot groups low-risk Python minor and patch updates. Major updates, provider SDKs, and packages still at `0.x` receive individual review. Dependency pull requests require manual merge. [Dependabot configuration](.github/dependabot.yml)
+Dependabot checks Python dependencies every Monday at 08:00 UTC and the Docker base every two weeks. Both use a seven-day cooldown. Dependabot groups low-risk Python minor and patch updates. Major updates, provider SDKs, and packages still at `0.x` receive individual review. Dependency pull requests require manual merge. [Dependabot configuration](.github/dependabot.yml), [dependency automation policy](docs/adr/0005-dependency-automation-boundaries.md)
 
 ### Find a pull request for an audit candidate
 
