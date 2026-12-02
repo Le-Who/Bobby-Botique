@@ -3,10 +3,14 @@
 import json
 import shutil
 import subprocess
+from importlib.metadata import requires
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 WORKFLOW_PATH = Path(".github/workflows/dependency-frontier.yml")
 DEPENDABOT_PATH = Path(".github/dependabot.yml")
@@ -262,3 +266,21 @@ def test_dependabot_isolates_provider_sdks_and_pre_one_packages() -> None:
     assert {"asyncpg", "google-genai", "httpx", "httpx2", "hypercorn", "openai", "quart", "ruff", "uvloop"} <= set(
         group["exclude-patterns"]
     )
+
+
+def test_dependabot_skips_only_exact_tenacity_versions_rejected_by_google_sdk() -> None:
+    for rule in _dependabot()["uv"].get("ignore", []):
+        if canonicalize_name(rule["dependency-name"]) != "tenacity":
+            continue
+        assert rule.keys() == {"dependency-name", "versions"} and rule["versions"]
+        sdk_requirements = [
+            requirement.specifier
+            for requirement in map(Requirement, requires("google-genai") or ())
+            if canonicalize_name(requirement.name) == "tenacity"
+            and (requirement.marker is None or requirement.marker.evaluate())
+        ]
+        for ignored in rule["versions"]:
+            version = Version(ignored)
+            assert any(version not in specifier for specifier in sdk_requirements), (
+                f"The installed google-genai allows tenacity {version}. Remove that Dependabot exception."
+            )
