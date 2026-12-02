@@ -11,6 +11,18 @@ how the current lock and manifest compare with package index releases after a
 seven-day cooldown, and tests candidate resolution for Linux and Windows.
 Manual dispatch provides a fresh audit between scheduled runs.
 
+Dependabot also checks workflow actions every Monday at 08:00 UTC with a
+seven-day release cooldown. Each action update gets its own PR so reviewers
+can check runner requirements, input and output changes, and permissions.
+[GitHub Actions update policy](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/auto-update-actions)
+
+The Python image tag in `Dockerfile` identifies the supported minor line.
+Dependabot can refresh its digest and propose patch updates within that line.
+For a Python major or minor upgrade, change the project Python requirement,
+image tag, and CI targets in one reviewed change. The Docker update rule follows
+the new tag automatically. The image build creates the virtual environment with
+the base image's interpreter. [Docker tag rules](https://github.com/dependabot/dependabot-core/tree/main/docker#supported-tag-schemas)
+
 A complete audit of the current default branch maintains one open issue while
 resolvable candidates need review. A complete audit with no actionable findings
 closes the issue. A later actionable audit opens a new issue. Reviewers can use

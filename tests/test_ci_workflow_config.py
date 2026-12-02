@@ -345,7 +345,9 @@ def test_advisory_retains_production_dependency_evidence_when_audit_fails() -> N
     sbom_index = next(index for index, run in enumerate(runs) if "--format cyclonedx1.5" in run)
     license_index = next(index for index, run in enumerate(runs) if "scripts/dependency_license_inventory.py" in run)
     audit_index = next(index for index, run in enumerate(runs) if "uv run --locked pip-audit" in run)
-    upload_index = next(index for index, step in enumerate(steps) if step.get("uses") == "actions/upload-artifact@v4")
+    upload_index = next(
+        index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
 
     assert export_index < sbom_index < license_index < audit_index < upload_index
     assert "-r .pytest_tmp/production-requirements.txt" in runs[audit_index]
@@ -363,7 +365,7 @@ def test_advisory_retains_production_dependency_evidence_when_audit_fails() -> N
 def test_ci_builds_and_offline_smokes_the_production_container() -> None:
     container_job = _job(_workflow(), "container-smoke")
     job = _parsed_workflow()["jobs"]["container-smoke"]
-    build = next(step for step in job["steps"] if step.get("uses") == "docker/build-push-action@v6")
+    build = next(step for step in job["steps"] if step.get("uses", "").startswith("docker/build-push-action@"))
 
     assert build["with"]["context"] == "."
     assert build["with"]["load"] is True

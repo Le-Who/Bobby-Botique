@@ -151,6 +151,23 @@ async def test_taskmanager_submit_retryable():
 
 
 @pytest.mark.asyncio
+async def test_taskmanager_executes_falsey_coroutine_factory():
+    calls = []
+
+    class Factory:
+        def __bool__(self):
+            return False
+
+        async def __call__(self):
+            calls.append("ran")
+
+    manager = TaskManager()
+    factory = Factory()
+    await manager.submit_retryable(factory, retry=0)
+    assert calls == ["ran"]
+
+
+@pytest.mark.asyncio
 async def test_taskmanager_emits_canonical_job_lifecycle_once_per_execution():
     tm = TaskManager()
     captured = []

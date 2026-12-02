@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import database
-from app.handlers import board_handler
+from app import database, process_policies
+from app.handlers import board_handler, inline
 from app.repos import boards_repo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["closed", "changed"])
+@pytest.mark.parametrize("state", ["closed", "changed", "empty"])
 async def test_summary_preserves_closed_or_newer_board(monkeypatch, state):
     with closing(sqlite3.connect(":memory:")) as connection:
         connection.row_factory = sqlite3.Row
@@ -40,7 +40,9 @@ async def test_summary_preserves_closed_or_newer_board(monkeypatch, state):
         monkeypatch.setattr(boards_repo, "_TABLE_VERIFIED", True)
         monkeypatch.setattr(boards_repo.db, "db_query", query)
 
-        monkeypatch.setattr(board_handler, "_run_synthesis", AsyncMock(return_value="Stale summary"))
+        monkeypatch.setattr(
+            board_handler, "_run_synthesis", AsyncMock(return_value=" \n" if state == "empty" else "Stale summary")
+        )
         bot = SimpleNamespace(edit_message_text=AsyncMock())
         await board_handler._maybe_synthesize(
             bot,
@@ -52,6 +54,17 @@ async def test_summary_preserves_closed_or_newer_board(monkeypatch, state):
         row = connection.execute("SELECT last_summary, entries_since_last_synthesis FROM inline_boards").fetchone()
         assert tuple(row) == ("Original summary", 1)
         bot.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("output", [None, " \n "])
+async def test_empty_provider_output_has_no_fallback_summary(monkeypatch, explicit, output):
+    monkeypatch.setattr(inline, "get_inline_model", AsyncMock(return_value="synthetic-model"))
+    monkeypatch.setattr(process_policies, "resolve_process", AsyncMock(return_value=SimpleNamespace(explicit=explicit)))
+    monkeypatch.setattr(process_policies, "execute_text_process", AsyncMock(return_value=(output, None)))
+    monkeypatch.setattr(inline, "_stream_inline_fast", AsyncMock(return_value=(output, [])))
+    assert await board_handler._run_synthesis("Synthetic topic", [{"user": "Member", "text": "First idea"}]) == ""
 
 
 @pytest.mark.asyncio

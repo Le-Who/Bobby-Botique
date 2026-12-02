@@ -1594,7 +1594,7 @@ class ProviderRouter:
                     race_tasks.append(asyncio.create_task(reserve(len(race_tasks), reason_code)))
 
                 try:
-                    while winner_idx is None and len(done) < len(tasks):
+                    while winner_idx is None and (live_key_count() or reserve_phase is _ReservePhase.PREPARING):
                         try:
                             deadline = (
                                 min(model_deadline, hedge_deadline)

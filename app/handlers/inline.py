@@ -626,7 +626,7 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
         topic = _BOARD_PREFIX_RE.sub("", user_query).strip() or user_query
         board_init_html = t("inline.board_init", lang, topic=_html.escape(topic))
         board_keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t("inline.board_activated", lang), callback_data="board_link:pending")]]
+            [[InlineKeyboardButton(t("inline.loading", lang), callback_data="board_link:pending")]]
         )
         results_board = [
             InlineQueryResultArticle(
@@ -905,13 +905,11 @@ async def handle_chosen_inline_result(update: Update, context: ContextTypes.DEFA
 
     if result_id == "board":
         topic = _BOARD_PREFIX_RE.sub("", user_query).strip() or user_query
-        get_task_manager().submit(
-            _init_board_async(
-                bot=context.bot,
-                inline_message_id=inline_message_id,
-                topic=topic,
-                creator_id=user_id or 0,
-            )
+        await _init_board_async(
+            bot=context.bot,
+            inline_message_id=inline_message_id,
+            topic=topic,
+            creator_id=user_id or 0,
         )
         return
 
@@ -1100,27 +1098,34 @@ async def _init_board_async(
     topic: str,
     creator_id: int,
 ) -> None:
-    """Persist a new board in the DB. Called as background task from ChosenInlineResult.
+    """Persist a chosen board and publish the keyboard its replies can identify."""
+    from app.handlers.board_handler import _closed_keyboard, publish_board_keyboard
+    from app.repos.boards_repo import BoardCreatorUnavailable, create_board, get_board_by_inline_msg
 
-    We cannot determine chat_id/message_id here — that happens via the first
-    callback press (board_link:pending -> board_handler.handle_board_link_callback).
-    """
     try:
-        from app.repos.boards_repo import create_board
-
-        await create_board(
+        board_id = await create_board(
             inline_msg_id=inline_message_id,
             topic=topic,
             creator_id=creator_id,
         )
-        logging.info(
-            "Board created: inline_msg_id=%s topic=%r creator=%s",
-            inline_message_id,
-            topic,
-            creator_id,
-        )
+        if board_id is None:
+            existing_board = await get_board_by_inline_msg(inline_message_id)
+            if not existing_board or existing_board["creator_id"] != creator_id:
+                return
+            board_id = existing_board["id"]
+        if await publish_board_keyboard(bot, inline_message_id, board_id):
+            logging.info("Board %s action keyboard published", board_id)
+    except BoardCreatorUnavailable:
+        try:
+            await bot.edit_message_text(
+                inline_message_id=inline_message_id,
+                text="Доску не удалось создать. Создателю нужно открыть бота, проверить доступ и создать новую доску.",
+                reply_markup=_closed_keyboard(),
+            )
+        except Exception as exc:
+            logging.warning("Unavailable board card could not be updated (%s)", type(exc).__name__)
     except Exception as exc:
-        logging.error("Board init failed for inline_msg_id=%s: %s", inline_message_id, exc, exc_info=True)
+        logging.warning("Board initialization failed (%s)", type(exc).__name__)
 
 
 async def _init_croc_game_async(

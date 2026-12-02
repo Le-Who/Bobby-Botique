@@ -47,6 +47,14 @@ uv run --locked mypy app bot.py
 uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser" --override-ini="addopts=" --timeout=30
 ```
 
+CI uses Mypy with the module-specific settings in `pyproject.toml`. For an
+additional local check, install `ty` with `uv tool install ty@1.0.0` and run
+`ty check --python .venv app bot.py` after the locked sync. You can pass a
+single file while working on a change. ty uses its own diagnostic rules, so
+review findings against the caller and the actual library types. Its language
+server also provides inline diagnostics, hover and navigation in supported
+editors. [Editor setup](https://docs.astral.sh/ty/editors/)
+
 `pytest.ini` defaults to `-n auto --dist=loadgroup --basetemp=.pytest_tmp --timeout=30`.
 The commands above clear `addopts` to run serially without reusing that fixed
 temporary directory and retain the per-test timeout explicitly. Browser cases
@@ -169,7 +177,8 @@ deliberately.
 
 ## Tooling and hooks
 
-Pre-commit and locked/CI Ruff are aligned at 0.17.2. Install hooks for each clone:
+Pre-commit runs Ruff through `uv run --locked`, using the same version from
+`uv.lock` as CI. Install hooks for each clone:
 
 ```bash
 uv run --locked pre-commit install

@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.dependency_deploy_scope import classify
+
 WORKFLOW = Path(".github/workflows/deploy.yml")
 GUARDS = (
     ("classify-dependency-scope", "Verify trusted and current CI source"),
@@ -95,12 +97,81 @@ const scenarios = [
     for (const args of calls) {
       assert.deepEqual(args, {
         owner: "Le-Who", repo: "gemaibotv2", ref: "heads/vps_testai",
+        headers: { "X-GitHub-Api-Version": "2026-03-10" },
       }, `${scenario.name}: exact production branch lookup`);
     }
   }
   console.log(JSON.stringify({ passed: scenarios.length }));
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
+
+
+NODE_SCOPE_HARNESS = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { script, mergeSha } = JSON.parse(fs.readFileSync(0, "utf8"));
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const context = { repo: { owner: "owner", repo: "repository" } };
+const associatedPulls = Symbol("associatedPulls");
+const listFiles = Symbol("listFiles");
+const github = {
+  rest: { repos: { listPullRequestsAssociatedWithCommit: associatedPulls }, pulls: { listFiles } },
+  paginate: async (endpoint, args) => {
+    assert.deepEqual(args.headers, { "X-GitHub-Api-Version": "2026-03-10" });
+    if (endpoint === associatedPulls) {
+      assert.equal(args.commit_sha, process.env.DEPLOY_HEAD_SHA);
+      return [{
+        number: 42,
+        merged_at: "2026-12-02T09:12:23Z",
+        base: { ref: "vps_testai", sha: "b".repeat(40) },
+        head: { repo: { full_name: "owner/repository" } },
+      }];
+    }
+    assert.equal(endpoint, listFiles);
+    assert.equal(args.pull_number, 42);
+    return [{ filename: "pyproject.toml" }, { filename: "uv.lock" }];
+  },
+  graphql: async (query, args) => {
+    assert.match(query, /mergeCommit\s*\{\s*oid\s*\}/);
+    assert.deepEqual(args, { ...context.repo, number: 42 });
+    return { repository: { pullRequest: { mergeCommit: mergeSha === null ? null : { oid: mergeSha } } } };
+  },
+};
+const load = (module) => {
+  assert.equal(module, "node:fs");
+  return { writeFileSync: (path, contents) => {
+    assert.equal(path, "dependency-deploy-scope.json");
+    console.log(contents);
+  } };
+};
+new AsyncFunction("github", "context", "require", script)(github, context, load)
+  .catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+
+
+@pytest.mark.parametrize("merge_sha", ["a" * 40, "c" * 40, None], ids=["matching", "wrong", "missing"])
+def test_deploy_scope_checks_the_public_graphql_merge_commit(merge_sha: str | None) -> None:
+    steps = _jobs()["classify-dependency-scope"]["steps"]
+    scope = _guard(steps, "Collect pull request scope for the verified commit")
+    node = shutil.which("node")
+    assert node is not None, "Node.js is required to execute deployment scope lookup."
+    environment = {
+        name: value for name, value in os.environ.items() if name.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}
+    }
+    sha = "a" * 40
+    result = subprocess.run(
+        [node, "-e", NODE_SCOPE_HARNESS],
+        input=json.dumps({"script": scope["with"]["script"], "mergeSha": merge_sha}),
+        capture_output=True,
+        encoding="utf-8",
+        env={**environment, "DEPLOY_HEAD_SHA": sha, "DEPLOY_BASE_REF": "vps_testai"},
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    eligibility = classify(json.loads(result.stdout))
+    assert eligibility["dependency_only"] is (merge_sha == sha)
+    assert eligibility["base_sha"] == ("b" * 40 if merge_sha == sha else "")
 
 
 @pytest.mark.parametrize(("job_name", "step_name"), GUARDS)

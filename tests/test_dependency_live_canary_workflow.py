@@ -34,6 +34,7 @@ def test_preflight_rejects_forks_wrong_base_and_non_dependency_files() -> None:
     assert "pr.head.repo.full_name" in preflight
     assert "repository.default_branch" in preflight
     assert "github.rest.pulls.listFiles" in preflight
+    assert '"X-GitHub-Api-Version": "2026-03-10"' in preflight
     assert 'new Set(["pyproject.toml", "uv.lock"])' in preflight
     assert "unexpected" in preflight
 
@@ -120,6 +121,8 @@ def test_live_secrets_are_dedicated_and_scoped_to_the_probe_step() -> None:
 
 def test_live_canary_status_and_job_fail_closed() -> None:
     workflow = _workflow()
+    canary = yaml.safe_load(workflow)["jobs"]["canary"]
+    upload = next(step for step in canary["steps"] if step.get("name") == "Upload redacted canary evidence")
 
     assert "statuses: write" in workflow
     assert 'state: "pending"' in workflow
@@ -127,5 +130,6 @@ def test_live_canary_status_and_job_fail_closed() -> None:
     assert 'state: passed ? "success" : "failure"' in workflow
     assert "ready_for_review" in workflow
     assert 'exit "${{ steps.canary.outputs.exit_code }}"' in workflow
-    assert "actions/upload-artifact@v4" in workflow
-    assert "if-no-files-found: error" in workflow
+    assert workflow.count('"X-GitHub-Api-Version": "2026-03-10"') == 3
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["if-no-files-found"] == "error"

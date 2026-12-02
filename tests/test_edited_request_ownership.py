@@ -10,6 +10,7 @@ import pytest
 from app import state
 from app.handlers import agent, cb_ai_actions, messages
 from app.utils import heartbeat
+from app.utils.api_logger import APILogger
 from app.utils.background_tasks import TaskManager
 from tests.factories import make_chat_state
 
@@ -177,6 +178,30 @@ async def ownership(monkeypatch):
         for task in heartbeat_tasks:
             task.cancel()
         await asyncio.gather(*heartbeat_tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+async def test_draw_worker_records_terminal_metrics_with_api_timing_handle(monkeypatch, ownership, succeeded):
+    api_logger = APILogger()
+    log_response = MagicMock(wraps=api_logger.log_response)
+    monkeypatch.setattr(api_logger, "log_response", log_response)
+    monkeypatch.setattr(messages, "api_logger", api_logger)
+    monkeypatch.setattr(messages, "send_chat_action", AsyncMock())
+    monkeypatch.setattr("app.handlers.cmd_image.check_draw_intent_async", AsyncMock(return_value="synthetic picture"))
+    generation = AsyncMock(side_effect=None if succeeded else RuntimeError("synthetic draw failure"))
+    monkeypatch.setattr("app.handlers.cmd_image._run_generation", generation)
+
+    await ownership.launch(ownership.update("draw a picture", message_id=23))
+    await asyncio.gather(*ownership.workers)
+
+    generation.assert_awaited_once()
+    log_response.assert_called_once()
+    assert log_response.call_args.kwargs.get("success", True) is succeeded
+    record_request = messages.metrics_collector.record_request
+    record_request.assert_awaited_once()
+    assert record_request.call_args.args[0] == "handle_message"
+    assert record_request.call_args.args[1] >= 0
+    assert record_request.call_args.kwargs == {"success": succeeded, "user_id": 11}
 
 
 @pytest.mark.parametrize("initial", ["ordinary", "edit"])

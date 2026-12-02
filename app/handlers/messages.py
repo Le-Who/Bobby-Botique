@@ -436,14 +436,6 @@ async def _handle_request(
             await effective_msg.reply_text(t("error.rate_limit"))
             return
 
-        try:
-            from app.handlers.board_handler import try_handle_board_reply
-
-            if await try_handle_board_reply(update, context):
-                return
-        except Exception as _board_err:
-            logging.debug("Board reply check skipped: %s", _board_err)
-
         if effective_msg.text:
             from app.middleware.dedup import is_duplicate_request
 
@@ -743,13 +735,11 @@ async def _handle_request(
                             aspect_ratio=_ds["aspect_ratio"],
                             enhance=_ds.get("enhance_prompt", False),
                         )
-                        elapsed = time.time() - _st
-                        api_logger.log_response("telegram", _st, method="handle_message")
+                        elapsed = api_logger.log_response("telegram", _st, method="handle_message")
                         await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=_uid)
                 except Exception as _e:
                     logging.error("Error in draw task wrapper for user %s: %s", _uid, _e, exc_info=True)
-                    elapsed = time.time() - _st
-                    api_logger.log_response(
+                    elapsed = api_logger.log_response(
                         "telegram", _st, method="handle_message", success=False, error_message=str(_e)
                     )
                     await metrics_collector.record_request("handle_message", elapsed, success=False, user_id=_uid)
@@ -1139,8 +1129,23 @@ async def _handle_speech_command_data(update: Update, context: ContextTypes.DEFA
     raise ApplicationHandlerStop
 
 
+async def _handle_board_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from app.handlers.board_handler import try_handle_board_reply
+
+    if await try_handle_board_reply(update, context):
+        raise ApplicationHandlerStop
+
+
 def register(application: Application) -> None:
     _msg = filters.UpdateType.MESSAGE
+    application.add_handler(
+        MessageHandler(
+            (_msg | filters.UpdateType.EDITED_MESSAGE) & filters.REPLY & ~filters.COMMAND,
+            _handle_board_reply,
+            block=True,
+        ),
+        group=-101,
+    )
     speech_source_filter = _SpeechSourceFilter()
     application.add_handler(
         MessageHandler(

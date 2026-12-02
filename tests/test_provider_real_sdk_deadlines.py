@@ -12,6 +12,7 @@ import pytest
 from google import genai
 from google.genai import live, types
 
+from app.errors import ErrorCode, extract_error_code
 from app.providers import gemini
 from app.providers.router import ProviderRouter
 from app.providers.stream_types import (
@@ -26,6 +27,29 @@ from app.providers.stream_types import (
 PRIMARY = "gemini-3.5-flash-lite"
 BACKUP = "gemini-3.1-flash-lite"
 SSE = b'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ready"}]},"finishReason":"STOP"}]}\n\n'
+
+
+@pytest.mark.asyncio
+async def test_completed_gemini_request_classifies_httpx2_read_timeout(monkeypatch):
+    async def respond(request):
+        raise httpx.ReadTimeout("synthetic read deadline", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+        client = genai.Client(
+            api_key="offline",
+            http_options=types.HttpOptions(api_version="v1beta", httpx_async_client=transport),
+        )
+        monkeypatch.setattr(gemini, "get_cached_genai_client", lambda _key: client)
+        try:
+            response = await gemini.GeminiProvider("offline").get_response(
+                [{"role": "user", "parts": ["synthetic question"]}], PRIMARY, max_retries=1
+            )
+        finally:
+            await client.aio.aclose()
+            client.close()
+
+    assert not response.success
+    assert extract_error_code(response.text) is ErrorCode.TIMEOUT
 
 
 @pytest.mark.asyncio

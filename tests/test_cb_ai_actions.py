@@ -1,9 +1,129 @@
 """Tests for app.handlers.cb_ai_actions — heavy AI action callbacks."""
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Message, Update, User
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inaccessible", [False, True], ids=["inline", "inaccessible"])
+@pytest.mark.parametrize(
+    ("handler_name", "data"),
+    [
+        ("complex_search_callback", "complex:cancel"),
+        ("complex_search_callback", "complex:confirm"),
+        ("fallback_callback", "fallback:cancel"),
+        ("fallback_callback", "fallback:confirm"),
+        ("retry_last_callback", "retry_last"),
+        ("continue_stream_callback", "continue_stream"),
+        ("tts_reply_callback", "tts_reply"),
+    ],
+)
+async def test_ai_callback_answers_once_when_telegram_message_is_unavailable(handler_name, data, inaccessible):
+    from app.handlers import cb_ai_actions
+
+    user = User(id=42, first_name="Offline", is_bot=False, language_code="en-US")
+    message = InaccessibleMessage(Chat(id=42, type=Chat.PRIVATE), 100) if inaccessible else None
+    query = CallbackQuery(
+        id="offline-callback",
+        from_user=user,
+        chat_instance="offline-chat",
+        message=message,
+        inline_message_id=None if inaccessible else "offline-inline-message",
+        data=data,
+    )
+    bot = MagicMock(spec=Bot)
+    query.set_bot(bot)
+    with (
+        patch("app.handlers.cb_ai_actions.state") as callback_state,
+        patch("app.state.ensure_state_loaded", new_callable=AsyncMock) as load_state,
+        patch("app.handlers.cb_ai_actions.get_user_chat", new_callable=AsyncMock) as get_chat,
+        patch("app.repos.chats.get_user_chat", new_callable=AsyncMock) as get_tts_chat,
+        patch("app.handlers.cb_ai_actions._schedule_ai_callback", new_callable=AsyncMock) as schedule,
+    ):
+        await getattr(cb_ai_actions, handler_name)(Update(1, callback_query=query), MagicMock())
+
+    bot.answer_callback_query.assert_awaited_once()
+    text = bot.answer_callback_query.await_args.kwargs["text"]
+    assert text and any(word in text.lower() for word in ("message", "request"))
+    assert len(bot.mock_calls) == 1
+    assert not callback_state.mock_calls
+    load_state.assert_not_awaited()
+    get_chat.assert_not_awaited()
+    get_tts_chat.assert_not_awaited()
+    schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["owned", "different-chat", "inline"])
+async def test_long_wait_cancellation_requires_the_placeholder_identity_even_if_it_cannot_edit(monkeypatch, case):
+    from app import state
+    from app.handlers.cb_ai_actions import cancel_long_wait_callback
+    from app.utils import heartbeat
+
+    user = User(id=424242, first_name="Offline", is_bot=False, language_code="en")
+    chat = Chat(id=-424242, type=Chat.GROUP)
+    message_id = 100
+    message = None if case == "inline" else InaccessibleMessage(chat, message_id)
+    query = CallbackQuery(
+        "offline-callback",
+        user,
+        "offline-chat",
+        message=message,
+        inline_message_id="offline-inline-message" if case == "inline" else None,
+        data=f"retry_wait:{message_id}",
+    )
+    bot = MagicMock(spec=Bot)
+    query.set_bot(bot)
+    owner = asyncio.create_task(asyncio.Event().wait())
+    state.register_active_task(user.id, owner)
+    state.set_last_bot_message(user.id, message_id, chat.id - 1 if case == "different-chat" else chat.id)
+    monkeypatch.setitem(heartbeat._HEARTBEAT_OWNERS, (chat.id, message_id), asyncio.Event())
+    try:
+        await cancel_long_wait_callback(Update(1, callback_query=query), MagicMock())
+        assert owner.cancelled() is (case == "owned")
+    finally:
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+        state.clear_active_task(user.id)
+        state.clear_last_bot_message(user.id)
+
+    bot.answer_callback_query.assert_awaited_once()
+    text = bot.answer_callback_query.await_args.kwargs["text"]
+    if case == "owned":
+        assert text == "Request stopped"
+    else:
+        assert text != "Request stopped"
+    bot.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "data", "operation"),
+    [
+        ("complex_search_callback", "complex:cancel", "delete_message"),
+        ("fallback_callback", "fallback:cancel", "edit_message_text"),
+    ],
+)
+async def test_ai_cancellation_mutates_the_accessible_telegram_message(handler_name, data, operation):
+    from app.handlers import cb_ai_actions
+
+    bot = MagicMock(spec=Bot)
+    message = Message(100, datetime(2026, 12, 2, tzinfo=UTC), Chat(42, Chat.PRIVATE))
+    message.set_bot(bot)
+    query = CallbackQuery("offline-callback", User(42, "Offline", False), "offline-chat", message=message, data=data)
+    query.set_bot(bot)
+
+    await getattr(cb_ai_actions, handler_name)(Update(1, callback_query=query), MagicMock())
+
+    bot.answer_callback_query.assert_awaited_once()
+    method = getattr(bot, operation)
+    method.assert_awaited_once()
+    assert method.await_args.kwargs["message_id"] == message.message_id
+    assert method.await_args.kwargs["chat_id"] == message.chat_id
 
 
 def _make_update(callback_data: str, user_id: int = 42):

@@ -29,7 +29,7 @@ jobs:
     steps:
       - name: Reject forks and non-dependency changes
         id: pr
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         with:
@@ -38,10 +38,12 @@ jobs:
             if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
               throw new Error("pr_number must be a positive integer");
             }
-            const { data: pr } = await github.rest.pulls.get({
+            const request = {
               ...context.repo,
               pull_number: prNumber,
-            });
+              headers: { "X-GitHub-Api-Version": "2026-03-10" },
+            };
+            const { data: pr } = await github.rest.pulls.get(request);
             if (pr.state !== "open") {
               throw new Error("dependency canary requires an open pull request");
             }
@@ -52,8 +54,7 @@ jobs:
               throw new Error("dependency canary pull request must target the repository default branch");
             }
             const files = await github.paginate(github.rest.pulls.listFiles, {
-              ...context.repo,
-              pull_number: prNumber,
+              ...request,
               per_page: 100,
             });
             const allowed = new Set(["pyproject.toml", "uv.lock"]);
@@ -73,18 +74,18 @@ jobs:
       contents: read
     steps:
       - name: Check out trusted baseline without credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.base_sha }}
           path: baseline
           persist-credentials: false
       - name: Check out validated candidate without credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.head_sha }}
           path: candidate
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install pinned uv
@@ -109,30 +110,31 @@ jobs:
       statuses: write
     steps:
       - name: Check out trusted baseline
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.base_sha }}
           path: baseline
           persist-credentials: false
       - name: Check out validated candidate commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.head_sha }}
           path: candidate
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install pinned uv
         run: python -m pip install "uv==0.13.5"
       - name: Mark candidate status pending
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
         with:
           script: |
             await github.rest.repos.createCommitStatus({
               ...context.repo,
+              headers: { "X-GitHub-Api-Version": "2026-03-10" },
               sha: process.env.HEAD_SHA,
               state: "pending",
               context: "dependency-live-canary",
@@ -179,7 +181,7 @@ jobs:
       - name: Upload redacted canary evidence
         id: evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dependency-live-canary-${{ needs.preflight.outputs.head_sha }}
           path: canary-artifacts/
@@ -187,14 +189,14 @@ jobs:
           retention-days: 30
       - name: Publish final candidate status
         if: always()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
           CANARY_EXIT: ${{ steps.canary.outputs.exit_code || '99' }}
           EVIDENCE_OUTCOME: ${{ steps.evidence.outcome }}
         with:
           script: |
-            const fs = require("fs");
+            const fs = require("node:fs");
             const exitCode = Number(process.env.CANARY_EXIT);
             const passed = exitCode === 0 && process.env.EVIDENCE_OUTCOME === "success";
             let readyForReview = false;
@@ -204,6 +206,7 @@ jobs:
             }
             await github.rest.repos.createCommitStatus({
               ...context.repo,
+              headers: { "X-GitHub-Api-Version": "2026-03-10" },
               sha: process.env.HEAD_SHA,
               state: passed ? "success" : "failure",
               context: "dependency-live-canary",

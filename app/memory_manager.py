@@ -97,9 +97,11 @@ class MemoryManager:
             elif memory_info["percent"] >= self.thresholds.warning_percent:
                 logging.warning("High memory usage: %.1f%%", memory_info["percent"])
                 await self._suggested_cleanup()
-            elif memory_info["percent"] <= self.thresholds.cleanup_percent:
-                if time.time() - self._last_cleanup > self._cleanup_cooldown:
-                    await self._preventive_cleanup()
+            elif (
+                memory_info["percent"] <= self.thresholds.cleanup_percent
+                and time.time() - self._last_cleanup > self._cleanup_cooldown
+            ):
+                await self._preventive_cleanup()
 
         except Exception as e:
             logging.error("Memory check error: %s", e, exc_info=True)

@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Set up pinned uv with dependency cache
@@ -52,7 +52,7 @@ jobs:
           --progress-spinner off
       - name: Upload production dependency evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: production-dependency-evidence-${{ github.sha }}
           path: |
@@ -69,8 +69,8 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: gemaibot-observability-probe-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Set up pinned uv with dependency cache
