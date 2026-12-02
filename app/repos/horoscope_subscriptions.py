@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, time
@@ -65,7 +65,7 @@ class HoroscopeDeliveryClaim:
 
 
 @asynccontextmanager
-async def claim_horoscope_delivery(user_id: int, kind: str) -> AsyncIterator[HoroscopeDeliveryClaim | None]:
+async def claim_horoscope_delivery(user_id: int, kind: str) -> AsyncGenerator[HoroscopeDeliveryClaim | None]:
     """Claim a due slot across replicas; failed/canceled sends remain retryable.
 
     Telegram sends run within this bounded owner transaction. The marker uses

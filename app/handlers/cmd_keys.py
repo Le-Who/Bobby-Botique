@@ -24,6 +24,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.handlers.callback_input import editable_callback
 from app.handlers.conversation import suppress_hybrid_conversation_handler_warning
 from app.observability.workload_events import start_workload_attempt
 from app.repos.provider_keys import (
@@ -57,10 +58,13 @@ _HEALTH_CHECKS: dict[str, str] = {
 @admin_only
 async def keys_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the provider key management grid."""
+    message = update.message
+    if message is None:
+        return
     keyboard = _build_provider_grid()
     text = "🔑 **Управление API-ключами**\n\nВыберите провайдера для просмотра статуса:"
     fmt, pm = TelegramFormatter.format_text(text)
-    await update.message.reply_text(fmt, parse_mode=pm, reply_markup=keyboard)
+    await message.reply_text(fmt, parse_mode=pm, reply_markup=keyboard)
 
 
 def _build_provider_grid() -> InlineKeyboardMarkup:
@@ -77,9 +81,13 @@ def _build_provider_grid() -> InlineKeyboardMarkup:
 @admin_only
 async def keys_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
     """Handle all keys:* callbacks."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return ConversationHandler.END
     await query.answer()
-    data = query.data or ""
+    data = query.data
+    if not isinstance(data, str):
+        return ConversationHandler.END
 
     if data.startswith("keys:show:"):
         provider = data.split(":", 2)[2]
@@ -210,20 +218,21 @@ async def _show_all_statuses(query) -> int:
 @admin_only
 async def receive_key_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handle the user's new API key message — store + delete the message."""
+    message = update.message
     provider = context.user_data.pop("keys_editing_provider", None) if context.user_data is not None else None
-    if provider not in _PROVIDERS:
+    if message is None or provider not in _PROVIDERS:
         return ConversationHandler.END
 
-    new_key = (update.message.text or "").strip()
+    new_key = (message.text or "").strip()
     if not new_key or len(new_key) < 8:
-        await update.message.reply_text("❌ Ключ слишком короткий. Попробуйте ещё раз или /keys")
+        await message.reply_text("❌ Ключ слишком короткий. Попробуйте ещё раз или /keys")
         return ConversationHandler.END
 
     await set_provider_key(provider, new_key)
 
     deleted = False
     try:
-        await update.message.delete()
+        await message.delete()
         deleted = True
     except Exception as del_err:
         logger.debug("Could not delete key message: %s", del_err)
@@ -237,7 +246,7 @@ async def receive_key_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     text = f"✅ Ключ для **{label}** обновлён.\n{deletion_note}"
     fmt, pm = TelegramFormatter.format_text(text)
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◀️ К провайдерам", callback_data="keys:back")]])
-    await update.message.chat.send_message(fmt, parse_mode=pm, reply_markup=keyboard)
+    await message.chat.send_message(fmt, parse_mode=pm, reply_markup=keyboard)
     return ConversationHandler.END
 
 

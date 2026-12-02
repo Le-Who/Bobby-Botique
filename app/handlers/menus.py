@@ -464,7 +464,6 @@ async def _get_roles_list_content(user_id, view_mode, page, active_role_key):
                 {
                     "text": f"{is_active}{r['title']}",
                     "callback": f"role_detail:{key}",
-                    "delete_callback": None,
                 }
             )
 
@@ -479,7 +478,6 @@ async def _get_roles_list_content(user_id, view_mode, page, active_role_key):
                 {
                     "text": f"{is_active}{meta.get('title', key)}",
                     "callback": f"role_detail:{key}",
-                    "delete_callback": None,
                 }
             )
     else:
@@ -711,9 +709,12 @@ async def get_conversations_menu_content(user_id, page=1):
     limit = 5
     offset = (page - 1) * limit
 
-    conversations, total_count = await asyncio.gather(
-        get_user_conversations(user_id, limit, offset), get_conversation_count(user_id)
-    )
+    if 0 <= offset <= 2**63 - 1:
+        conversations, total_count = await asyncio.gather(
+            get_user_conversations(user_id, limit, offset), get_conversation_count(user_id)
+        )
+    else:
+        conversations, total_count = [], 0
 
     if not conversations:
         empty_text = (

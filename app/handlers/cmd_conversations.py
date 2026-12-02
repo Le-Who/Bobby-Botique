@@ -20,7 +20,11 @@ from app.utils.decorators import authorized_only
 @authorized_only
 async def save_conversation_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Сохранить текущую беседу"""
-    user_id = update.effective_user.id
+    message = update.message
+    user = update.effective_user
+    if message is None or user is None:
+        return
+    user_id = user.id
 
     args = context.args
     if not args:
@@ -51,15 +55,19 @@ async def save_conversation_command(update: Update, context: ContextTypes.DEFAUL
     conv_id = await save_conversation(user_id, title, role_type, role_id)
     if conv_id:
         await role_conv_metrics.record_conversation_saved()
-        await update.message.reply_text(f"✅ Беседа сохранена с ID: {conv_id}")
+        await message.reply_text(f"✅ Беседа сохранена с ID: {conv_id}")
     else:
-        await update.message.reply_text("❌ Ошибка при сохранении беседы")
+        await message.reply_text("❌ Ошибка при сохранении беседы")
 
 
 @authorized_only
 async def conversations_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показать список сохранённых бесед"""
-    user_id = update.effective_user.id
+    message = update.message
+    user = update.effective_user
+    if message is None or user is None:
+        return
+    user_id = user.id
 
     page = 1
     if context.args and context.args[0].isdigit():
@@ -68,19 +76,23 @@ async def conversations_command(update: Update, context: ContextTypes.DEFAULT_TY
     text, parse_mode, reply_markup = await menus.get_conversations_menu_content(user_id, page)
 
     if reply_markup is None:
-        await update.message.reply_text(text)
+        await message.reply_text(text)
     else:
-        await update.message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+        await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
 
 
 @authorized_only
 async def switch_conversation_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Переключиться на беседу"""
-    user_id = update.effective_user.id
+    message = update.message
+    user = update.effective_user
+    if message is None or user is None:
+        return
+    user_id = user.id
 
     args = context.args
     if not args or not args[0].isdigit():
-        await update.message.reply_text(
+        await message.reply_text(
             "Использование: /switch <ID беседы>\n\nИспользуйте /conversations для просмотра списка бесед."
         )
         return
@@ -90,44 +102,51 @@ async def switch_conversation_command(update: Update, context: ContextTypes.DEFA
 
     if success:
         await role_conv_metrics.record_conversation_switched()
-        await update.message.reply_text(f"✅ Переключились на беседу {conv_id}")
+        await message.reply_text(f"✅ Переключились на беседу {conv_id}")
     else:
-        await update.message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
+        await message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
 
 
 @authorized_only
 async def rename_conversation_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Переименовать беседу"""
-    user_id = update.effective_user.id
+    message = update.message
+    user = update.effective_user
+    if message is None or user is None:
+        return
+    user_id = user.id
 
     args = context.args
     if not args or len(args) < 2 or not args[0].isdigit():
-        await update.message.reply_text("Использование: /rename <ID беседы> <новое название>")
+        await message.reply_text("Использование: /rename <ID беседы> <новое название>")
         return
 
     conv_id = int(args[0])
     new_title = " ".join(args[1:])
 
     if len(new_title) > 100:
-        await update.message.reply_text("❌ Название беседы слишком длинное (максимум 100 символов)")
+        await message.reply_text("❌ Название беседы слишком длинное (максимум 100 символов)")
         return
 
     success = await rename_conversation(user_id, conv_id, new_title)
 
     if success:
         await role_conv_metrics.record_conversation_renamed()
-        await update.message.reply_text(f"✅ Беседа {conv_id} переименована в '{new_title}'")
+        await message.reply_text(f"✅ Беседа {conv_id} переименована в '{new_title}'")
     else:
-        await update.message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
+        await message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
 
 
 @authorized_only
 async def delete_conversation_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Удалить беседу"""
+    message = update.message
+    if message is None:
+        return
 
     args = context.args
     if not args or not args[0].isdigit():
-        await update.message.reply_text(
+        await message.reply_text(
             "Использование: /delete <ID беседы>\n\nИспользуйте /conversations для просмотра списка бесед."
         )
         return
@@ -140,7 +159,7 @@ async def delete_conversation_command(update: Update, context: ContextTypes.DEFA
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
 
-    await update.message.reply_text(
+    await message.reply_text(
         f"⚠️ Вы уверены, что хотите удалить беседу {conv_id}?\n\nЭто действие нельзя отменить!",
         reply_markup=reply_markup,
     )

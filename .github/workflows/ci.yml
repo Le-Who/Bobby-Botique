@@ -53,7 +53,7 @@ jobs:
         run: uv run --locked ruff format --check .
 
   type-check:
-    name: Type Check (Mypy)
+    name: Type Check (Mypy and ty)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -71,6 +71,8 @@ jobs:
         run: uv sync --locked --link-mode copy
       - name: Mypy
         run: uv run --locked mypy app bot.py
+      - name: ty
+        run: uv run --locked ty check app bot.py --error-on-warning --output-format github
 
   test-unit:
     name: Test Unit and E2E

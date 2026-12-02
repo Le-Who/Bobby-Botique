@@ -35,7 +35,7 @@ class UserScopedUpdateProcessor(BaseUpdateProcessor):
         super().__init__(max_concurrent_updates)
         self._user_locks: dict[int, _UserLock] = {}
 
-    async def process_update(  # type: ignore[misc,override]
+    async def process_update(  # type: ignore[misc,override]  # ty: ignore[override-of-final-method]
         self,
         update: object,
         coroutine: Awaitable[Any],

@@ -195,7 +195,7 @@ def register(application: Application) -> None:
     application.add_handler(CallbackQueryHandler(role_rename_pick_callback, pattern="^role_rename_pick:"))
     application.add_handler(CallbackQueryHandler(role_rename_cancel_callback, pattern="^role_rename_cancel$"))
 
-    application.add_handler(CallbackQueryHandler(lambda u, c: u.callback_query.answer(), pattern="^noop$"))
+    application.add_handler(CallbackQueryHandler(_noop_callback, pattern="^noop$"))
 
     application.add_handler(CallbackQueryHandler(conv_rename_callback, pattern="^conv_rename$"))
     application.add_handler(CallbackQueryHandler(conv_rename_ask_callback, pattern="^conv_rename_ask:"))

@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from app.observability.context import current_context, span_scope
@@ -20,7 +20,7 @@ def get_trace_context() -> dict[str, str | int | None]:
 
 
 @contextmanager
-def bind_request_span(request_id: str | None = None, span_name: str = "request") -> Iterator[dict[str, str | None]]:
+def bind_request_span(request_id: str | None = None, span_name: str = "request") -> Generator[dict[str, str | None]]:
     """Bind a lightweight trace/span context that is correlated with request_id.
 
     Contract:

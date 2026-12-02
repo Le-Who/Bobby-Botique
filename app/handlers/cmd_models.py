@@ -23,6 +23,7 @@ from telegram.ext import (
 )
 
 from app.config import get_model_hash
+from app.handlers.callback_input import editable_callback
 from app.handlers.conversation import suppress_hybrid_conversation_handler_warning
 from app.repos.models_repo import (
     ModelCatalogSource,
@@ -67,10 +68,13 @@ def _models_admin_step(func):
 @_models_admin_step
 async def models_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Show the provider selector for model management."""
+    message = update.message
+    if message is None:
+        return ConversationHandler.END
     keyboard = _build_provider_selector()
     text = "🧠 **Управление моделями**\n\nВыберите провайдера:"
     fmt, pm = TelegramFormatter.format_text(text)
-    await update.message.reply_text(fmt, parse_mode=pm, reply_markup=keyboard)
+    await message.reply_text(fmt, parse_mode=pm, reply_markup=keyboard)
     return ConversationHandler.END
 
 
@@ -82,17 +86,22 @@ def _build_provider_selector() -> InlineKeyboardMarkup:
 @_models_admin_step
 async def models_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Route all models:* callback_data payloads."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return ConversationHandler.END
     await query.answer()
-    data = query.data or ""
+    data = query.data
+    if not isinstance(data, str):
+        return ConversationHandler.END
 
     if data.startswith("models:show:"):
         provider = data.split(":", 2)[2]
         return await _show_provider_view(query, provider)
 
     if data.startswith("models:remove:"):
-        parts = data.split(":", 3)
-        provider, model_token = parts[2], parts[3]
+        provider, _, model_token = data.removeprefix("models:remove:").partition(":")
+        if not model_token:
+            return ConversationHandler.END
         return await _handle_remove(query, provider, model_token)
 
     if data.startswith("models:add:"):
@@ -209,14 +218,15 @@ async def _handle_reset(query, provider: str) -> int:
 @_models_admin_step
 async def receive_model_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Store the new model name sent by the admin."""
+    message = update.message
     provider = context.user_data.pop("models_editing_provider", None) if context.user_data is not None else None
-    if not provider:
+    if message is None or not provider:
         return ConversationHandler.END
 
-    model_name = (update.message.text or "").strip()
+    model_name = (message.text or "").strip()
 
     if not model_name or len(model_name) < 3 or " " in model_name:
-        await update.message.reply_text(
+        await message.reply_text(
             "❌ Некорректное название модели. Должно быть без пробелов, минимум 3 символа.\n"
             "Попробуйте ещё раз или /models чтобы выйти."
         )
@@ -226,7 +236,7 @@ async def receive_model_name(update: Update, context: ContextTypes.DEFAULT_TYPE)
     label = _PROVIDERS.get(provider, provider)
 
     with contextlib.suppress(Exception):
-        await update.message.delete()
+        await message.delete()
 
     if added.code is ModelMutationCode.ADDED:
         text = f"✅ Модель `{model_name}` добавлена в **{label}**.\nПользователи увидят её немедленно."
@@ -243,7 +253,7 @@ async def receive_model_name(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     fmt, pm = TelegramFormatter.format_text(text)
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◀️ К списку", callback_data=f"models:show:{provider}")]])
-    await update.message.chat.send_message(fmt, parse_mode=pm, reply_markup=keyboard)
+    await message.chat.send_message(fmt, parse_mode=pm, reply_markup=keyboard)
     return ConversationHandler.END
 
 

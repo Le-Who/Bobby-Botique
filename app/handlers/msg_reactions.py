@@ -87,7 +87,7 @@ async def handle_message_reaction(update: Update, context: ContextTypes.DEFAULT_
         return
 
     rating: str | None = None
-    for emoji in added_emojis:
+    for emoji in (candidate for candidate in added_emojis if isinstance(candidate, str)):
         rating = _classify_reaction(emoji)
         if rating:
             break

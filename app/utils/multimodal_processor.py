@@ -184,6 +184,7 @@ async def _generate_with_resilience(
     tried_key_hashes: set[str] = set()
     last_error: Exception | None = None
     status_mgr = get_key_status_manager()
+    contents: list[types.ContentUnion] = list(parts)
 
     for key_attempt in range(_MAX_KEY_ROTATIONS):
         current_api_key = api_key if key_attempt == 0 else None
@@ -224,7 +225,7 @@ async def _generate_with_resilience(
             response = await observe_workload_call(
                 _c.aio.models.generate_content(
                     model=model,
-                    contents=parts,
+                    contents=contents,
                     config=config,
                 ),
                 workload="multimodal_generation",
@@ -496,8 +497,7 @@ async def _transcribe_gemini(
         inline_data=types.Blob(mime_type=mime_type, data=audio_bytes),
     )
 
-    _seen: set[str] = set()
-    baseline_models = tuple(m for m in [model, "gemini-3.5-flash"] if not (m in _seen or _seen.add(m)))  # type: ignore[func-returns-value]
+    baseline_models = tuple(dict.fromkeys((model, "gemini-3.5-flash")))
     policy = await resolve_process("asr", baseline_models)
     try:
         async with asyncio.timeout(_MEDIA_PLAN_TIMEOUT if policy.explicit else None):
@@ -560,17 +560,27 @@ def _parse_voice_intent(raw_text: str) -> tuple[str, str, str | None]:
     return "\n".join(lines), intent, draw_prompt
 
 
-async def _generate_controlled_media(process_id: str, **kwargs: Any) -> str | None:
+async def _generate_controlled_media(
+    process_id: str,
+    *,
+    parts: list[types.Part],
+    model: str,
+    system_prompt: str,
+    thinking_config: types.ThinkingConfig | None,
+    api_key: str | None = None,
+) -> str | None:
     from app.runtime_settings.result_execution import run_result_process
 
     async def execute(candidate: str, explicit: bool) -> str | None:
         return await _generate_with_resilience(
-            **{**kwargs, "model": candidate, "api_key": None if explicit else kwargs.get("api_key")}
+            parts=parts,
+            model=candidate,
+            system_prompt=system_prompt,
+            thinking_config=thinking_config,
+            api_key=None if explicit else api_key,
         )
 
-    return await run_result_process(
-        process_id, kwargs["model"], execute, success=bool, timeout=120.0, on_timeout=lambda: None
-    )
+    return await run_result_process(process_id, model, execute, success=bool, timeout=120.0, on_timeout=lambda: None)
 
 
 async def describe_image(

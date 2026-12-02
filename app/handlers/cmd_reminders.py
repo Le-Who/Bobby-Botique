@@ -307,7 +307,10 @@ def _parse_reminder_args(text: str) -> tuple[timedelta | None, str | None]:
 @safe_handler("❌ Ошибка создания напоминания.")
 async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Set a reminder: /remind 30m Проверить результаты."""
-    user_id = update.effective_user.id
+    user, message = update.effective_user, update.message
+    if user is None or message is None:
+        return
+    user_id = user.id
 
     if not context.args:
         pending = await get_user_reminders(user_id, limit=5)
@@ -351,14 +354,14 @@ async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         text = "".join(text_parts)
         formatted_text, parse_mode = TelegramFormatter.format_text(text)
         reply_markup = InlineKeyboardMarkup(buttons) if buttons else None
-        await update.message.reply_text(formatted_text, parse_mode=parse_mode, reply_markup=reply_markup)
+        await message.reply_text(formatted_text, parse_mode=parse_mode, reply_markup=reply_markup)
         return
 
     raw_text = " ".join(context.args)
     delta, prompt = _parse_reminder_args(raw_text)
 
     if not delta or not prompt:
-        await update.message.reply_text(
+        await message.reply_text(
             "❌ Не удалось разобрать формат.\n"
             "Используйте: `/remind 30m Текст напоминания`\n"
             "Единицы: m/мин, h/час, d/день",
@@ -373,7 +376,7 @@ async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     reminder_id = await create_reminder(user_id, trigger_at, prompt, context_history)
 
     if not reminder_id:
-        await update.message.reply_text("❌ Не удалось сохранить напоминание. Попробуйте позже.")
+        await message.reply_text("❌ Не удалось сохранить напоминание. Попробуйте позже.")
         return
 
     if delta.total_seconds() < 3600:
@@ -396,7 +399,7 @@ async def remind_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         confirm_text = f"✅ Напоминание через **{time_label}**:\n\n_{prompt}_"
 
     formatted_text, parse_mode = TelegramFormatter.format_text(confirm_text)
-    await update.message.reply_text(formatted_text, parse_mode=parse_mode)
+    await message.reply_text(formatted_text, parse_mode=parse_mode)
 
 
 _AI_REMINDER_SEMAPHORE = asyncio.Semaphore(3)

@@ -10,7 +10,7 @@ generations before acknowledging the operation.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID, uuid4
@@ -252,7 +252,7 @@ async def private_data_lease(
     *,
     purpose: str,
     require_ltm: bool,
-) -> AsyncIterator[bool]:
+) -> AsyncGenerator[bool]:
     """Acquire a cross-process lease before sending a private snapshot outside.
 
     The yielded boolean is false when the account, chat, generation, or required
@@ -407,7 +407,7 @@ async def private_data_barrier(
     *,
     is_admin: bool,
     ltm_only: bool,
-) -> AsyncIterator[tuple[int, bool]]:
+) -> AsyncGenerator[tuple[int, bool]]:
     """Block new snapshots, drain invalidated leases, and compensate failures.
 
     The guard is armed *before* phase 1 starts.  Its local barrier value is set
@@ -496,7 +496,7 @@ async def compensate_private_data_barrier_on_error(
     *,
     barrier_epoch: int,
     ltm_enabled: bool,
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None]:
     """Restore a barrier if the guarded drain/destructive phase fails."""
     try:
         yield

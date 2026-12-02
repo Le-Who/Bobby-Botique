@@ -1,12 +1,87 @@
-from datetime import time
+from datetime import UTC, datetime, time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Message, Update, User
 from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler
 
 from app.handlers import horoscope_subscription as horoscope
 from app.horoscope_signs import HOROSCOPE_SIGN_LABELS
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("error::telegram.warnings.PTBUserWarning")
+@pytest.mark.parametrize(
+    ("handler", "data"),
+    [
+        (horoscope.start_subscribe_horoscope, "start_horoscope"),
+        (horoscope.horoscope_settings_callback, "horo_settings:start"),
+        (horoscope.horoscope_now_callback, "horo_settings:now:today"),
+    ],
+)
+async def test_inaccessible_horoscope_entry_answers_without_opening_flow(monkeypatch, handler, data):
+    subscription = AsyncMock()
+    monkeypatch.setattr(horoscope, "get_horoscope_subscription", subscription)
+    bot = MagicMock(spec=Bot)
+    user = User(id=42, first_name="Offline", is_bot=False)
+    query = CallbackQuery(
+        id="stale-horoscope-menu",
+        from_user=user,
+        chat_instance="chat",
+        message=InaccessibleMessage(Chat(id=42, type=Chat.PRIVATE), 100),
+        data=data,
+    )
+    query.set_bot(bot)
+    context = SimpleNamespace(user_data={}, bot=bot)
+
+    assert await handler(Update(update_id=1, callback_query=query), context) == ConversationHandler.END
+
+    bot.answer_callback_query.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+    subscription.assert_not_awaited()
+    assert context.user_data == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["accessible", "inaccessible", "inline", "no_data"])
+async def test_tomorrow_time_button_replaces_message_only_for_a_usable_choice(kind):
+    bot = MagicMock(spec=Bot)
+    chat = Chat(id=42, type=Chat.PRIVATE)
+    user = User(id=42, first_name="Offline", is_bot=False)
+    message = None
+    if kind == "inaccessible":
+        message = InaccessibleMessage(chat, 100)
+    elif kind != "inline":
+        message = Message(100, datetime(2026, 1, 1, tzinfo=UTC), chat)
+        message.set_bot(bot)
+    query = CallbackQuery(
+        id="time-picker",
+        from_user=user,
+        chat_instance="chat",
+        message=message,
+        data="horo_time_tomorrow:20:00" if kind != "no_data" else None,
+        game_short_name="offline-game" if kind == "no_data" else None,
+        inline_message_id="offline-inline" if kind == "inline" else None,
+    )
+    query.set_bot(bot)
+    context = SimpleNamespace(user_data={"horo_time_tomorrow": "19:00"}, bot=bot)
+
+    result = await horoscope.on_time_tomorrow_btn(Update(update_id=1, callback_query=query), context)
+
+    bot.answer_callback_query.assert_awaited_once()
+    if kind == "accessible":
+        assert result == horoscope.CHOOSE_TZ
+        assert context.user_data["horo_time_tomorrow"] == "20:00"
+        bot.delete_message.assert_awaited_once()
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.await_args.kwargs["chat_id"] == chat.id
+    else:
+        assert result == horoscope.CHOOSE_TIME_TOMORROW
+        assert context.user_data["horo_time_tomorrow"] == "19:00"
+        bot.delete_message.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
 
 
 def make_update(entrypoint):

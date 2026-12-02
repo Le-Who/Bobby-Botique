@@ -243,6 +243,36 @@ async def test_natal_command_accepts_start_callback_and_acknowledges_it(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_natal_command_acknowledges_deleted_start_without_replacing_current_input(monkeypatch):
+    import app.handlers.natal_chart as natal_handlers
+
+    bot = SimpleNamespace(answer_callback_query=AsyncMock(), send_message=AsyncMock())
+    update = Update.de_json(
+        {
+            "update_id": 1,
+            "callback_query": {
+                "id": "expired-natal-menu",
+                "chat_instance": "private-chat",
+                "from": {"id": 123, "first_name": "Member", "is_bot": False},
+                "data": "start_natal",
+                "message": {"message_id": 2, "date": 0, "chat": {"id": 123, "type": "private"}},
+            },
+        },
+        bot,
+    )
+    context = make_context()
+    capture = AsyncMock()
+    monkeypatch.setattr(natal_handlers, "capture_natal_epoch", capture)
+
+    assert await natal_command(update, context) is None
+
+    bot.answer_callback_query.assert_awaited_once()
+    bot.send_message.assert_not_awaited()
+    capture.assert_not_awaited()
+    assert context.user_data == {"natal_memory_epoch": 100}
+
+
+@pytest.mark.asyncio
 async def test_natal_command_does_not_collect_birth_data_when_reports_disabled(monkeypatch):
     monkeypatch.setattr("app.handlers.natal_chart._natal_reports_enabled_for_handler", lambda: False)
     update = make_update()

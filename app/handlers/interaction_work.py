@@ -1,6 +1,6 @@
 """Private-data boundary shared by owned role and Tarot requests."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -97,7 +97,7 @@ async def interaction_current(owner: InteractionOwner) -> bool:
 
 
 @asynccontextmanager
-async def private_interaction(owner: InteractionOwner, chat_state=None) -> AsyncIterator[bool]:
+async def private_interaction(owner: InteractionOwner, chat_state=None) -> AsyncGenerator[bool]:
     user_id = owner.state._user_id
     if not owner.current():
         yield False

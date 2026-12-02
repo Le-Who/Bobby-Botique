@@ -937,7 +937,7 @@ class RoleConversationMetricsCollector:
         """Записывает применение роли"""
         self.role_metrics.role_applications[role_key] = self.role_metrics.role_applications.get(role_key, 0) + 1
         if len(self.role_metrics.role_applications) > self._MAX_ROLE_ENTRIES:
-            least_key = min(self.role_metrics.role_applications, key=self.role_metrics.role_applications.get)  # type: ignore[arg-type]
+            least_key = min(self.role_metrics.role_applications, key=self.role_metrics.role_applications.__getitem__)
             del self.role_metrics.role_applications[least_key]
         logging.info("Role applied: %s", role_key)
 

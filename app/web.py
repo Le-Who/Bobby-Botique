@@ -1747,12 +1747,15 @@ async def api_admin_daily2048_save_puzzle():
 @rate_limit_api
 async def api_admin_daily2048_status():
     data = await request.get_json() or {}
-    if "expected_revision" not in data:
+    if not isinstance(data, dict) or "expected_revision" not in data:
         return jsonify({"error": "expected_revision required"}), 400
+    status = data.get("status")
+    if not isinstance(status, str):
+        return jsonify({"error": "invalid status payload"}), 400
     try:
         puzzle_date = datetime.date.fromisoformat(str(data.get("date") or ""))
         puzzle = await daily_2048_repo.set_puzzle_status(
-            puzzle_date, status=data.get("status"), expected_revision=data["expected_revision"]
+            puzzle_date, status=status, expected_revision=data["expected_revision"]
         )
     except TypeError, ValueError:
         return jsonify({"error": "invalid status payload"}), 400
@@ -1927,8 +1930,7 @@ async def api_admin_dailytrivia_settings():
     data = await request.get_json() or {}
     if not isinstance(data, dict):
         return jsonify(error="invalid settings"), 400
-    saved_model: str | None = None
-    saved_settings = None
+    saved = None
     if "llm_model" in data:
         try:
             expected_revision = _daily_settings_revision(data)
@@ -1958,12 +1960,13 @@ async def api_admin_dailytrivia_settings():
             return await _daily_settings_conflict("trivia")
         except Exception:
             return jsonify(success=False, error="Не удалось подтвердить сохранение модели."), 503
-        saved_model = model
+        saved = model, saved_settings
     if "delivery_enabled" in data:
         val = "on" if bool(data["delivery_enabled"]) else "off"
         await set_global_setting("daily_trivia_delivery_enabled", val)
     response = {"success": True}
-    if saved_model is not None:
+    if saved is not None:
+        saved_model, saved_settings = saved
         response["llm_model"] = saved_model
         response["settings_revision"] = saved_settings.revision
         response["settings"] = await _dailytrivia_model_settings(saved_settings)
@@ -2005,8 +2008,8 @@ async def api_admin_dailytrivia_list():
     db_puzzles_by_date = {p.puzzle_date: p for p in db_puzzles}
     all_puzzles = []
 
-    curr = start_date
-    while curr <= end_date:
+    curr = end_date
+    while curr >= start_date:
         if curr in db_puzzles_by_date:
             all_puzzles.append(_serialize_daily_trivia_puzzle(db_puzzles_by_date[curr]))
         else:
@@ -2026,9 +2029,7 @@ async def api_admin_dailytrivia_list():
                     },
                 }
             )
-        curr += datetime.timedelta(days=1)
-
-    all_puzzles.sort(key=lambda x: x["date"], reverse=True)
+        curr -= datetime.timedelta(days=1)
 
     return jsonify(
         {

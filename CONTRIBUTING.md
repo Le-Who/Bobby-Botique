@@ -44,16 +44,17 @@ the CI-aligned local gates are:
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy app bot.py
+uv run --locked ty check app bot.py --error-on-warning
 uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser" --override-ini="addopts=" --timeout=30
 ```
 
-CI uses Mypy with the module-specific settings in `pyproject.toml`. For an
-additional local check, install `ty` with `uv tool install ty@1.0.0` and run
-`ty check --python .venv app bot.py` after the locked sync. You can pass a
-single file while working on a change. ty uses its own diagnostic rules, so
-review findings against the caller and the actual library types. Its language
-server also provides inline diagnostics, hover and navigation in supported
-editors. [Editor setup](https://docs.astral.sh/ty/editors/)
+CI runs both Mypy and ty against the application and its entry point. Use the
+locked development environment for the same library types as CI. To investigate
+a ty diagnostic, run `uv run --locked ty check path/to/file.py` and trace the
+value to the handler or SDK boundary. Fix the owning contract and add a
+regression test when the diagnostic exposes a runtime failure. For live editor
+feedback, select the project's virtual environment and its ty executable.
+[Editor setup](https://docs.astral.sh/ty/editors/)
 
 `pytest.ini` defaults to `-n auto --dist=loadgroup --basetemp=.pytest_tmp --timeout=30`.
 The commands above clear `addopts` to run serially without reusing that fixed

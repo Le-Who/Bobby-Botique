@@ -782,7 +782,7 @@ class TaskQueue:
                     "reason_code": "legacy_source_unavailable",
                 },
             }
-        lanes = {}
+        lanes: dict[str, dict[str, Any]] = {}
         available = True
         for lane in LANE_WORKERS:
             try:
@@ -868,7 +868,7 @@ class TaskQueue:
             filename = kwargs.get("filename")
             user_id = kwargs.get("user_id")
 
-            if not all([file_data, filename, user_id]):
+            if not file_data or not filename or not user_id:
                 return JobResult(JobOutcome.PERMANENT_FAILURE, "invalid_document_parameters")
 
             try:

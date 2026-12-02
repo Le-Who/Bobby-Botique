@@ -21,6 +21,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from app import state
+from app.handlers.callback_input import is_inaccessible_message
 from app.handlers.callbacks import (
     _HEAVY_CALLBACK_SEMAPHORE,
     _background_tasks,
@@ -148,9 +149,13 @@ async def voice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
     data_parts = (query.data or "").split(":")
     action = data_parts[1] if len(data_parts) == 2 and data_parts[0] == "voice" else ""
+    if action != "cancel" and is_inaccessible_message(query.message):
+        await query.answer()
+        return
 
     pending_key = f"voice_pending_{query.message.message_id}" if query.message else "voice_pending"
-    pending = context.user_data.get(pending_key) if context.user_data else None
+    user_data = context.user_data
+    pending = user_data.get(pending_key) if user_data is not None else None
     operation = _voice_operations.get(_voice_operation_key(query.from_user.id, query.message))
     lang = pending.get("lang", "ru") if pending else operation.lang if operation else "ru"
 
@@ -162,7 +167,11 @@ async def voice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await query.answer(t("voice.no_pending", lang))
         return
 
-    if pending and action in {"confirm", "deep_search", "transcribe_only", "retranscribe_flash", "edit"}:
+    if (
+        user_data is not None
+        and pending
+        and action in {"confirm", "deep_search", "transcribe_only", "retranscribe_flash", "edit"}
+    ):
         user_lock = state.get_user_lock(pending["user_id"])
         if state.get_user_state(pending["user_id"]).is_processing or user_lock.locked():
             await query.answer(t("busy.toast", lang))
@@ -184,7 +193,7 @@ async def voice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         pending["_release_lock"] = release_lock
         try:
             if not await _pending_current(pending):
-                context.user_data.pop(pending_key, None)
+                user_data.pop(pending_key, None)
                 await query.answer()
                 await query.edit_message_text(t("voice.no_pending", lang))
                 return
@@ -269,8 +278,9 @@ async def _handle_cancel(query, context, lang: str) -> None:
     operation = _voice_operations.get(_voice_operation_key(query.from_user.id, query.message))
     if pending is None and operation is None:
         await query.answer()
-        with contextlib.suppress(telegram.error.BadRequest):
-            await query.edit_message_text(t("voice.no_pending", lang))
+        if not is_inaccessible_message(query.message):
+            with contextlib.suppress(telegram.error.BadRequest):
+                await query.edit_message_text(t("voice.no_pending", lang))
         return
     if operation is not None:
         first_cancel = not operation.cancelled
@@ -300,8 +310,9 @@ async def _handle_cancel(query, context, lang: str) -> None:
         if caller_cancel is not None:
             raise caller_cancel
     await query.answer()
-    with contextlib.suppress(telegram.error.BadRequest):
-        await query.edit_message_text(t("voice.cancelled", lang))
+    if not is_inaccessible_message(query.message):
+        with contextlib.suppress(telegram.error.BadRequest):
+            await query.edit_message_text(t("voice.cancelled", lang))
 
 
 async def _handle_transcribe_only(query, context, pending: dict | None, lang: str) -> None:
@@ -580,8 +591,10 @@ async def _handle_retranscribe_flash(query, context, pending: dict | None, pendi
                 if context.user_data:
                     context.user_data[pending_key] = pending
 
+                file_id = pending.get("file_unique_id")
+
                 class MockVoice:
-                    file_unique_id = pending.get("file_unique_id")
+                    file_unique_id = file_id
 
                 await _show_confirmation_ui(
                     placeholder=placeholder_message,

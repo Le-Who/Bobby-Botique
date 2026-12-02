@@ -122,6 +122,8 @@ async def test_speech_during_a_reply_waits_for_provider_idle_instead_of_being_di
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_finished", [True, None])
 async def test_automatic_audio_receives_two_turns_and_same_event_session_metadata(monkeypatch, first_finished):
+    from google.genai.types import LiveServerGoAway
+
     from app.web_miniapp import _handle_live_session
 
     queue = asyncio.Queue()
@@ -175,7 +177,7 @@ async def test_automatic_audio_receives_two_turns_and_same_event_session_metadat
                 waiting_for_input=False,
             ),
             session_resumption_update=SimpleNamespace(new_handle=f"handle-{sequence}"),
-            go_away=None,
+            go_away=LiveServerGoAway(time_left="12.345s") if sequence == 2 else None,
         )
 
     session.receive = receive
@@ -198,6 +200,7 @@ async def test_automatic_audio_receives_two_turns_and_same_event_session_metadat
                 async with asyncio.timeout(1):
                     while sum(m["type"] == "turn_complete" for m in forwarded) < i:
                         await asyncio.sleep(0.005)
+            assert [m["time_left_seconds"] for m in forwarded if m["type"] == "go_away"] == [12.345]
             assert [m["token"] for m in forwarded if m["type"] == "resumption_token"] == ["handle-1", "handle-2"]
             assert [m["text"] for m in forwarded if m["type"] == "output_transcript"] == [
                 "Начало. ",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, cast
@@ -58,7 +58,7 @@ def request_scope(
     chat_id: int | None = None,
     operation: str | None = None,
     client_request_id: str | None = None,
-) -> Iterator[LogContext]:
+) -> Generator[LogContext]:
     rid = request_id or uuid.uuid4().hex
     context = LogContext(
         request_id=rid,
@@ -84,7 +84,7 @@ def span_scope(
     *,
     request_id: str | None = None,
     **fields: JsonValue,
-) -> Iterator[LogContext]:
+) -> Generator[LogContext]:
     """Create a child span while preserving request/actor/job ownership."""
     del fields
     if not name.strip():
@@ -135,7 +135,7 @@ def restore_job_context(
     *,
     task_id: str,
     execution_id: str,
-) -> Iterator[LogContext]:
+) -> Generator[LogContext]:
     """Restore only the allowlisted portable origin context for one job execution."""
     origin_span = _optional_string(data.get("span_id"))
     trace_id = _optional_string(data.get("trace_id")) or uuid.uuid4().hex

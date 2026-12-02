@@ -8,8 +8,8 @@ import asyncio
 import contextlib
 import logging
 import time as _time_module
-import types
 
+from telegram import Update
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
@@ -121,6 +121,7 @@ async def process_media_group_update(update, context: ContextTypes.DEFAULT_TYPE,
                 MEDIA_GROUPS[media_group_id] = {
                     "user_id": user_id,
                     "chat_id": chat_id,
+                    "update_id": update.update_id,
                     "messages": [],
                     "caption": update.message.caption,
                     "created_at": current_time,
@@ -200,20 +201,13 @@ async def _process_single_image_from_group(media_group_id: str, context: Context
     message = group_data["messages"][0]
     placeholder_message = group_data["placeholder_message"]
 
-    mock_update = types.SimpleNamespace(
-        message=message,
-        effective_message=message,
-        effective_user=message.from_user,
-        effective_chat=message.chat,
-        update_id=None,
-        callback_query=None,
-    )
+    original_update = Update(update_id=group_data["update_id"], message=message)
 
     try:
         from app.handlers.agent import process_long_request
 
         async with state.get_user_lock(message.from_user.id):
-            await process_long_request(placeholder_message, mock_update, context)  # type: ignore[arg-type]
+            await process_long_request(placeholder_message, original_update, context)
     except Exception as e:
         logging.error("Error processing single image from group: %s", e, exc_info=True)
         try:
@@ -257,18 +251,11 @@ async def _process_media_group(media_group_id: str, context: ContextTypes.DEFAUL
 
     try:
         async with _HEAVY_REQUEST_SEMAPHORE, state.get_user_lock(user_id):
-            mock_update = types.SimpleNamespace(
-                message=messages[0],
-                effective_message=messages[0],
-                effective_user=messages[0].from_user,
-                effective_chat=messages[0].chat,
-                update_id=None,
-                callback_query=None,
-            )
+            original_update = Update(update_id=group_data["update_id"], message=messages[0])
 
             from app.handlers.agent import process_media_group_request
 
-            await process_media_group_request(placeholder_message, mock_update, context, messages, caption)
+            await process_media_group_request(placeholder_message, original_update, context, messages, caption)
 
     except Exception as e:
         logging.error("Error processing media group %s: %s", media_group_id, e, exc_info=True)

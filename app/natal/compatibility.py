@@ -6,7 +6,7 @@ import html
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Literal
+from typing import Literal, cast
 
 import ephem
 
@@ -121,9 +121,9 @@ def parse_compatibility_query(query: str) -> CompatibilityPair:
     genders: list[Gender] = []
     for index in grammar:
         gender = values[index] if index is not None else "n"
-        if gender not in {"m", "f", "n"}:
+        if gender != "m" and gender != "f" and gender != "n":
             raise CompatibilityQueryError("Ambiguous partner label.")
-        genders.append(gender)  # type: ignore[arg-type]
+        genders.append(gender)
     return CompatibilityPair(
         CompatibilityPartner(signs[0], genders[0]), CompatibilityPartner(signs[1], genders[1]), detect_language(query)
     )
@@ -137,8 +137,8 @@ def parse_compatibility_start_payload(payload: str) -> tuple[CompatibilityPair, 
     match = _START_RE.fullmatch(payload)
     if match is None:
         raise CompatibilityQueryError("Invalid compatibility link.")
-    first = CompatibilityPartner(int(match["a"]), match["first"])  # type: ignore[arg-type]
-    second = CompatibilityPartner(int(match["b"]), match["second"])  # type: ignore[arg-type]
+    first = CompatibilityPartner(int(match["a"]), cast(Gender, match["first"]))
+    second = CompatibilityPartner(int(match["b"]), cast(Gender, match["second"]))
     return CompatibilityPair(first, second, "en" if match["english"] else "ru"), bool(match["tarot"])
 
 

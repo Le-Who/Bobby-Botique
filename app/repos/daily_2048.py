@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -87,7 +87,7 @@ def require_available(puzzle: Daily2048Puzzle) -> None:
 
 
 @asynccontextmanager
-async def _transaction(conn=None) -> AsyncIterator[Any]:
+async def _transaction(conn=None) -> AsyncGenerator[Any]:
     if conn is not None:
         async with conn.transaction():
             yield conn

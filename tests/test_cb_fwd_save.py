@@ -2,18 +2,20 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram import Message
 
 from app.handlers.cb_fwd_save import fwd_save_callback
 from tests.factories import make_chat_state
 
 
 def _callback_update(user_id: int = 42):
-    message = SimpleNamespace(
+    message = MagicMock(
+        spec=Message,
         reply_markup=None,
         reply_text=AsyncMock(),
         edit_reply_markup=AsyncMock(),
     )
-    query = SimpleNamespace(answer=AsyncMock(), message=message)
+    query = SimpleNamespace(answer=AsyncMock(), message=message, from_user=SimpleNamespace(id=user_id))
     update = SimpleNamespace(
         callback_query=query,
         effective_user=SimpleNamespace(id=user_id),

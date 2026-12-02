@@ -21,11 +21,12 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import cast
 
-from telegram import CallbackQuery, InaccessibleMessage, Message, Update
+from telegram import CallbackQuery, Message, Update
 from telegram.ext import ContextTypes
 
 from app import state
 from app.handlers import agent
+from app.handlers.callback_input import is_inaccessible_message
 from app.handlers.callbacks import (
     _BUSY_TOAST,
     _HEAVY_CALLBACK_SEMAPHORE,
@@ -53,7 +54,7 @@ async def _callback_with_message(update: Update) -> tuple[CallbackQuery, Message
     if query is None:
         return None
     message = query.message
-    if message is None or isinstance(message, InaccessibleMessage):
+    if message is None or is_inaccessible_message(message):
         await query.answer(t("error.original_not_found", _callback_language(query)))
         return None
     return query, cast(Message, message)
@@ -413,7 +414,7 @@ async def cancel_long_wait_callback(update: Update, context: ContextTypes.DEFAUL
         return
 
     await query.answer(t("processing.long_wait_stopped", lang))
-    if isinstance(message, InaccessibleMessage) or superseded():
+    if is_inaccessible_message(message) or superseded():
         return
     from app.errors import build_retry_and_roles_keyboard
 

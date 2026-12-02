@@ -335,6 +335,7 @@ def test_ci_gates_application_types() -> None:
     type_job = _job(_workflow(), "type-check")
 
     assert "uv run --locked mypy app bot.py" in type_job
+    assert "uv run --locked ty check app bot.py --error-on-warning --output-format github" in type_job
 
 
 def test_advisory_retains_production_dependency_evidence_when_audit_fails() -> None:

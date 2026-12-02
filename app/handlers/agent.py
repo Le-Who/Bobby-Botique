@@ -53,6 +53,10 @@ async def process_long_request(
     reply_with_voice: bool = False,
 ) -> None:
     try:
+        user = update.effective_user
+        if user is None:
+            return
+        user_id = user.id
         effective_msg = update.effective_message
         is_photo = bool(effective_msg.photo) if effective_msg else False
         _inplace_override = context.user_data.get("_edited_text_override") if context.user_data else None
@@ -67,7 +71,7 @@ async def process_long_request(
 
         _fwd_photos: list | None = context.user_data.pop("_fwd_photos", None) if context.user_data else None
 
-        chat_state = await get_user_chat(update.effective_user.id)
+        chat_state = await get_user_chat(user_id)
 
         is_ultra_heavy = (
             text.startswith(("?", "??"))
@@ -109,20 +113,20 @@ async def process_long_request(
                 except Exception as edit_error:
                     logging.error("Could not edit placeholder message: %s", edit_error)
                     await context.bot.send_message(
-                        chat_id=update.effective_chat.id,
+                        chat_id=placeholder_message.chat_id,
                         text="Обнаружен сложный запрос (изображение + поиск). Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?",
                         reply_markup=InlineKeyboardMarkup(keyboard),
                     )
                 return
 
-            if is_photo and update.effective_message:
-                await _handle_photo(placeholder_message, update.effective_message, chat_state)
+            if is_photo and effective_msg:
+                await _handle_photo(placeholder_message, effective_msg, chat_state)
                 return
 
             if text.startswith("??"):
                 await _handle_research_agent(
                     placeholder_message,
-                    update.effective_user.id,
+                    user_id,
                     text[2:].strip(),
                     chat_state,
                 )
@@ -131,16 +135,16 @@ async def process_long_request(
                     placeholder_message,
                     text[1:].strip(),
                     chat_state,
-                    user_id=update.effective_user.id,
+                    user_id=user_id,
                 )
             elif chat_state.search_enabled:  # noqa: SIM114
-                await _handle_research_agent(placeholder_message, update.effective_user.id, text, chat_state)
+                await _handle_research_agent(placeholder_message, user_id, text, chat_state)
             elif chat_state.is_deep_dive:
-                await _handle_research_agent(placeholder_message, update.effective_user.id, text, chat_state)
+                await _handle_research_agent(placeholder_message, user_id, text, chat_state)
             else:
                 await _handle_regular_chat(
                     placeholder_message,
-                    update.effective_user.id,
+                    user_id,
                     text,
                     chat_state,
                     reply_with_voice=reply_with_voice,

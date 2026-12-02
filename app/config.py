@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -599,7 +599,7 @@ def load_settings() -> Settings:
             "INLINE_THINKING_LEVEL": inline_thinking,
         }
 
-        settings_obj = Settings(**raw_settings)  # type: ignore[arg-type]
+        settings_obj = Settings.model_validate(raw_settings)
 
         if settings_obj.PRIMARY_PROVIDER not in ("opencode", "gemini", "openrouter", "freetheai"):
             logging.warning(
@@ -661,7 +661,7 @@ class ConfigManager:
         self._settings = get_settings_safe()
         self._last_reload = time.time()
         self._reload_interval = 300
-        self._watchers: list[Callable] = []
+        self._watchers: list[Callable[[Settings, Settings], Awaitable[None] | None]] = []
         self._lock = asyncio.Lock()
         self._reload_task: asyncio.Task | None = None
 
@@ -722,7 +722,7 @@ class ConfigManager:
             except Exception as e:
                 logging.error("Failed to reload configuration: %s", e, exc_info=True)
 
-    def add_watcher(self, callback: Callable[[Settings, Settings], None]) -> None:
+    def add_watcher(self, callback: Callable[[Settings, Settings], Awaitable[None] | None]) -> None:
         """Adds a configuration change watcher."""
         self._watchers.append(callback)
 
@@ -730,10 +730,9 @@ class ConfigManager:
         """Notifies all watchers of configuration changes."""
         for watcher in self._watchers:
             try:
-                if inspect.iscoroutinefunction(watcher):
-                    await watcher(old_settings, new_settings)
-                else:
-                    watcher(old_settings, new_settings)
+                result = watcher(old_settings, new_settings)
+                if inspect.isawaitable(result):
+                    await result
             except Exception as e:
                 logging.error("Configuration watcher error: %s", e, exc_info=True)
 

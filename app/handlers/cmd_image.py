@@ -239,18 +239,17 @@ def check_draw_intent(text: str) -> str | None:
 
 def _get_draw_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
     """Return current draw state, creating defaults if missing."""
-    default_model = settings.POLLINATIONS_DEFAULT_IMAGE_MODEL
-    return context.user_data.get(  # type: ignore[union-attr]
-        _DRAW_STATE_KEY,
-        {
-            "prompt": "",
-            "model": default_model,
-            "aspect_ratio": "1:1",
-            "enhance_prompt": True,
-            "awaiting_prompt": False,
-            "last_photo_msg": None,
-        },
-    )
+    user_data = context.user_data
+    if user_data is not None and _DRAW_STATE_KEY in user_data:
+        return user_data[_DRAW_STATE_KEY]
+    return {
+        "prompt": "",
+        "model": settings.POLLINATIONS_DEFAULT_IMAGE_MODEL,
+        "aspect_ratio": "1:1",
+        "enhance_prompt": True,
+        "awaiting_prompt": False,
+        "last_photo_msg": None,
+    }
 
 
 def _set_draw_state(
@@ -277,7 +276,8 @@ def _set_draw_state(
         state["awaiting_prompt"] = awaiting_prompt
     if last_photo_msg != "KEEP":
         state["last_photo_msg"] = last_photo_msg
-    context.user_data[_DRAW_STATE_KEY] = state  # type: ignore[index]
+    if context.user_data is not None:
+        context.user_data[_DRAW_STATE_KEY] = state
     return state
 
 
@@ -508,7 +508,9 @@ async def _run_generation(
     - On error: shows retry prompt.
     """
     message = update.effective_message
-    bot = update.effective_message.get_bot()
+    if message is None:
+        return False
+    bot = message.get_bot()
     chat_id = message.chat_id if message.chat else 0
     user_id = update.effective_user.id if update.effective_user else None
 
@@ -835,6 +837,9 @@ def _build_help_text() -> str:
 @safe_handler("❌ Ошибка при генерации изображения.")
 async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /draw, /img, /image, /generate commands."""
+    message = update.message
+    if message is None:
+        return
     if not context.args:
         state = _get_draw_state(context)
         prev_prompt = state.get("prompt", "")
@@ -843,7 +848,7 @@ async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             if prev_prompt
             else ""
         )
-        await update.message.reply_text(
+        await message.reply_text(
             _build_help_text() + prev_info,
             parse_mode="Markdown",
         )
@@ -851,7 +856,7 @@ async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     prompt = " ".join(context.args).strip()
     if len(prompt) < 3:
-        await update.message.reply_text(
+        await message.reply_text(
             "⚠️ Слишком короткое описание. Попробуйте написать хотя бы несколько слов.",
         )
         return
@@ -868,4 +873,4 @@ async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     formatted, parse_mode = TelegramFormatter.format_text(auto_text)
 
     keyboard = _build_main_menu(state)
-    await update.message.reply_text(formatted, parse_mode=parse_mode, reply_markup=keyboard)
+    await message.reply_text(formatted, parse_mode=parse_mode, reply_markup=keyboard)

@@ -299,8 +299,9 @@ def _destiny_periods_to_html(markdown: str) -> str:
         if current is not None:
             field_match = _PERIOD_FIELD_RE.match(line)
             if field_match:
-                current_field = _PERIOD_FIELD_KEYS[field_match.group("label")]
-                current[current_field] = field_match.group("value").strip()
+                field = _PERIOD_FIELD_KEYS[field_match.group("label")]
+                current[field] = field_match.group("value").strip()
+                current_field = field
                 continue
             if current_field:
                 current[current_field] = f"{current[current_field]} {line}".strip()

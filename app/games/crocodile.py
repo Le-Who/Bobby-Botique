@@ -42,16 +42,16 @@ class GameStatus(StrEnum):
 class CrocodileGameRepository:
     @staticmethod
     async def save(game: CrocodileGame) -> bool:
-        ttl_kwargs = {"ex": _GAME_TTL_ACTIVE if game.guesser_id is not None else _GAME_TTL_IDLE}
+        ttl = _GAME_TTL_ACTIVE if game.guesser_id is not None else _GAME_TTL_IDLE
         from app.games.crocodile_runtime import save_owned_game
 
-        if await save_owned_game(game._redis_key(), game.to_json_bytes(), ttl_kwargs["ex"]):
+        if await save_owned_game(game._redis_key(), game.to_json_bytes(), ttl):
             return True
         try:
             from app.cache import redis_client
 
             if redis_client:
-                await redis_client.set(game._redis_key(), game.to_json_bytes(), **ttl_kwargs)  # type: ignore[misc, arg-type]
+                await redis_client.set(game._redis_key(), game.to_json_bytes(), ex=ttl)  # type: ignore[misc, arg-type]
                 return True
         except Exception as exc:
             logger.warning("CrocodileGame.save failed game=%s: %s", game.game_id, exc)

@@ -188,24 +188,26 @@ class DatabaseManager:
                     break
 
                 pool_stats = {}
+                utilization = 0.0
                 try:
                     pool_stats["min_size"] = self.pool.get_min_size()
                     pool_stats["max_size"] = self.pool.get_max_size()
                     pool_stats["size"] = self.pool.get_size()
                     pool_stats["free_size"] = self.pool.get_idle_size()
                     pool_stats["in_use"] = pool_stats["size"] - pool_stats["free_size"]
-                    pool_stats["utilization"] = (
+                    utilization = (
                         pool_stats["in_use"] / pool_stats["max_size"] * 100 if pool_stats["max_size"] > 0 else 0
                     )
+                    pool_stats["utilization"] = utilization
                 except AttributeError as e:
                     pool_stats["error"] = str(e)
 
                 logging.debug("Database pool stats: %s", pool_stats)
 
-                if pool_stats.get("utilization", 0) > 80:
+                if utilization > 80:
                     logging.warning(
                         "Database pool high utilization: %.1f%%",
-                        pool_stats["utilization"],
+                        utilization,
                     )
 
                 await asyncio.sleep(30)

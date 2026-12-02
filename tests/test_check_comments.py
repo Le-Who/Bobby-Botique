@@ -18,6 +18,24 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
             ["# interpolation", "# noqa: F401 -- new explanation"],
         ),
         (
+            "values.py",
+            "value = 1  # ty: ignore[invalid-assignment]\n"
+            "value = 2  # ty: ignore[unsupported-operator, invalid-assignment]\n"
+            "value = 3  # type: ignore[misc,override]  # ty: ignore[override-of-final-method]\n"
+            "value = 4  # ty: ignore\n"
+            "value = 5  # ty: ignore[invalid_assignment]\n"
+            "value = 6  # ty: ignore[invalid-assignment, ]\n"
+            "value = 7  # ty: ignore[invalid-assignment] with an explanation\n"
+            "value = 8  # type: ignore[misc]  # ty: ignore[invalid-assignment]  # prose\n",
+            [
+                "# ty: ignore",
+                "# ty: ignore[invalid_assignment]",
+                "# ty: ignore[invalid-assignment, ]",
+                "# ty: ignore[invalid-assignment] with an explanation",
+                "# type: ignore[misc]  # ty: ignore[invalid-assignment]  # prose",
+            ],
+        ),
+        (
             "values.js",
             'const regex = /[//]/; const url = "https://example.test"; // explanation\n'
             "const label = `// literal ${ /* interpolation */ 1 }`;\n",

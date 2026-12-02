@@ -4,6 +4,7 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from importlib import import_module
 from typing import Any, cast
 
 from app import database as db
@@ -119,7 +120,7 @@ def validate_answer_input(
         cast(int, question_index),
         cast(int, selected_index),
         cast(int, elapsed_ms),
-        cast(int | None, puzzle_revision_id),
+        puzzle_revision_id,
     )
 
 
@@ -1328,8 +1329,7 @@ def _is_fuzzy_similar(str1: str, str2: str, threshold: float = 0.85) -> bool:
     if str1 == str2:
         return True
     try:
-        from rapidfuzz import fuzz
-
+        fuzz = import_module("rapidfuzz.fuzz")
         return (fuzz.token_sort_ratio(str1, str2) / 100.0) >= threshold
     except ImportError:
         import difflib

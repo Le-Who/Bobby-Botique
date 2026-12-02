@@ -3,9 +3,10 @@
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
+from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Update, User
 
 from app import state
 from app.handlers import cmd_tarot
@@ -75,6 +76,27 @@ async def _flush_state():
     handle = state._pending_persists.pop(_USER_ID)
     handle.cancel()
     await state._persist(state.get_user_state(_USER_ID))
+
+
+@pytest.mark.asyncio
+async def test_tarot_callback_does_not_start_from_inaccessible_message(_offline_repositories):
+    bot = MagicMock(spec=Bot)
+    user = User(id=_USER_ID, first_name="Offline", is_bot=False)
+    query = CallbackQuery(
+        id="stale-tarot-menu",
+        from_user=user,
+        chat_instance="chat",
+        message=InaccessibleMessage(Chat(id=_USER_ID, type=Chat.PRIVATE), 1),
+        data="start_tarot",
+    )
+    query.set_bot(bot)
+    context = _context()
+
+    assert await cmd_tarot.tarot_command(Update(update_id=1, callback_query=query), context) is None
+
+    bot.answer_callback_query.assert_awaited_once()
+    _offline_repositories.load.assert_not_awaited()
+    context.bot.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

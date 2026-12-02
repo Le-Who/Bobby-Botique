@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-
 from app.observability.config import LoggingSettings
 from app.observability.diagnostics import diagnostic_preview_allowed
 from app.observability.redaction import sanitize_event
-from app.observability.schema import JsonValue
+from app.observability.schema import JsonValue, fingerprint
 
 MAX_PREVIEW_CHARS = 256
 MAX_FULL_CONTENT_CHARS = 2048
@@ -27,7 +25,7 @@ def content_fields(
         "content_type": content_type,
         "content_chars": len(value),
         "content_bytes": len(encoded),
-        "content_fingerprint": hashlib.sha256(encoded).hexdigest()[:16],
+        "content_fingerprint": fingerprint(encoded),
         "content_policy": "forbidden" if sensitive else "metadata",
     }
     mode = LoggingSettings.from_environ().content_mode

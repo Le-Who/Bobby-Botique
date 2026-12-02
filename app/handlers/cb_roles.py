@@ -6,11 +6,12 @@ import asyncio
 import logging
 
 import telegram
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.handlers import menus
+from app.handlers.callback_input import callback_argument, callback_integer, editable_callback
 from app.handlers.interaction_work import (
     begin_text_input_intent,
     bind_context_text_input,
@@ -52,7 +53,9 @@ class DummyUpdate:
 
 
 async def role_rename_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
@@ -73,13 +76,18 @@ async def role_rename_menu_callback(update: Update, context: ContextTypes.DEFAUL
 
 
 async def role_rename_pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
+    role_id = callback_integer(callback_argument(query))
+    if role_id is None:
+        await query.answer()
+        return
     input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
         return
-    role_id = int(query.data.split(":")[1])
     if not await prepare_text_input(user_id, query.message, query.answer, context.user_data, input_intent=input_intent):
         return
     from app.state import begin_interaction
@@ -93,7 +101,9 @@ async def role_rename_pick_callback(update: Update, context: ContextTypes.DEFAUL
 
 
 async def start_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
     user_id = query.from_user.id
@@ -105,11 +115,16 @@ async def start_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def role_apply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     if await reject_busy_interaction(user_id, query.answer):
         return
-    key = query.data.split(":", 1)[1]
+    key = callback_argument(query)
+    if not key:
+        await query.answer("❌ Роль не найдена.")
+        return
     role_title = ""
 
     chat_state, role_data = await asyncio.gather(get_user_chat(user_id), get_role_data(key, user_id))
@@ -139,7 +154,9 @@ async def role_apply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def role_clear_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     if await reject_busy_interaction(user_id, query.answer):
         return
@@ -158,7 +175,9 @@ async def role_clear_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def role_create_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
     if not await prepare_text_input(
@@ -182,7 +201,9 @@ async def role_create_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def role_create_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Отмена создания кастомной роли — возврат в hub."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     from app.state import cancel_interaction, get_user_state
@@ -215,9 +236,12 @@ async def role_create_cancel_callback(update: Update, context: ContextTypes.DEFA
 
 async def role_rename_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Отмена переименования роли — возврат в hub."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer("❌ Переименование отменено")
-    context.user_data.pop("rename_role_id", None)
+    if context.user_data is not None:
+        context.user_data.pop("rename_role_id", None)
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
@@ -258,7 +282,9 @@ async def _use_custom_role(update: Update, *, save: bool) -> None:
     from app.handlers.interaction_work import interaction_current, private_interaction
     from app.state import run_interaction
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
@@ -322,7 +348,9 @@ async def role_custom_retry_callback(update: Update, context: ContextTypes.DEFAU
     from app.handlers.msg_roles import generate_custom_role
     from app.state import begin_interaction
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
@@ -339,14 +367,21 @@ async def role_custom_retry_callback(update: Update, context: ContextTypes.DEFAU
     if role is None and _callback_token(query, "role_custom_retry") is not None:
         await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
         return
+    message = query.message
+    if not isinstance(message, Message):
+        return
     begin_interaction(user_id, "role")
-    await generate_custom_role(user_id, user_id, last_prompt, query.message.reply_text, get_chat=get_user_chat)
+    await generate_custom_role(user_id, user_id, last_prompt, message.reply_text, get_chat=get_user_chat)
 
 
 async def role_delete_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
-    role_id = query.data.split(":")[1]
+    role_id = callback_integer(callback_argument(query))
+    if role_id is None:
+        return
 
     bg_text = "⚠️ *Удаление роли*\n\nВы уверены, что хотите удалить эту роль? Это действие нельзя отменить."
     kb = [
@@ -363,9 +398,13 @@ async def role_delete_ask_callback(update: Update, context: ContextTypes.DEFAULT
 
 
 async def role_delete_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
-    role_id = query.data.split(":")[1]
+    role_id = callback_integer(callback_argument(query))
+    if role_id is None:
+        return
 
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
@@ -377,14 +416,18 @@ async def role_delete_cancel_callback(update: Update, context: ContextTypes.DEFA
 
 
 async def role_delete_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
         await query.answer("❌ Нет доступа")
         return
+    role_id = callback_integer(callback_argument(query))
+    if role_id is None:
+        await query.answer("❌ Ошибка удаления роли")
+        return
     try:
-        role_id = int(query.data.split(":")[1])
-
         chat_state, role_prompt = await asyncio.gather(get_user_chat(user_id), get_custom_role_prompt(role_id, user_id))
 
         await delete_custom_role(role_id, user_id)
@@ -411,13 +454,15 @@ async def role_delete_confirm_callback(update: Update, context: ContextTypes.DEF
 
 
 async def role_detail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
 
-    role_key = query.data.split(":", 1)[1]
+    role_key = callback_argument(query)
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
         user_id, chat_state, view_mode="role_details", role_key=role_key
@@ -431,10 +476,12 @@ async def role_detail_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def role_view_prompt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    role_key = query.data.split(":", 1)[1]
+    role_key = callback_argument(query)
     user_id = query.from_user.id
 
     role_data = await get_role_data(role_key, user_id)
@@ -462,10 +509,12 @@ async def role_view_prompt_callback(update: Update, context: ContextTypes.DEFAUL
 
 async def role_edit_prompt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Shows the full prompt (copyable) + buttons for manual replace / AI enhance."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
-    role_key = query.data.split(":", 1)[1]
+    role_key = callback_argument(query)
     user_id = query.from_user.id
 
     role_data = await get_role_data(role_key, user_id)
@@ -534,7 +583,7 @@ def _edit_callback_owner(user_id: int, query, data):
 
 
 def _edit_role_key(query, data) -> str:
-    key = query.data.split(":", 1)[1]
+    key = callback_argument(query)
     token = (data or {}).get("role_edit_token")
     if token and key.endswith(":" + token):
         key = key[: -(len(token) + 1)]
@@ -542,16 +591,20 @@ def _edit_role_key(query, data) -> str:
 
 
 async def role_edit_manual_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    input_intent = begin_text_input_intent(query.from_user.id)
-    await query.answer()
-    user_id = query.from_user.id
-    role_key = query.data.split(":", 1)[1]
-    if not role_key.startswith("user_role:"):
+    query = await editable_callback(update)
+    if query is None:
         return
+    user_id = query.from_user.id
+    role_key = callback_argument(query)
+    kind, _, raw_id = role_key.partition(":")
+    role_id = callback_integer(raw_id) if kind == "user_role" else None
+    if role_id is None:
+        await query.answer()
+        return
+    input_intent = begin_text_input_intent(user_id)
+    await query.answer()
     if not await prepare_text_input(user_id, query.message, query.answer, context.user_data, input_intent=input_intent):
         return
-    role_id = int(role_key.split(":")[1])
     owner = _start_role_edit(user_id, context.user_data)
     if context.user_data is not None:
         context.user_data.update(edit_prompt_role_id=role_id, edit_prompt_role_key=role_key)
@@ -562,16 +615,20 @@ async def role_edit_manual_callback(update: Update, context: ContextTypes.DEFAUL
 
 
 async def role_edit_ai_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    input_intent = begin_text_input_intent(query.from_user.id)
-    await query.answer()
-    role_key = query.data.split(":", 1)[1]
-    user_id = query.from_user.id
-    if not role_key.startswith("user_role:"):
+    query = await editable_callback(update)
+    if query is None:
         return
+    user_id = query.from_user.id
+    role_key = callback_argument(query)
+    kind, _, raw_id = role_key.partition(":")
+    role_id = callback_integer(raw_id) if kind == "user_role" else None
+    if role_id is None:
+        await query.answer()
+        return
+    input_intent = begin_text_input_intent(user_id)
+    await query.answer()
     if not await prepare_text_input(user_id, query.message, query.answer, context.user_data, input_intent=input_intent):
         return
-    role_id = int(role_key.split(":")[1])
     owner = _start_role_edit(user_id, context.user_data)
     role_data = await get_role_data(role_key, user_id)
     if not owner.current():
@@ -597,22 +654,30 @@ async def role_edit_ai_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def role_edit_ai_tweak_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     if await reject_busy_interaction(user_id, query.answer):
         return
     await query.answer()
-    owner = _edit_callback_owner(user_id, query, context.user_data)
+    data = context.user_data
+    if data is None:
+        await query.edit_message_text("Запрос уже устарел.")
+        return
+    owner = _edit_callback_owner(user_id, query, data)
     if owner is None:
         await query.edit_message_text("Запрос уже устарел. Откройте редактирование роли заново.")
         return
-    role_key = _edit_role_key(query, context.user_data)
-    if role_key != (context.user_data or {}).get("edit_prompt_ai_save_role_key"):
+    role_key = _edit_role_key(query, data)
+    kind, _, raw_id = role_key.partition(":")
+    role_id = callback_integer(raw_id) if kind == "user_role" else None
+    if role_id is None or role_key != data.get("edit_prompt_ai_save_role_key"):
         await query.edit_message_text("Запрос уже устарел.")
         return
-    preview = context.user_data.get("edit_prompt_ai_preview", "")
-    owner = _start_role_edit(user_id, context.user_data)
-    context.user_data.update(edit_prompt_role_id=int(role_key.split(":")[1]), edit_prompt_role_key=role_key)
+    preview = data.get("edit_prompt_ai_preview", "")
+    owner = _start_role_edit(user_id, data)
+    data.update(edit_prompt_role_id=role_id, edit_prompt_role_key=role_key)
     text = f"✨ **Улучшенный промпт** (скопируйте текст ниже):\n\n`{preview}`\n\n📝 Отправьте измененный текст промпта следующим сообщением."
     kb = InlineKeyboardMarkup(
         [[InlineKeyboardButton("↩️ Отмена", callback_data=f"role_edit_cancel:{role_key}:{owner.token}")]]
@@ -625,13 +690,15 @@ async def role_edit_cancel_callback(update: Update, context: ContextTypes.DEFAUL
     from app.handlers.msg_roles import clear_role_edit_state
     from app.state import cancel_interaction
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     from app.state import get_user_state
 
     owner = get_user_state(user_id).interaction
     token = (context.user_data or {}).get("role_edit_token")
-    if token and (owner is None or owner.token != token or not query.data.endswith(":" + token)):
+    if token and (owner is None or owner.token != token or not callback_argument(query).endswith(":" + token)):
         await query.answer("Запрос уже устарел.")
         return
     if not token and owner is not None:
@@ -657,7 +724,9 @@ async def role_edit_ai_save_callback(update: Update, context: ContextTypes.DEFAU
     from app.handlers.msg_roles import clear_role_edit_state
     from app.state import run_interaction
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
@@ -716,13 +785,15 @@ async def role_edit_ai_save_callback(update: Update, context: ContextTypes.DEFAU
 
 
 async def role_nav_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
 
-    view_mode = query.data.split(":")[1]
+    view_mode = callback_argument(query)
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode=view_mode)
 
@@ -734,15 +805,17 @@ async def role_nav_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def role_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
 
+    view_mode, _, raw_page = callback_argument(query).partition(":")
+    page = callback_integer(raw_page, minimum=0)
+    if not view_mode or page is None:
+        return
     user_id = query.from_user.id
     chat_state = await get_user_chat(user_id)
-
-    parts = query.data.split(":")
-    view_mode = parts[1]
-    page = int(parts[2])
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
         user_id, chat_state, view_mode=view_mode, page=page
@@ -757,7 +830,9 @@ async def role_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def open_roles_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Opens roles hub inline — no flooding."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     await query.answer()
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
@@ -769,7 +844,8 @@ async def open_roles_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     try:
         if from_response:
-            await query.message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+            if isinstance(message := query.message, Message):
+                await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
         else:
             await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
     except telegram.error.BadRequest:
@@ -778,7 +854,9 @@ async def open_roles_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def role_create_manual_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Start manual role creation — asks user for a title."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
     user_id = query.from_user.id
@@ -806,7 +884,9 @@ async def role_create_manual_callback(update: Update, context: ContextTypes.DEFA
 
 async def role_manual_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cancel manual role creation — return to roles hub."""
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     from app.state import get_user_state
@@ -843,7 +923,9 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
         run_interaction,
     )
 
-    query = update.callback_query
+    query = await editable_callback(update)
+    if query is None:
+        return
     user_id = query.from_user.id
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):

@@ -55,6 +55,8 @@ async def ignore_edited_command(update: Update, context: ContextTypes.DEFAULT_TY
 @authorized_only
 @safe_handler(t("error.command"))
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     logging.info("Start command from user %s", user_id)
 
@@ -206,6 +208,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 @safe_handler(t("error.command"))
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show localized public capabilities without exposing admin commands."""
+    if update.effective_user is None:
+        return
     user_id = update.effective_user.id
     logging.info("Help command from user %s", user_id)
 
@@ -227,6 +231,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @authorized_only
 async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
 
@@ -248,12 +254,13 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if _is_user_busy(user_id):
         await update.message.reply_text(_BUSY_TOAST)
         return
+    prompt = " ".join(context.args)
     command_arg = context.args[0].lower()
     clear = command_arg in ("clear", "reset") and len(context.args) == 1
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
         chat_state = await get_user_chat(user_id)
-        chat_state.system_prompt = None if clear else " ".join(context.args)
+        chat_state.system_prompt = None if clear else prompt
         if not await update_user_chat(user_id, chat_state):
             await update.message.reply_text("❌ Не удалось сохранить инструкцию. Попробуйте снова.")
             return
@@ -261,15 +268,15 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("✅ Системная инструкция сброшена. Использую стандартное поведение.")
         return
 
-    preview = (
-        chat_state.system_prompt[:100] + "..." if len(chat_state.system_prompt) > 100 else chat_state.system_prompt
-    )
+    preview = prompt[:100] + "..." if len(prompt) > 100 else prompt
     formatted_text, parse_mode = TelegramFormatter.format_text(f"✅ Системная инструкция обновлена:\n`{preview}`")
     await update.message.reply_text(formatted_text, parse_mode=parse_mode)
 
 
 @authorized_only
 async def roles_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
 
@@ -279,6 +286,8 @@ async def roles_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 @authorized_only
 async def new_chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
 
     if _is_user_busy(user_id):
@@ -328,6 +337,8 @@ async def new_chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 @authorized_only
 async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
 
@@ -341,6 +352,8 @@ async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 @authorized_only
 async def research_mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
     chat_state.search_enabled = not chat_state.search_enabled
@@ -358,6 +371,8 @@ async def documents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     from app.handlers.msg_document import clear_pending_document_upload
     from app.state import clear_document_state, ensure_state_loaded
 
+    if update.message is None or update.effective_user is None:
+        return
     await ensure_state_loaded(update.effective_user.id)
     clear_pending_document_upload(context)
     clear_document_state(update.effective_user.id)
@@ -370,6 +385,8 @@ async def documents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 @safe_handler(t("error.command"))
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показывает личную статистику пользователя"""
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     logging.info("Stats command from user %s", user_id)
 
@@ -440,6 +457,8 @@ async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """Export the current active chat as a Markdown document."""
     import io
 
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     logging.info("Export command from user %s", user_id)
 
@@ -538,6 +557,8 @@ def _thinking_display(chat_state, lang: str = "ru") -> str:
 @authorized_only
 async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Set or show the thinking level for AI reasoning."""
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
 
@@ -604,6 +625,8 @@ async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 @safe_handler(t("error.command"))
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show unified user preferences with inline controls."""
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
     chat_state = await get_user_chat(user_id)
 
@@ -670,6 +693,8 @@ async def mydata_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """Export chat settings, conversations, and long-term memory as JSON."""
     import io
 
+    if update.message is None or update.effective_user is None:
+        return
     if getattr(update.effective_chat, "type", None) != "private":
         await update.message.reply_text("🔒 Экспорт личных данных доступен только в приватном чате с ботом.")
         return
@@ -748,6 +773,8 @@ async def mydata_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 @safe_handler(t("error.command"))
 async def deleteme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Request account deletion with confirmation (GDPR Article 17)."""
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
 
     if getattr(update.effective_chat, "type", None) != "private":
@@ -798,6 +825,8 @@ async def deleteme_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 @safe_handler(t("error.command"))
 async def clearmemory_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Clear all long-term semantic memories for the user."""
+    if update.message is None or update.effective_user is None:
+        return
     user_id = update.effective_user.id
 
     from app.repos.memory import delete_user_memories
@@ -823,6 +852,8 @@ async def clearmemory_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 @safe_handler("Произошла ошибка при запуске Live Audio")
 async def live_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Launch the Gemini Live Audio Mini App."""
+    if update.message is None:
+        return
     webapp_base = os.environ.get("WEBHOOK_URL", "").strip().rstrip("/")
     if not webapp_base or not webapp_base.startswith("https://"):
         await update.message.reply_text(
@@ -855,6 +886,8 @@ async def games_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     """Launch the external CC-GH Telegram Mini App."""
     from app.config import settings
 
+    if update.message is None:
+        return
     game_hub_url = getattr(settings, "GAME_HUB_URL", "").strip().rstrip("/")
     if not game_hub_url or not game_hub_url.startswith("https://"):
         await update.message.reply_text("❌ Игровой хаб сейчас не настроен.")

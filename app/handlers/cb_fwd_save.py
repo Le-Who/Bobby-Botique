@@ -8,9 +8,10 @@ inline toast so the user gets instant feedback without navigating away.
 
 import logging
 
-from telegram import Update
+from telegram import Message, Update
 from telegram.ext import ContextTypes
 
+from app.handlers.callback_input import is_inaccessible_message
 from app.repos.chats import get_user_chat
 
 
@@ -19,9 +20,13 @@ async def fwd_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     query = update.callback_query
     if query is None:
         return
+    message = query.message
+    if not isinstance(message, Message) or is_inaccessible_message(message):
+        await query.answer("❌ Исходное сообщение недоступно")
+        return
     await query.answer("⏳ Сохраняю…")
 
-    user_id = update.effective_user.id
+    user_id = query.from_user.id
 
     try:
         chat_state = await get_user_chat(user_id)
@@ -65,7 +70,7 @@ async def fwd_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         logging.info("fwd_save: stored %d chars for user %d", len(snippet), user_id)
 
         try:
-            current_markup = query.message.reply_markup
+            current_markup = message.reply_markup
             if current_markup:
                 new_rows = []
                 for row in current_markup.inline_keyboard:
@@ -80,7 +85,7 @@ async def fwd_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     new_rows.append(new_row)
                 from telegram import InlineKeyboardMarkup
 
-                await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(new_rows))
+                await message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(new_rows))
         except Exception as markup_err:
             logging.debug("fwd_save: could not update button label: %s", markup_err)
 
