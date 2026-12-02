@@ -18,6 +18,14 @@ MAX_EXCEPTION_CHAIN = 8
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+class Fingerprint(str):
+    """Retain the origin of a generated digest through repeated sanitization."""
+
+
+def fingerprint(value: bytes) -> Fingerprint:
+    return Fingerprint(hashlib.sha256(value).hexdigest()[:16])
+
+
 def utc_timestamp(epoch_seconds: float | None = None) -> str:
     """Return a millisecond-resolution RFC3339 UTC timestamp."""
     value = datetime.now(UTC) if epoch_seconds is None else datetime.fromtimestamp(epoch_seconds, UTC)
@@ -54,7 +62,7 @@ def _exception_message(error: BaseException, *, include_message: bool) -> dict[s
     return {
         "message": "[redacted]",
         "message_length": len(message),
-        "message_fingerprint": hashlib.sha256(message.encode("utf-8")).hexdigest()[:16],
+        "message_fingerprint": fingerprint(message.encode("utf-8")),
     }
 
 

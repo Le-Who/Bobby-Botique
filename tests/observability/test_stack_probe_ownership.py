@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +59,7 @@ def probe_case(monkeypatch, tmp_path):
         validation_fault=True,
         remaining_at_validation=None,
         output=tmp_path / "probe-output",
+        private_event_file=private,
     )
 
     def docker(*args, check=True):
@@ -216,6 +218,33 @@ def test_successful_probe_removes_only_its_owned_ids_and_keeps_manifest(probe_ca
         "gemaibotv2": 121,
         "ytdlbot": 7,
     }
+
+
+def test_synthetic_privacy_probe_keeps_metadata_for_colliding_random_hex(probe_case):
+    generator = """\
+import hashlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+from scripts import generate_observability_private_probe
+
+birth_id = "0" * 32
+birth_digest = hashlib.sha256(("synthetic-forbidden-birth-body-" + birth_id).encode()).hexdigest()
+ids = iter(("1" * 28 + birth_digest[:4], birth_id, "2" * 32, "3" * 32))
+generate_observability_private_probe.uuid4 = lambda: SimpleNamespace(hex=next(ids))
+generate_observability_private_probe.generate_private_probe(Path(sys.argv[1]))
+"""
+    subprocess.run(
+        [sys.executable, "-c", generator, str(probe_case.private_event_file)],
+        cwd=stack.ROOT,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    probe_case.validation_fault = False
+
+    assert probe_case.run()["events"] == 128
 
 
 def test_recovery_restarts_only_the_isolated_proxy_and_replaces_owned_bot(probe_case):

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tracemalloc
 
 import pytest
 
+from app.observability.content import content_fields
 from app.observability.redaction import provider_key_fields, register_sensitive_credential, sanitize_event
+from app.observability.schema import serialize_exception
 
 
 def test_provider_key_fields_expose_suffix_without_exposing_key():
@@ -47,6 +50,61 @@ def test_sanitizer_preserves_only_typed_suffix_and_scrubs_secret_occurrences():
     assert f"user:{secret}" not in wire
     assert "[redacted]" in wire
     assert sanitized["nested"]["url"] == ("https://[redacted]@example.test/path?token=[redacted]")
+
+
+def test_sanitizer_preserves_generated_digests_without_trusting_lookalike_payloads():
+    text = "synthetic-forbidden-content"
+    content = content_fields("memory_source", text, sensitive=True)
+    exception = serialize_exception(ValueError(text))
+    digest = content["content_fingerprint"]
+    suffix = digest[:4]
+    credential = f"synthetic-provider-key-{suffix}"
+    key_digest = f"{suffix}123456789abc"
+    lookalike = {
+        **content,
+        **exception,
+        "content_fingerprint": str(digest),
+        "message_fingerprint": str(digest),
+        "key_fingerprint": key_digest,
+    }
+    fields = {
+        **provider_key_fields("synthetic", credential, key_hash=key_digest),
+        "private_memory": content,
+        "exception": exception,
+        "payload": lookalike,
+        "message": f"echo {credential} and {suffix}",
+    }
+
+    sanitized = sanitize_event(sanitize_event(fields))
+
+    assert sanitized["private_memory"]["content_fingerprint"] == digest
+    assert sanitized["exception"]["message_fingerprint"] == digest
+    assert sanitized["key_fingerprint"] == key_digest.replace(suffix, "[redacted]")
+    assert sanitized["payload"]["content_fingerprint"] == digest.replace(suffix, "[redacted]")
+    assert sanitized["payload"]["message_fingerprint"] == digest.replace(suffix, "[redacted]")
+    assert sanitized["payload"]["key_fingerprint"] == key_digest.replace(suffix, "[redacted]")
+    assert sanitized["message"] == "echo [redacted] and [redacted]"
+    assert json.loads(json.dumps(sanitized))["private_memory"]["content_fingerprint"] == digest
+
+
+@pytest.mark.parametrize("length", [None, 12, 16, 64])
+def test_canonical_provider_hash_survives_suffix_collision(length):
+    credential = "synthetic-provider-key-probe-0000026b"
+    digest = hashlib.sha256(credential.encode()).hexdigest()
+    assert credential[-4:] in digest[:12]
+    key_hash = digest[:length] if length is not None else None
+    fields = provider_key_fields("synthetic", credential, key_hash=key_hash)
+
+    assert sanitize_event(fields)["key_fingerprint"] == digest[: min(length or 16, 16)]
+
+
+def test_fingerprint_that_matches_full_registered_secret_is_scrubbed():
+    credential = "synthetic-provider-key-FULL"
+    digest = hashlib.sha256(credential.encode()).hexdigest()[:16]
+    register_sensitive_credential("synthetic", digest)
+    fields = provider_key_fields("synthetic", credential)
+
+    assert sanitize_event(fields)["key_fingerprint"] == "[redacted]"
 
 
 def test_sanitizer_never_calls_unknown_object_repr_and_handles_cycles():

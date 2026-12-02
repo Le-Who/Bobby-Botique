@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import threading
 from collections import deque
@@ -10,7 +9,7 @@ from collections.abc import Mapping
 from itertools import islice
 from typing import Any, cast
 
-from app.observability.schema import JsonValue
+from app.observability.schema import Fingerprint, JsonValue, fingerprint
 
 REDACTED = "[redacted]"
 MAX_STRING_CHARS = 2048
@@ -27,6 +26,16 @@ _AUTH_PATTERN = re.compile(r"(?i)(authorization\s*[:=]\s*)[^\r\n]+")
 _URL_CREDENTIAL_PATTERN = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/@\s:]*:[^/@\s]+@")
 _QUERY_SECRET_PATTERN = re.compile(r"(?i)([?&](?:token|key|secret|password|signature)=)[^&#\s]+")
 _TELEGRAM_BOT_TOKEN_PATTERN = re.compile(r"(?<!\d)\d{6,12}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])")
+_LOWER_HEX = re.compile(r"[0-9a-f]+")
+_FINGERPRINT_LENGTHS = {"content_fingerprint": (16,), "key_fingerprint": (12, 16), "message_fingerprint": (16,)}
+_CORRELATION_LENGTHS = {
+    "event_id": (32,),
+    "instance_id": (32,),
+    "request_id": (12, 32),
+    "trace_id": (12, 32),
+    "span_id": (16,),
+    "parent_span_id": (16,),
+}
 
 
 def _register_secret(secret: str) -> None:
@@ -57,11 +66,14 @@ def provider_key_fields(
             "key_fingerprint": None,
         }
     _register_secret(api_key)
-    fingerprint = key_hash or hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    canonical = fingerprint(api_key.encode("utf-8"))
+    key_fingerprint = key_hash[:16] if key_hash else canonical
+    if len(key_fingerprint) in _FINGERPRINT_LENGTHS["key_fingerprint"] and canonical.startswith(key_fingerprint):
+        key_fingerprint = Fingerprint(key_fingerprint)
     return {
         "key_present": True,
         "key_suffix": api_key[-4:],
-        "key_fingerprint": fingerprint[:16],
+        "key_fingerprint": key_fingerprint,
     }
 
 
@@ -135,6 +147,7 @@ def _convert(
     suffixes: tuple[str, ...],
     depth: int,
     seen: set[int],
+    server_envelope: bool = False,
 ) -> JsonValue:
     if _is_sensitive_field(field_name):
         return REDACTED
@@ -143,7 +156,19 @@ def _convert(
     if isinstance(value, str):
         if field_name == "key_suffix":
             return value[-4:]
-        return _scrub_text(value, suffixes=suffixes)
+        generated_digest = (
+            isinstance(value, Fingerprint)
+            and len(value) in _FINGERPRINT_LENGTHS.get(field_name, ())
+            and _LOWER_HEX.fullmatch(value) is not None
+        )
+        correlation_id = (
+            server_envelope
+            and depth == 1
+            and len(value) in _CORRELATION_LENGTHS.get(field_name, ())
+            and _LOWER_HEX.fullmatch(value) is not None
+        )
+        scrubbed = _scrub_text(value, suffixes=() if generated_digest or correlation_id else suffixes)
+        return value if generated_digest and scrubbed == value else scrubbed
     if isinstance(value, bytes):
         return {"type": "bytes", "size": len(value)}
     if depth >= MAX_DEPTH:
@@ -166,6 +191,7 @@ def _convert(
                     suffixes=suffixes,
                     depth=depth + 1,
                     seen=seen,
+                    server_envelope=server_envelope and depth == 0,
                 )
                 for key, item in items
             }
@@ -193,10 +219,12 @@ def _convert(
     return f"<{type(value).__name__}>"
 
 
-def sanitize_event(event: Mapping[str, Any]) -> dict[str, JsonValue]:
-    """Return a bounded JSON-compatible event with credentials removed."""
+def sanitize_event(event: Mapping[str, Any], *, server_envelope: bool = False) -> dict[str, JsonValue]:
+    """Scrub credentials, preserving canonical correlation only in a server-built envelope."""
     suffix = event.get("key_suffix")
     suffixes = (suffix,) if isinstance(suffix, str) and suffix else ()
-    converted = _convert(event, field_name="event", suffixes=suffixes, depth=0, seen=set())
+    converted = _convert(
+        event, field_name="event", suffixes=suffixes, depth=0, seen=set(), server_envelope=server_envelope
+    )
     assert isinstance(converted, dict)
     return converted

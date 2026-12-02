@@ -189,7 +189,7 @@ def normalize_event(logger: object, method_name: str, event_dict: MutableMapping
         envelope["exception"] = exception_snapshot
     elif error is not None:
         envelope["exception"] = serialize_exception(error)
-    return sanitize_event(envelope)
+    return sanitize_event(envelope, server_envelope=True)
 
 
 def remove_processor_meta(

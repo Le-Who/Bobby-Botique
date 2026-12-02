@@ -176,6 +176,34 @@ def test_untrusted_extra_cannot_override_envelope_identity():
     assert set(event["reserved_field_collisions"]) == {"event_id", "request_id", "user_id"}
 
 
+def test_provider_key_suffix_does_not_break_correlation_in_the_log_envelope():
+    event = _run_probe(
+        """
+        from app.observability.context import request_scope
+        from app.observability.events import emit
+        from app.observability.redaction import provider_key_fields
+        from app.utils.logging_config import setup_detailed_logging
+
+        setup_detailed_logging(enable_structured_logging=True)
+        reference = "1" * 28 + "ab91"
+        with request_scope(request_id=reference, client_request_id=reference):
+            emit(
+                "synthetic.correlation_test",
+                message="echo ab91",
+                payload={"request_id": reference, "trace_id": reference},
+                **provider_key_fields("synthetic", "synthetic-provider-key-ab91"),
+            )
+        """
+    )[-1]
+
+    reference = "1" * 28 + "ab91"
+    redacted = "1" * 28 + "[redacted]"
+    assert event["request_id"] == event["trace_id"] == reference
+    assert event["client_request_id"] == redacted
+    assert event["payload"] == {"request_id": redacted, "trace_id": redacted}
+    assert event["message"] == "echo [redacted]"
+
+
 def test_unknown_extra_objects_are_never_stringified_before_sanitizing():
     event = _run_probe(
         """
