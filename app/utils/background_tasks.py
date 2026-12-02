@@ -167,7 +167,7 @@ class TaskManager:
                 "Use submit_retryable() with a factory function."
             )
 
-        name_source = coro_factory if coro_factory else coro
+        name_source = coro_factory if coro_factory is not None else coro
         coro_name = getattr(name_source, "__name__", getattr(name_source, "__qualname__", type(name_source).__name__))
         operation_name = operation or f"background.{coro_name}"
         task_id = uuid.uuid4().hex
@@ -247,8 +247,11 @@ class TaskManager:
                     while attempts <= retry:
                         try:
                             attempts_started += 1
-                            target = coro_factory() if coro_factory else coro
-                            await target  # type: ignore[misc]
+                            if coro_factory is not None:
+                                await coro_factory()
+                            else:
+                                assert coro is not None
+                                await coro
                             emit(
                                 "job.finished",
                                 operation=operation_name,

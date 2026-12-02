@@ -445,23 +445,37 @@ async def test_http_errors_are_classified_without_body_disclosure(transport, sta
 
 async def test_first_visible_deadline_includes_continuous_metadata(transport, monkeypatch):
     install, _ = transport
-    monkeypatch.setattr(GenerationRequest, "first_text_timeout_seconds", property(lambda self: 0.025))
-    stream = install([frame("response.created", response={})] * 20, delay=0.005)
+    monkeypatch.setattr(GenerationRequest, "first_text_timeout_seconds", property(lambda self: 1.0))
+    stream = install([frame("response.created", response={})] * 30, delay=0.05)
     events = await collect()
     assert events[0].code is ErrorCode.TIMEOUT
     assert events[0].phase is FailurePhase.BEFORE_TEXT
     assert stream.closed
 
 
-async def test_overall_deadline_survives_visible_text(transport, monkeypatch):
+@pytest.mark.parametrize("deliver_between_pulls", [False, True], ids=["waiting-for-provider", "consumer-delivery"])
+async def test_overall_deadline_survives_visible_text(transport, monkeypatch, deliver_between_pulls):
     install, _ = transport
-    monkeypatch.setattr(GenerationRequest, "provider_timeout_seconds", property(lambda self: 0.025))
+    install([frame("response.output_text.delta", delta="warm"), completed()])
+    assert isinstance((await collect())[-1], StreamCompleted)
+
+    timeout = 0.5
+    monkeypatch.setattr(GenerationRequest, "provider_timeout_seconds", property(lambda self: timeout))
     stream = install([frame("response.output_text.delta", delta="answer")], block=True)
-    events = await collect()
-    assert events[0] == TextDelta("answer")
-    assert events[1].code is ErrorCode.TIMEOUT
-    assert events[1].phase is FailurePhase.AFTER_TEXT
-    assert events[1].retry is RetryDisposition.DO_NOT_RETRY
+
+    async with aclosing(openai.OpenAIProvider("synthetic").stream(request(), model_name=MODEL)) as events:
+        assert await anext(events) == TextDelta("answer")
+        if deliver_between_pulls:
+            await asyncio.sleep(timeout)
+        failure = await anext(events)
+        assert isinstance(failure, StreamFailed)
+        assert failure.code is ErrorCode.TIMEOUT
+        assert failure.phase is FailurePhase.AFTER_TEXT
+        assert failure.retry is RetryDisposition.DO_NOT_RETRY
+        assert failure.key is KeyDisposition.UNCHANGED
+        with pytest.raises(StopAsyncIteration):
+            await anext(events)
+
     assert stream.closed
 
 
@@ -478,6 +492,73 @@ async def test_owner_cancel_and_early_close_release_http_stream(transport):
     async with aclosing(openai.OpenAIProvider("synthetic").stream(request(), model_name=MODEL)) as events:
         assert await anext(events) == TextDelta("answer")
     assert stream.closed
+
+
+def block_transport_close(monkeypatch, stream):
+    close_started = asyncio.Event()
+
+    async def close():
+        close_started.set()
+        await asyncio.Event().wait()
+
+    close_stream = AsyncMock(side_effect=close)
+    monkeypatch.setattr(stream, "aclose", close_stream)
+    return close_stream, close_started
+
+
+@pytest.mark.parametrize("visible", [False, True])
+async def test_blocked_transport_close_cannot_extend_the_active_deadline(transport, monkeypatch, visible):
+    install, _ = transport
+    monkeypatch.setattr(GenerationRequest, "first_text_timeout_seconds", property(lambda self: 1.0))
+    monkeypatch.setattr(GenerationRequest, "provider_timeout_seconds", property(lambda self: 1.0 if visible else 10))
+    stream = install([frame("response.output_text.delta", delta="answer")] if visible else [], block=True)
+    close_stream, _ = block_transport_close(monkeypatch, stream)
+
+    events = await asyncio.wait_for(collect(), timeout=3)
+
+    close_stream.assert_awaited_once()
+    assert events[:-1] == ([TextDelta("answer")] if visible else [])
+    failure = events[-1]
+    assert isinstance(failure, StreamFailed)
+    assert failure.code is ErrorCode.TIMEOUT
+    assert failure.phase is (FailurePhase.AFTER_TEXT if visible else FailurePhase.BEFORE_TEXT)
+
+
+@pytest.mark.parametrize("interrupted_at", ["pending-read", "delivery", "teardown"])
+async def test_blocked_transport_close_does_not_replace_owner_cancellation(transport, monkeypatch, interrupted_at):
+    install, _ = transport
+    monkeypatch.setattr(GenerationRequest, "provider_timeout_seconds", property(lambda self: 1.25))
+    frames = [frame("response.output_text.delta", delta="answer")]
+    if interrupted_at == "teardown":
+        frames.append(completed())
+    stream = install(frames, block=True)
+    close_stream, close_started = block_transport_close(monkeypatch, stream)
+    delivery_started = asyncio.Event()
+
+    async def deliver():
+        async with aclosing(openai.OpenAIProvider("synthetic").stream(request(), model_name=MODEL)) as events:
+            assert await anext(events) == TextDelta("answer")
+            delivery_started.set()
+            await asyncio.Event().wait()
+
+    owner = asyncio.create_task(deliver() if interrupted_at == "delivery" else collect())
+    interrupted = {
+        "pending-read": stream.waiting,
+        "delivery": delivery_started,
+        "teardown": close_started,
+    }[interrupted_at]
+    try:
+        async with asyncio.timeout(3):
+            await interrupted.wait()
+            owner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+    finally:
+        if not owner.done():
+            owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    close_stream.assert_awaited_once()
 
 
 async def test_failure_after_text_never_retries_or_penalizes_key(transport):

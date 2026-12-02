@@ -17,6 +17,7 @@ PYTEST_INI = ROOT / "pytest.ini"
 
 EXPECTED_PRODUCTION = {
     "openai",
+    "anyio",
     "asyncpg",
     "cachetools",
     "cryptography",

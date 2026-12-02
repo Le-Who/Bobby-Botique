@@ -677,7 +677,7 @@ class GeminiProvider(BaseAIProvider):
                 )
             raise
 
-        except TimeoutError as error:
+        except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException) as error:
             api_logger.log_error(
                 "gemini",
                 error,

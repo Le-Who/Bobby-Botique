@@ -8,6 +8,7 @@ from contextlib import aclosing
 from typing import Any
 
 import httpx2
+from anyio import fail_after
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI, omit
 from openai.types.responses import Response
 
@@ -214,99 +215,114 @@ class OpenAIProvider(BaseAIProvider):
             )
             return failed(code, "Responses API reported failure", key, retry)
 
+        loop = asyncio.get_running_loop()
+        started_at = loop.time()
+        completion_budget = request.provider_timeout_seconds
+        completion_deadline = started_at + completion_budget
+        first_budget = request.first_text_timeout_seconds
+        first_deadline = min(completion_deadline, started_at + (first_budget if first_budget is not None else 20.0))
         try:
-            async with asyncio.timeout(request.provider_timeout_seconds):
-                first_budget = request.first_text_timeout_seconds
-                first_deadline = asyncio.get_running_loop().time() + (
-                    first_budget if first_budget is not None else 20.0
+            with fail_after(first_deadline - loop.time()):
+                payload = await responses_payload(request, model_name)
+                headers = {}
+                if request_id := get_request_id():
+                    headers["X-Client-Request-Id"] = request_id
+                await metrics_collector.record_api_call(self.provider_name, model_name)
+                manager = _get_sdk_client(self.api_key).responses.stream(
+                    **payload,
+                    text_format=request.response_schema if request.response_schema is not None else omit,
+                    extra_headers=headers,
+                    timeout=completion_budget,
                 )
-                async with asyncio.timeout_at(first_deadline):
-                    payload = await responses_payload(request, model_name)
-                    headers = {}
-                    if request_id := get_request_id():
-                        headers["X-Client-Request-Id"] = request_id
-                    await metrics_collector.record_api_call(self.provider_name, model_name)
-                    manager = _get_sdk_client(self.api_key).responses.stream(
-                        **payload,
-                        text_format=request.response_schema if request.response_schema is not None else omit,
-                        extra_headers=headers,
-                        timeout=request.provider_timeout_seconds,
-                    )
-                    stream = await manager.__aenter__()
-                terminal: StreamCompleted | StreamFailed | None = None
+                stream = await manager.__aenter__()
+            terminal: StreamCompleted | StreamFailed | None = None
+            iteration_interrupted = False
+            try:
+                iterator = stream.__aiter__()
+                while True:
+                    try:
+                        deadline = completion_deadline if visible else first_deadline
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        with fail_after(remaining):
+                            native_event = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                    kind = native_event.type
+                    if not isinstance(kind, str):
+                        raise ValueError("Invalid Responses event")
+                    native_response = getattr(native_event, "response", None)
+                    actual_tier = getattr(native_response, "service_tier", None)
+                    if isinstance(actual_tier, str) and actual_tier:
+                        route = RouteUsed(
+                            ProviderKind.OPENAI, request.models[0], model_name, request.service_tier, actual_tier
+                        )
+                    if kind == "response.output_text.delta":
+                        raw_delta = getattr(native_event, "delta", None)
+                        if not isinstance(raw_delta, str):
+                            raise ValueError("Invalid Responses text delta")
+                        if delta := buffer.push(raw_delta):
+                            visible = True
+                            yield delta
+                    elif kind in {"error", "response.failed"}:
+                        result = getattr(native_event, "response", None)
+                        error = getattr(result, "error", None)
+                        error_code = (
+                            getattr(error, "code", None)
+                            or getattr(error, "type", None)
+                            or getattr(native_event, "code", None)
+                        )
+                        terminal = provider_failure(0, error_code)
+                        break
+                    elif kind in {"response.completed", "response.incomplete"}:
+                        result = getattr(native_event, "response", None)
+                        if not isinstance(result, Response):
+                            raise ValueError("Missing Responses terminal response")
+                        if kind == "response.incomplete":
+                            terminal = failed(ErrorCode.INVALID_RESPONSE, "Responses generation incomplete")
+                            break
+                        if result.status != "completed":
+                            raise ValueError("Invalid Responses completion status")
+                        grounding, searched = _grounding(result)
+                        if request.grounding is GroundingMode.PROVIDER_SEARCH_REQUIRED and not searched:
+                            terminal = failed(
+                                ErrorCode.INVALID_RESPONSE, "Required Responses web search did not complete"
+                            )
+                        elif not visible:
+                            terminal = failed(
+                                ErrorCode.EMPTY_RESPONSE,
+                                "Responses completed without visible text",
+                                KeyDisposition.TRANSIENT_FAILURE,
+                                RetryDisposition.TRY_NEXT_KEY,
+                            )
+                        else:
+                            actual = result.model
+                            terminal_route = RouteUsed(
+                                ProviderKind.OPENAI,
+                                request.models[0],
+                                f"openai-direct/{actual}" if isinstance(actual, str) and actual else model_name,
+                                request.service_tier,
+                                route.actual_service_tier,
+                            )
+                            terminal = StreamCompleted(
+                                FinishReason.from_raw("stop"), _usage(result), grounding, terminal_route
+                            )
+                        break
+            except BaseException:
+                iteration_interrupted = True
+                raise
+            finally:
                 try:
-                    iterator = stream.__aiter__()
-                    while True:
-                        try:
-                            async with asyncio.timeout_at(None if visible else first_deadline):
-                                native_event = await anext(iterator)
-                        except StopAsyncIteration:
-                            break
-                        kind = native_event.type
-                        if not isinstance(kind, str):
-                            raise ValueError("Invalid Responses event")
-                        native_response = getattr(native_event, "response", None)
-                        actual_tier = getattr(native_response, "service_tier", None)
-                        if isinstance(actual_tier, str) and actual_tier:
-                            route = RouteUsed(
-                                ProviderKind.OPENAI, request.models[0], model_name, request.service_tier, actual_tier
-                            )
-                        if kind == "response.output_text.delta":
-                            raw_delta = getattr(native_event, "delta", None)
-                            if not isinstance(raw_delta, str):
-                                raise ValueError("Invalid Responses text delta")
-                            if delta := buffer.push(raw_delta):
-                                visible = True
-                                yield delta
-                        elif kind in {"error", "response.failed"}:
-                            result = getattr(native_event, "response", None)
-                            error = getattr(result, "error", None)
-                            error_code = (
-                                getattr(error, "code", None)
-                                or getattr(error, "type", None)
-                                or getattr(native_event, "code", None)
-                            )
-                            terminal = provider_failure(0, error_code)
-                            break
-                        elif kind in {"response.completed", "response.incomplete"}:
-                            result = getattr(native_event, "response", None)
-                            if not isinstance(result, Response):
-                                raise ValueError("Missing Responses terminal response")
-                            if kind == "response.incomplete":
-                                terminal = failed(ErrorCode.INVALID_RESPONSE, "Responses generation incomplete")
-                                break
-                            if result.status != "completed":
-                                raise ValueError("Invalid Responses completion status")
-                            grounding, searched = _grounding(result)
-                            if request.grounding is GroundingMode.PROVIDER_SEARCH_REQUIRED and not searched:
-                                terminal = failed(
-                                    ErrorCode.INVALID_RESPONSE, "Required Responses web search did not complete"
-                                )
-                            elif not visible:
-                                terminal = failed(
-                                    ErrorCode.EMPTY_RESPONSE,
-                                    "Responses completed without visible text",
-                                    KeyDisposition.TRANSIENT_FAILURE,
-                                    RetryDisposition.TRY_NEXT_KEY,
-                                )
-                            else:
-                                actual = result.model
-                                terminal_route = RouteUsed(
-                                    ProviderKind.OPENAI,
-                                    request.models[0],
-                                    f"openai-direct/{actual}" if isinstance(actual, str) and actual else model_name,
-                                    request.service_tier,
-                                    route.actual_service_tier,
-                                )
-                                terminal = StreamCompleted(
-                                    FinishReason.from_raw("stop"), _usage(result), grounding, terminal_route
-                                )
-                            break
-                finally:
-                    await manager.__aexit__(None, None, None)
-                if terminal is None:
-                    raise ValueError("Responses stream ended without terminal event")
-                yield terminal
+                    deadline = completion_deadline if visible else first_deadline
+                    with fail_after(deadline - loop.time()):
+                        await manager.__aexit__(None, None, None)
+                except Exception:
+                    if not iteration_interrupted:
+                        raise
+            if terminal is None:
+                raise ValueError("Responses stream ended without terminal event")
+            yield terminal
         except asyncio.CancelledError:
             raise
         except TimeoutError, APITimeoutError:

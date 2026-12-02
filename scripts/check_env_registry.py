@@ -37,9 +37,12 @@ def readers(path: Path) -> set[str]:
                     key = node.args[0]
                 elif func == "_positive_int" and len(node.args) > 1:
                     key = node.args[1]
-        elif isinstance(node, ast.Subscript) and ast.unparse(node.value) == "os.environ":
-            if isinstance(node.ctx, ast.Load):
-                key = node.slice
+        elif (
+            isinstance(node, ast.Subscript)
+            and ast.unparse(node.value) == "os.environ"
+            and isinstance(node.ctx, ast.Load)
+        ):
+            key = node.slice
         if isinstance(key, ast.Constant) and isinstance(key.value, str) and NAME.fullmatch(key.value):
             found.add(key.value)
     return found

@@ -19,8 +19,9 @@ import contextlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from typing import cast
 
-from telegram import Update
+from telegram import CallbackQuery, InaccessibleMessage, Message, Update
 from telegram.ext import ContextTypes
 
 from app import state
@@ -40,6 +41,22 @@ from app.utils.metrics_middleware import MetricsMiddleware
 
 _CODE_BLOCK_STRIP_RE = re.compile(r"```.*?```", flags=re.DOTALL)
 _STALE_CONTINUATION_TOAST = "Этот ответ уже изменён или устарел. Продолжите актуальный ответ."
+
+
+def _callback_language(query: CallbackQuery) -> str:
+    language = getattr(getattr(query, "from_user", None), "language_code", None)
+    return "en" if isinstance(language, str) and language.lower().startswith("en") else "ru"
+
+
+async def _callback_with_message(update: Update) -> tuple[CallbackQuery, Message] | None:
+    query = update.callback_query
+    if query is None:
+        return None
+    message = query.message
+    if message is None or isinstance(message, InaccessibleMessage):
+        await query.answer(t("error.original_not_found", _callback_language(query)))
+        return None
+    return query, cast(Message, message)
 
 
 def _message_ref(message, chat_id=None) -> tuple[int, int] | None:
@@ -209,15 +226,15 @@ def _strip_tts_code_blocks(text: str) -> str:
 
 
 async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    callback = await _callback_with_message(update)
+    if callback is None:
+        return
+    query, placeholder_message = callback
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
-    set_user_context(
-        query.from_user.id,
-        getattr(query.message.chat, "id", None) if query.message else None,
-    )
+    set_user_context(query.from_user.id, getattr(placeholder_message.chat, "id", None))
 
-    action = query.data.split(":")[1]
-    placeholder_message = query.message
+    parts = (query.data or "").split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
 
     if action == "cancel":
         await query.answer()
@@ -277,17 +294,16 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
 
 
 async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
+    callback = await _callback_with_message(update)
+    if callback is None:
+        return
+    query, placeholder_message = callback
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
-    set_user_context(
-        query.from_user.id,
-        getattr(query.message.chat, "id", None) if query.message else None,
-    )
+    set_user_context(query.from_user.id, getattr(placeholder_message.chat, "id", None))
 
-    parts = query.data.split(":", 2)
+    parts = (query.data or "").split(":", 2)
     action = parts[1] if len(parts) > 1 else ""
     model_override = parts[2] if len(parts) > 2 else ""
-    placeholder_message = query.message
 
     if action == "cancel":
         await query.answer()
@@ -349,21 +365,23 @@ async def cancel_long_wait_callback(update: Update, context: ContextTypes.DEFAUL
     """Cancel only the matching, still-pending reply before enabling retry."""
     del context
     query = update.callback_query
-    if not query or not update.effective_user or not query.message or not query.data:
+    if query is None:
         return
-    user_id = update.effective_user.id
-    language_code = getattr(getattr(query, "from_user", None), "language_code", "") or ""
-    lang = "en" if language_code.lower().startswith("en") else "ru"
-    chat_id = getattr(getattr(query.message, "chat", None), "id", None)
-    message_id = getattr(query.message, "message_id", None)
-    expected = f"retry_wait:{message_id}"
+    lang = _callback_language(query)
+    message = query.message
+    response_ref = _message_ref(message)
+    user = update.effective_user
+    if response_ref is None or user is None:
+        await query.answer(t("error.original_not_found", lang))
+        return
+    user_id = user.id
+    message_id, chat_id = response_ref
     from app.utils.heartbeat import is_heartbeat_active
 
     placeholder_owner = state.get_last_bot_message(user_id)
     if (
-        message_id is None
-        or query.data != expected
-        or placeholder_owner != (message_id, chat_id)
+        query.data != f"retry_wait:{message_id}"
+        or placeholder_owner != response_ref
         or not is_heartbeat_active(message_id, chat_id=chat_id)
     ):
         await query.answer(t("processing.long_wait_finished", lang))
@@ -394,11 +412,11 @@ async def cancel_long_wait_callback(update: Update, context: ContextTypes.DEFAUL
         await query.answer(t("processing.long_wait_finished", lang))
         return
 
+    await query.answer(t("processing.long_wait_stopped", lang))
+    if isinstance(message, InaccessibleMessage) or superseded():
+        return
     from app.errors import build_retry_and_roles_keyboard
 
-    await query.answer(t("processing.long_wait_stopped", lang))
-    if superseded():
-        return
     await query.edit_message_text(
         t("processing.long_wait_retry_prompt", lang),
         reply_markup=build_retry_and_roles_keyboard(include_roles=False),
@@ -408,12 +426,13 @@ async def cancel_long_wait_callback(update: Update, context: ContextTypes.DEFAUL
 async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Replay the owned logical request, preserving its original chat/search route."""
     del context
-    query = update.callback_query
-    if query is None or query.message is None:
+    callback = await _callback_with_message(update)
+    if callback is None:
         return
+    query, message = callback
     user_id = query.from_user.id
     set_request_id(f"tgcb-{user_id}-{query.id}")
-    set_user_context(user_id, getattr(query.message.chat, "id", None))
+    set_user_context(user_id, getattr(message.chat, "id", None))
     from app.handlers.retry_requests import (
         StaleRetryRequest,
         current_request,
@@ -452,7 +471,7 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         chat_state = await get_user_chat(user_id)
         request = current_request(user_id)
-        source_ref = (query.message.message_id, query.message.chat.id)
+        source_ref = (message.message_id, message.chat.id)
         if identity:
             if request is None or request.identity != identity or request.response_ref != source_ref:
                 raise StaleRetryRequest("Retry no longer owns this response")
@@ -471,7 +490,7 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             retry_history(request, chat_state.history)
         request.running = True
         await query.answer()
-        reply_text = getattr(query.message, "reply_text", None)
+        reply_text = getattr(message, "reply_text", None)
         if not callable(reply_text):
             return
         placeholder_message = await reply_text(t("processing.retry"))
@@ -555,17 +574,17 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Generate voice reply for the current AI response (🔊 Озвучить button)."""
-    query = update.callback_query
+    callback = await _callback_with_message(update)
+    if callback is None:
+        return
+    query, message = callback
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
-    set_user_context(
-        query.from_user.id,
-        getattr(query.message.chat, "id", None) if query.message else None,
-    )
+    set_user_context(query.from_user.id, getattr(message.chat, "id", None))
 
-    response_text = query.message.text if query.message else None
+    response_text = message.text
 
-    if query.message and query.message.reply_markup:
-        for row in query.message.reply_markup.inline_keyboard:
+    if message.reply_markup:
+        for row in message.reply_markup.inline_keyboard:
             for btn in row:
                 if btn.web_app and "/reader?id=" in btn.web_app.url:
                     uid = btn.web_app.url.split("/reader?id=")[1].split("&")[0]
@@ -587,8 +606,8 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     response_text = _strip_tts_code_blocks(response_text)
 
-    chat_id = query.message.chat_id
-    message_id = query.message.message_id
+    chat_id = message.chat_id
+    message_id = message.message_id
 
     try:
         from app.repos.chats import get_user_chat
@@ -642,15 +661,15 @@ def _strip_interruption_footer(text: str) -> str:
 
 async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Continue generating a response from where it was interrupted (▶️ Продолжить button)."""
-    query = update.callback_query
+    callback = await _callback_with_message(update)
+    if callback is None:
+        return
+    query, message = callback
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
-    set_user_context(
-        query.from_user.id,
-        getattr(query.message.chat, "id", None) if query.message else None,
-    )
     user_id = query.from_user.id
+    set_user_context(user_id, getattr(message.chat, "id", None))
 
-    partial_text = query.message.text if query.message else None
+    partial_text = message.text
     if not partial_text or len(partial_text.strip()) < 10:
         await query.answer("❌")
         return
@@ -673,7 +692,7 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
         if current is None or current_request(user_id) is not request:
             return False
         if request is not None:
-            if request.response_ref != _message_ref(query.message) or not scope_matches(request, current):
+            if request.response_ref != _message_ref(message) or not scope_matches(request, current):
                 return False
             if request.source_ref is not None:
                 source = message_request(user_id)
@@ -691,14 +710,14 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
 
     admission = await _admit_callback(
         query,
-        getattr(query.message, "reply_to_message", None),
+        getattr(message, "reply_to_message", None),
         validate=validate_continuation,
         source_ref=request.source_ref if request is not None else None,
     )
     if admission is None:
         return
     try:
-        placeholder_message = await query.message.reply_text(t("processing.continuing"))
+        placeholder_message = await message.reply_text(t("processing.continuing"))
 
         from app.handlers.agent import _handle_regular_chat
 

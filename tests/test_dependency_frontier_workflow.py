@@ -258,6 +258,13 @@ def test_dependabot_tracks_the_pinned_production_base_separately() -> None:
     assert updates["cooldown"]["default-days"] == 7
 
 
+def test_dependabot_keeps_docker_python_updates_within_the_current_minor_line() -> None:
+    updates = _dependabot()["docker"]
+    [rule] = [rule for rule in updates["ignore"] if rule["dependency-name"] == "python"]
+    assert rule.keys() == {"dependency-name", "update-types"}
+    assert set(rule["update-types"]) == {"version-update:semver-major", "version-update:semver-minor"}
+
+
 def test_dependabot_isolates_provider_sdks_and_pre_one_packages() -> None:
     group = _dependabot()["uv"]["groups"]["safe-minor-and-patch"]
 

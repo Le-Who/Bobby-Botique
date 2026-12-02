@@ -10,7 +10,8 @@ WORKDIR /app
 
 RUN python -m pip install --no-cache-dir "uv==0.13.5"
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project --link-mode copy
+RUN uv sync --locked --no-dev --no-install-project --link-mode copy \
+    --python /usr/local/bin/python --no-python-downloads
 
 COPY . .
 RUN test -f /app/docs/natal-reference-fixture.moira-jpl.json

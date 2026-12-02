@@ -1,4 +1,8 @@
+import re
+import tomllib
 from pathlib import Path
+
+from packaging.specifiers import SpecifierSet
 
 WORKFLOW_PATH = Path(".github/workflows/deploy.yml")
 DOCKERFILE_PATH = Path("Dockerfile")
@@ -102,11 +106,17 @@ def test_deploy_fails_closed_when_runtime_health_checks_expire() -> None:
 def test_production_image_installs_only_the_committed_uv_lock() -> None:
     dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
     dockerignore = DOCKERIGNORE_PATH.read_text(encoding="utf-8")
+    manifest = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    python_image = re.fullmatch(
+        r"FROM python:(\d+\.\d+(?:\.\d+)?)-slim@sha256:[0-9a-f]{64}", dockerfile.splitlines()[0]
+    )
 
     assert 'python -m pip install --no-cache-dir "uv==0.13.5"' in dockerfile
-    assert "FROM python:3.14-slim@sha256:cae66f2ef0ec51a9891263eeee7f987dacf0a9879e8aa9353d5606e0530619a5" in dockerfile
+    assert python_image is not None, "The production Python image must use a versioned tag and a digest."
+    assert python_image[1] in SpecifierSet(manifest["project"]["requires-python"])
     assert "COPY pyproject.toml uv.lock ./" in dockerfile
     assert "uv sync --locked --no-dev --no-install-project" in dockerfile
+    assert "--python /usr/local/bin/python --no-python-downloads" in dockerfile
     assert 'ENV PATH="/app/.venv/bin:$PATH"' in dockerfile
     assert "requirements.txt" not in dockerfile
     assert "uv.lock" not in dockerignore
