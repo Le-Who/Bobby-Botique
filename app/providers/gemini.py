@@ -12,6 +12,7 @@ from typing import Any, cast
 from weakref import WeakValueDictionary
 
 import httpx
+import httpx2
 from cachetools import LRUCache
 from google import genai
 from google.genai import types
@@ -119,14 +120,14 @@ def get_cached_genai_client(api_key: str, *, single_attempt: bool = False) -> ge
     """Return a cached genai.Client for the given API key, creating one if needed."""
     cache_key = (api_key, "single_attempt") if single_attempt else api_key
     if cache_key not in _gemini_clients_cache:
-        client_kwargs: dict[str, Any] = {"api_key": api_key}
-        http_opts: dict[str, Any] = {"timeout": 90_000}
-        if single_attempt:
-            http_opts["retry_options"] = types.HttpRetryOptions(attempts=1)
-        client_kwargs["http_options"] = types.HttpOptions(**http_opts)  # type: ignore[arg-type]
-        client = genai.Client(**client_kwargs)  # type: ignore[arg-type]
-        if single_attempt:
-            client.aio.interactions.sdk_configuration.retry_config = None
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                api_version="v1beta",
+                timeout=90_000,
+                retry_options=types.HttpRetryOptions(attempts=1) if single_attempt else None,
+            ),
+        )
         _gemini_clients_by_id[id(client)] = client
         _gemini_clients_cache[cache_key] = client
     return _gemini_clients_cache[cache_key]
@@ -763,7 +764,7 @@ class GeminiProvider(BaseAIProvider):
                 model=model_name,
             )
 
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx2.HTTPError) as e:
             api_logger.log_error(
                 "gemini",
                 e,

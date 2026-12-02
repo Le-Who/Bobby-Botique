@@ -7,7 +7,7 @@ This guide owns reproducible setup, checks and service isolation; the
 
 ## Reproducible setup
 
-The project requires Python `>=3.14,<3.15` and uv `==0.13.5`:
+The manifest requires Python `>=3.14,<3.15` and accepts uv `>=0.13.5` so Dependabot can use its bundled version. Install uv `0.13.5` locally to match CI, the production image, and the dependency audit.
 
 ```bash
 python -m pip install "uv==0.13.5"

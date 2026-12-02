@@ -19,6 +19,7 @@ from typing import Any
 
 import asyncpg
 import httpx
+import httpx2
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import BadRequest, RetryAfter, TimedOut
 from telegram.error import NetworkError as TelegramNetworkError
@@ -333,6 +334,8 @@ _EXCEPTION_TYPE_MAP: dict[type, ErrorCode] = {
     **dict.fromkeys(POSTGRES_CONNECTION_ERRORS, ErrorCode.NETWORK),
     httpx.TimeoutException: ErrorCode.TIMEOUT,
     httpx.TransportError: ErrorCode.NETWORK,
+    httpx2.TimeoutException: ErrorCode.TIMEOUT,
+    httpx2.TransportError: ErrorCode.NETWORK,
     TimedOut: ErrorCode.TIMEOUT,
     BadRequest: ErrorCode.INVALID_REQUEST,
     TelegramNetworkError: ErrorCode.NETWORK,

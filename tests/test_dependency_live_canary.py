@@ -6,7 +6,9 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
+import httpx2
 import pytest
+from google import genai
 from google.genai.errors import APIError
 from telegram.error import InvalidToken
 
@@ -17,6 +19,7 @@ from scripts.dependency_live_canary import (
     ProbeStatus,
     compare_reports,
     load_config,
+    probe_gemini,
     probe_telegram,
     redact,
     run_probe,
@@ -38,6 +41,34 @@ def _report(**statuses: ProbeStatus) -> dict[str, object]:
     defaults = dict.fromkeys(("telegram", "gemini", "tavily"), ProbeStatus.PASSED)
     defaults.update(statuses)
     return {"overall": "passed", "probes": {name: {"status": status.value} for name, status in defaults.items()}}
+
+
+@pytest.mark.asyncio
+async def test_gemini_canary_exercises_the_application_api_version(monkeypatch):
+    requests = []
+
+    async def respond(request):
+        requests.append(request.url.path)
+        return httpx2.Response(200, json={"candidates": [{"content": {"parts": [{"text": "CANARY_OK"}]}}]})
+
+    make_client = genai.Client
+    clients = []
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as transport:
+
+        def client_factory(**kwargs):
+            kwargs["http_options"].httpx_async_client = transport
+            client = make_client(**kwargs)
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(genai, "Client", client_factory)
+        try:
+            assert await probe_gemini(_config(), "offline-run") == {"response_present": True, "response_length": 9}
+        finally:
+            for client in clients:
+                client.close()
+
+    assert requests == ["/v1beta/models/gemini-test:generateContent"]
 
 
 def test_missing_configuration_fails_closed_without_values() -> None:

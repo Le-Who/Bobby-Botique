@@ -7,7 +7,7 @@ from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 from google import genai
 from google.genai import types
@@ -82,7 +82,10 @@ async def test_russian_source_over_old_byte_caps_is_one_actual_tts_request(isola
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
-        client = genai.Client(api_key="offline", http_options=types.HttpOptions(httpx_async_client=transport))
+        client = genai.Client(
+            api_key="offline",
+            http_options=types.HttpOptions(api_version="v1beta", httpx_async_client=transport),
+        )
         monkeypatch.setattr(tts, "get_cached_genai_client", lambda _: client)
         try:
             assert await tts.generate_speech(source, "offline", language_code="ru-RU") == PCM
