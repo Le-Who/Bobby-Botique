@@ -437,8 +437,17 @@ async def test_key_preparation_obeys_model_deadline_and_awaits_cleanup(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_failure_health_write_cannot_hold_rotation_past_model_deadline(monkeypatch):
-    health_closed = asyncio.Event()
+@pytest.mark.parametrize("expire_during", ["terminal_collection", "health_write"])
+async def test_failure_health_write_cannot_hold_rotation_past_model_deadline(monkeypatch, expire_during):
+    from app.providers import router as router_module
+
+    now = 100.0
+    budget = 10.0
+    deadline = now + budget
+    terminals_seen = 0
+    health_closed = set()
+    health_budgets = []
+    scopes = []
 
     async def script(key, pool, closed):
         yield StreamFailed(
@@ -449,21 +458,56 @@ async def test_failure_health_write_cannot_hold_rotation_past_model_deadline(mon
             diagnostic="synthetic overload",
         )
 
-    async def suspend(*args):
+    def timeout(delay):
+        scope = asyncio.timeout(delay)
+        scopes.append((delay, scope))
+        return scope
+
+    async def wait_for(awaitable, *, timeout):
+        nonlocal now, terminals_seen
+        item = await asyncio.wait_for(awaitable, timeout)
+        if isinstance(item[1], StreamFailed):
+            terminals_seen += 1
+            if terminals_seen == 2 and expire_during == "terminal_collection":
+                now = deadline
+        return item
+
+    async def suspend(key, *_args):
+        nonlocal now
+        remaining, scope = scopes[-1]
+        health_budgets.append(remaining)
+        if expire_during == "health_write" and now < deadline:
+            now = deadline
+            scope.reschedule(asyncio.get_running_loop().time())
         try:
             await asyncio.Event().wait()
         finally:
             await asyncio.sleep(0)
-            health_closed.set()
+            health_closed.add(key)
 
-    router, request, pool, started, closed, tasks = install(monkeypatch, script, budget=0.03)
-    monkeypatch.setattr("app.providers.router.KEY_RACE_HEDGE_DELAY_SECONDS", 1.0)
+    router, request, pool, started, closed, tasks = install(monkeypatch, script, budget=budget)
+    monkeypatch.setattr(router_module, "KEY_RACE_HEDGE_DELAY_SECONDS", 2 * budget)
+    monkeypatch.setattr(GenerationRequest, "key_hedge_delay_seconds", property(lambda self: 2 * budget))
+    monkeypatch.setattr(
+        router_module,
+        "asyncio",
+        SimpleNamespace(
+            **{
+                **vars(asyncio),
+                "get_running_loop": lambda: SimpleNamespace(time=lambda: now),
+                "timeout": timeout,
+                "wait_for": wait_for,
+            }
+        ),
+    )
     monkeypatch.setattr(pool, "suspend_key", suspend)
-    events = await asyncio.wait_for(collect(router.stream(request)), 0.5)
+    events = await asyncio.wait_for(collect(router.stream(request)), 1)
 
     assert len(events) == 1 and isinstance(events[0], StreamFailed)
     assert events[0].code is ErrorCode.OVERLOADED
-    assert health_closed.is_set()
+    assert terminals_seen == 2
+    assert health_budgets == ([0.0, 0.0] if expire_during == "terminal_collection" else [budget, 0.0])
+    assert health_closed == {"first", "second"}
     assert started == ["first", "second"]
     assert closed == set(started)
     assert all(task.done() for task in tasks)

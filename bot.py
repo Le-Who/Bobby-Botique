@@ -16,14 +16,6 @@ from app.utils.logging_config import (
 if __name__ == "__main__":
     setup_detailed_logging()
 
-if sys.platform != "win32":
-    try:
-        import uvloop
-
-        uvloop.install()
-    except ImportError:
-        pass
-
 import asyncio
 import hashlib
 import logging
@@ -1114,21 +1106,25 @@ async def main():
         bot_lifecycle.set("stopped")
 
 
+def _run_main() -> None:
+    loop_factory = None
+    if sys.platform != "win32":
+        try:
+            import uvloop
+        except ImportError:
+            pass
+        else:
+            loop_factory = uvloop.new_event_loop
+            logging.info("Using uvloop event loop")
+    asyncio.run(main(), loop_factory=loop_factory)
+
+
 if __name__ == "__main__":
     container_id = os.environ.get("HOSTNAME", "unknown")
     logging.info("Starting bot... (container=%s, pid=%s)", container_id, os.getpid())
 
-    if sys.platform != "win32":
-        try:
-            import uvloop
-
-            uvloop.install()
-            logging.info("uvloop event loop installed")
-        except ImportError:
-            pass
-
     try:
-        asyncio.run(main())
+        _run_main()
     except KeyboardInterrupt, SystemExit:
         logging.info("Bot stopped by user.")
     except asyncio.CancelledError:

@@ -1,13 +1,39 @@
 """Critical startup/worker exits must retire their lifecycle owner offline."""
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.asyncio
+
+@pytest.mark.parametrize("uvloop_unavailable", [False, True])
+def test_process_runner_selects_and_closes_its_event_loop(monkeypatch, uvloop_unavailable):
+    import bot
+
+    if uvloop_unavailable:
+        monkeypatch.setitem(sys.modules, "uvloop", None)
+        monkeypatch.setattr(bot, "sys", SimpleNamespace(platform="linux"))
+        event_loop_type = asyncio.EventLoop
+    elif sys.platform == "win32":
+        event_loop_type = asyncio.EventLoop
+    else:
+        event_loop_type = pytest.importorskip("uvloop").Loop
+
+    loops = []
+
+    async def observe_loop():
+        loops.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(bot, "main", observe_loop)
+    bot._run_main()
+
+    [loop] = loops
+    assert isinstance(loop, event_loop_type)
+    assert loop.is_closed()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("critical", ["bot", "server"])
 @pytest.mark.parametrize("exit_kind", ["failure", "return", "cancel"])
 async def test_critical_child_exit_stops_and_awaits_siblings(monkeypatch, critical, exit_kind):
@@ -72,6 +98,7 @@ async def test_critical_child_exit_stops_and_awaits_siblings(monkeypatch, critic
         await asyncio.gather(owner, return_exceptions=True)
 
 
+@pytest.mark.asyncio
 async def test_failed_database_initialization_propagates_after_cleanup(monkeypatch):
     import bot
 
