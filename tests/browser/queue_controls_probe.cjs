@@ -79,20 +79,29 @@ process.stdin.on('end', async () => {
       return route.abort();
     });
     if (data.surface === 'queues') {
+      const jobDetail = page.locator('#queue-job-detail');
+      const waitForJob = (id, revision) => jobDetail
+        .filter({ has: page.getByRole('heading', { name: id, exact: true }) })
+        .filter({ has: page.locator('.metadata').filter({ hasText: `Ревизия ${revision};` }) })
+        .waitFor();
       await page.goto('http://gemaibot.test/controls#queues');
       await page.locator('#queues').waitFor({ state: 'visible' });
       await page.locator('#queue-jobs button[data-job="unknown-job"]').click();
-      assert.equal(await page.locator('#queue-job-detail button[data-action="retry"]').count(), 0, 'Unknown delivery cannot be retried even with an inconsistent capability hint');
+      await waitForJob('unknown-job', 3);
+      assert.equal(await jobDetail.locator('button[data-action="retry"]').count(), 0, 'Unknown delivery cannot be retried even with an inconsistent capability hint');
       assert.match(await page.locator('#queue-lanes').textContent(), /daily[\s\S]*недоступ/i);
       assert.match(await page.locator('#queue-load').textContent(), /tts[\s\S]*4096/);
       await page.locator('#queue-jobs button[data-job="active-job"]').click();
+      await waitForJob('active-job', 5);
+      await jobDetail.getByText(jobs.active.result_summary.actual_model, { exact: true }).waitFor();
+      assert.equal(await jobDetail.locator('img').count(), 0, 'Model metadata in the open job is literal text');
       jobs.active.revision = 6;
       await page.locator('#queue-job-detail button[data-action="cancel"]').click();
       await page.locator('#queue-status').filter({ hasText: /измени|ревизи/i }).waitFor();
       assert.equal(writes.at(-1).expected_revision, 5, 'Do not replace the held revision with a new server read');
       assert.match(await page.locator('#queue-job-detail').textContent(), /active-job/);
       await page.locator('#queue-refresh').click();
-      await page.locator('#queue-job-detail').filter({ hasText: /Ревизия 6/ }).waitFor();
+      await waitForJob('active-job', 6);
       await page.locator('#queue-job-detail button[data-action="cancel"]').click();
       await page.locator('#queue-job-detail').filter({ hasText: /cancel_requested/ }).waitFor();
       assert.equal(writes.at(-1).expected_revision, 6);
@@ -101,6 +110,7 @@ process.stdin.on('end', async () => {
       await page.locator('#queue-refresh').click();
       await page.locator('#queue-job-detail').filter({ hasText: /Состояние: cancelled/ }).waitFor();
       await page.locator('#queue-jobs button[data-job="failed-job"]').click();
+      await waitForJob('failed-job', 4);
       await page.locator('#queue-job-detail button[data-action="retry"]').click();
       await page.locator('#queue-reconcile').waitFor({ state: 'visible' });
       const operationId = writes.at(-1).operation_id;
