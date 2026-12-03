@@ -216,7 +216,7 @@ jobs:
           echo "ADMIN_SECRET_B64=$(echo -n "$ADMIN_SECRET" | base64 -w 0)" >> $GITHUB_ENV
 
       - name: Deploy to DigitalOcean VPS
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ env.REPO }}
