@@ -28,6 +28,32 @@ def agent_with(generate, budget):
         return AgenticSearch("test-model", "fake-key", budget=budget)
 
 
+async def test_fallback_models_share_iteration_admission():
+    first_call = AsyncMock(side_effect=RuntimeError("synthetic provider failure"))
+    fallback_call = AsyncMock(return_value=response(text="Answer from reserve"))
+    budget = ResearchBudget(max_iterations=2)
+    first = await agent_with(first_call, budget).run("query", AsyncMock())
+    assert first.answer.startswith("❌")
+    assert budget.iterations_used == 1
+    fallback = await agent_with(fallback_call, budget).run("query", AsyncMock())
+    assert fallback.answer == "Answer from reserve"
+    assert budget.iterations_used == 2
+    unavailable = await agent_with(fallback_call, budget).run("query", AsyncMock())
+    assert unavailable.budget_reason == "iterations"
+    fallback_call.assert_awaited_once()
+
+
+async def test_page_limit_does_not_reuse_content_cached_with_other_limit(monkeypatch):
+    read = AsyncMock(return_value="0123456789")
+    monkeypatch.setattr(agentic_module, "read_url", read)
+    call = types.FunctionCall(name="read_page", args={"url": "https://example.test/validation-budget"})
+    wider = agent_with(AsyncMock(), ResearchBudget(page_content_limit=8))
+    tighter = agent_with(AsyncMock(), ResearchBudget(page_content_limit=4))
+    assert (await wider._execute_tool(call))["content"].startswith("01234567\n")
+    assert (await tighter._execute_tool(call))["content"].startswith("0123\n")
+    assert read.await_count == 2
+
+
 @pytest.fixture
 def observed_timeouts(monkeypatch):
     timeouts = []

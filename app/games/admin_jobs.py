@@ -141,7 +141,14 @@ async def effective_policy(command: DailyCommand) -> dict[str, Any]:
             if command.model is not None:
                 raise ValueError("croc_word_operation_model_unsupported")
         else:
-            model = command.model or await get_daily_image_model()
+            model = command.model
+            if model is None and command.kind == "croc.regenerate_image":
+                from app.repos.crocodile_daily import DAILY_IMAGE_MODEL, get_puzzle
+
+                puzzle = await get_puzzle(date.fromisoformat(command.date), difficulty=command.difficulty or "easy")
+                if puzzle:
+                    model = DAILY_IMAGE_MODEL if puzzle.image_model == "pollinations" else puzzle.image_model
+            model = model or await get_daily_image_model()
             if command.model is not None and model not in {"fta-gpt-image-2", "vhr/gpt_image_2"}:
                 from app.providers.pollinations import fetch_models
 

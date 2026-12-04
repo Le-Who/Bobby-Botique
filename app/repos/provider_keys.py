@@ -106,6 +106,17 @@ async def get_provider_status(provider: str) -> dict[str, str]:
     return {"source": "missing", "preview": "—"}
 
 
+async def get_provider_readiness(provider: str) -> dict[str, str | bool]:
+    from app.config import settings
+
+    env_field = _PROVIDER_ENV_MAP[provider]
+    stored = await get_global_setting(_db_key(provider), default="")
+    if stored:
+        return {"source": "db", "configured": bool(safe_decrypt(stored) if is_encrypted(stored) else stored)}
+    configured = bool(getattr(settings, env_field, ""))
+    return {"source": "env" if configured else "missing", "configured": configured}
+
+
 def _mask_key(key: str) -> str:
     """Mask a key for safe display: show first 4 + last 4 chars."""
     if len(key) <= 8:

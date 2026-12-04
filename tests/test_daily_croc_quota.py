@@ -137,6 +137,60 @@ async def test_admin_regeneration_bypasses_exhausted_quota_including_fallback(qu
 
 
 @pytest.mark.asyncio
+async def test_regeneration_preserves_saved_alias_and_existing_art_when_shared_quota_blocks(monkeypatch):
+    from app.games import admin_jobs
+    from app.providers import pollinations
+    from app.queue_contracts import JobOutcome
+    from app.runtime_settings import pollinations_images, store
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+
+    puzzle = repo.DailyPuzzle(
+        date(2026, 9, 9),
+        "cat",
+        "animals",
+        "en",
+        hints=["hint one", "hint two", "hint three"],
+        image_prompt="cat",
+        image_file_id="previous-art",
+        image_model="qwen-image",
+    )
+    monkeypatch.setattr(repo, "get_puzzle", AsyncMock(return_value=puzzle))
+    monkeypatch.setattr(repo, "create_puzzle_if_missing", AsyncMock(return_value=puzzle))
+    monkeypatch.setattr(repo, "begin_preparation", AsyncMock())
+    edit = AsyncMock(side_effect=AssertionError("regeneration of saved model must preserve puzzle content"))
+    monkeypatch.setattr(repo, "edit_puzzle", edit)
+    monkeypatch.setattr(daily, "get_daily_image_model", AsyncMock(return_value="flux"))
+    monkeypatch.setattr("app.repos.provider_keys.get_provider_key", AsyncMock(return_value="test-key"))
+    catalog = AsyncMock(side_effect=ConnectionError("catalog unavailable"))
+    monkeypatch.setattr(pollinations, "fetch_models", catalog)
+    provider = pollinations.PollinationsProvider()
+    post = AsyncMock(side_effect=AssertionError("paused provider must not dispatch"))
+    monkeypatch.setattr(provider, "_try_post", post)
+    monkeypatch.setattr(pollinations, "get_pollinations_provider", lambda: provider)
+    bot = SimpleNamespace(send_photo=AsyncMock())
+    monkeypatch.setattr("app.bot_instance.get_bot", lambda: bot)
+    snapshot = store.SettingsSnapshot(1, {pollinations_images.KEY: {"requests_per_hour": 0}})
+    async with runtime_settings_scope(snapshot):
+        result = await admin_jobs.execute(
+            command={
+                "kind": "croc.regenerate_image",
+                "date": puzzle.puzzle_date.isoformat(),
+                "difficulty": "easy",
+                "expected_revision": puzzle.content_revision,
+            }
+        )
+
+    assert result.outcome is JobOutcome.PERMANENT_FAILURE
+    assert result.result_summary["failed"] == 1
+    assert result.result_summary["effective_models"] == "qwen-image"
+    assert puzzle.image_file_id == "previous-art"
+    edit.assert_not_awaited()
+    catalog.assert_not_awaited()
+    post.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["qwen-image", "fta-gpt-image-2"])
 async def test_automatic_generation_stops_before_any_provider_when_paused(quota_store, monkeypatch, model):
     quota_store["daily_croc_image_quota_per_hour"] = "0"

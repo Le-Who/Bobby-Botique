@@ -574,13 +574,33 @@ _STRINGS: dict[str, dict[str, str]] = {
     "inline.img_smart": {"ru": "🧠 Умный", "en": "🧠 Smart"},
     "inline.img_art": {"ru": "🎨 Арт", "en": "🎨 Art"},
     "inline.img_meme": {"ru": "🅰️ Мем", "en": "🅰️ Meme"},
-    "inline.img_edit": {"ru": "🪄 Изменить фото", "en": "🪄 Edit photo"},
-    "inline.img_edit_hint": {"ru": "✏️ Режим редактирования (Klein)", "en": "✏️ Edit mode (Klein)"},
+    "inline.img_edit": {"ru": "🪄 Edit по описанию", "en": "🪄 Edit from text"},
+    "inline.img_edit_hint": {"ru": "✏️ Только текстовое описание правки", "en": "✏️ Describe the edit in text only"},
     "inline.img_meme_hint": {
         "ru": "🅰️ Обнаружен текст → авто-выбран Мем-режим",
         "en": "🅰️ Text detected → Meme mode auto-selected",
     },
     "inline.img_caption": {"ru": "🎨 <b>Запрос:</b> {prompt}", "en": "🎨 <b>Prompt:</b> {prompt}"},
+    "inline.img_generation_error": {
+        "ru": "❌ <b>Не удалось сгенерировать изображение.</b>\n<code>{error}</code>\n\nПопробуйте другой запрос или модель.",
+        "en": "❌ <b>Image generation failed.</b>\n<code>{error}</code>\n\nTry a different prompt or model.",
+    },
+    "inline.img_request_rejected": {
+        "ru": "❌ Pollinations отклонил запрос (HTTP 400). Попробуйте изменить описание или выберите другой режим изображения.",
+        "en": "❌ Pollinations rejected the request (HTTP 400). Revise the description or choose another image mode.",
+    },
+    "inline.img_safety_blocked": {
+        "ru": "❌ Провайдер отклонил запрос по правилам безопасности. Измените описание изображения.",
+        "en": "❌ The provider rejected this request under its safety policy. Revise the image description.",
+    },
+    "inline.img_quota_exhausted": {
+        "ru": "⏳ Достигнут лимит генерации Pollinations. Попробуйте позже.",
+        "en": "⏳ The Pollinations generation limit has been reached. Try again later.",
+    },
+    "inline.img_quota_unavailable": {
+        "ru": "⏳ Генерация Pollinations временно недоступна. Попробуйте позже.",
+        "en": "⏳ Pollinations generation is temporarily unavailable. Try again later.",
+    },
     "inline.board_init": {
         "ru": "📋 <b>{topic}</b>\n━━━━━━━━━━━━━━━━━━━━━\n<i>Отвечайте (reply) на это сообщение, чтобы добавить свои идеи.</i>\n\nПока ничего не предложено.",
         "en": "📋 <b>{topic}</b>\n━━━━━━━━━━━━━━━━━━━━━\n<i>Reply to this message to add your ideas.</i>\n\nNothing proposed yet.",
@@ -1506,6 +1526,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     "doc.btn_cancel_mode": {
         "ru": "❌ Отменить работу с документами",
         "en": "❌ Cancel document mode",
+    },
+    "draw.enhance_removed": {
+        "ru": "Автоматическое улучшение промпта больше недоступно. Текст можно изменить кнопкой «Изменить промпт».",
+        "en": "Automatic prompt enhancement is no longer available. Use Edit prompt to change the text.",
     },
     "draw.copy_prompt_btn": {
         "ru": "📋 Скопировать промпт",

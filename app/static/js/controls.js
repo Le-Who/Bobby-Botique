@@ -40,11 +40,16 @@
     if (snapshot.degraded || !Number.isSafeInteger(snapshot.revision) || snapshot.revision <= payload.expected_revision || payload.reset) return false;
     const lists = {prompt:"prompts",process:"processes",catalog:"catalogs",limit:"limits",rpm:"limits",audio:"audio"};
     const items = payload.section === "command" ? snapshot.commands?.commands : snapshot[lists[payload.section]];
-    const item = items?.find(item => String(item.id ?? item.provider ?? item.model) === payload.id);
+    const item = payload.section === "budget" ? snapshot.budgets?.[payload.id]
+      : payload.section === "provider" && payload.id === "base" ? snapshot.base_provider
+      : payload.section === "image" && payload.id === "pollinations" ? snapshot.pollinations_images
+      : items?.find(item => String(item.id ?? item.provider ?? item.model) === payload.id);
     if (!item) return false;
     const value = payload.section === "prompt" ? item.text : payload.section === "catalog" ? item.models
       : payload.section === "rpm" ? item.rpm_limit : payload.section === "limit" ? item.limit : payload.section === "command" ? item.aliases
-      : payload.section === "process" ? {models:item.models,strategy:item.strategy,inherit_user_model:item.inherit_user_model} : item.value;
+      : payload.section === "process" ? {models:item.models,strategy:item.strategy,inherit_user_model:item.inherit_user_model}
+      : ["image", "budget"].includes(payload.section) ? item.overrides
+      : payload.section === "provider" ? item.provider : item.value;
     if (payload.section === "process") {
       value.service_tier = item.service_tier || "default";
       value.reasoning_effort = item.reasoning_effort ?? null;
@@ -69,6 +74,8 @@
   let loadSequence = 0;
   let minimumRevision = 0;
   const pendingSaves = [];
+  const pollinationsModels = [];
+  let pollinationsCatalogLoaded = false;
   let commandsSnapshot = { available: false, commands: [], note: "Получаем зарегистрированные команды…" };
   const reasoningLabels = {none:"None — без рассуждений", low:"Low", medium:"Medium", high:"High"};
 
@@ -104,7 +111,8 @@
     if (error.status === 409) return "Конфигурация изменилась после начала редактирования. Ваш текст сохранён на странице. Обновите данные и перенесите правку в новую ревизию.";
     if (error.status === 401) return "Сессия истекла. Войдите снова перед сохранением.";
     if (error.status === 403) return "Доступ запрещён. Обновите страницу перед сохранением.";
-    if (error.status === 400 && typeof error.data?.error === "string" && error.data.error.trim()) return error.data.error;
+    if ((error.status === 400 || error.data?.admission?.state === "rejected") &&
+        typeof error.data?.error === "string" && error.data.error.trim()) return error.data.error;
     return `${error.message || "Запрос не выполнен."}${error.retryAfter ? ` Повторите через ${error.retryAfter} с.` : ""}`;
   }
 
@@ -123,7 +131,7 @@
   function setBusy(value) {
     if (value && !busy) loadSequence += 1;
     busy = value;
-    ["process-list","prompt-list","catalog-list","audio-list","limit-list","command-list"].forEach(id => byId(id)?.setAttribute("aria-busy", String(value)));
+    ["process-list","prompt-list","catalog-list","audio-list","limit-list","command-list","image-list"].forEach(id => byId(id)?.setAttribute("aria-busy", String(value)));
     byId("refresh").disabled = value;
     document.querySelectorAll("button[data-mutation], button[data-draft-action]").forEach((button) => { button.disabled = value || needsRefresh; });
   }
@@ -224,7 +232,7 @@
   }
 
   function discardDraftControl(node, section, id) {
-    const actions = node.querySelector(".actions");
+    const actions = node.querySelector(":scope > .actions");
     if (!actions || !drafts.getDraft(section, id) || actions.querySelector("[data-draft-action]")) return;
     const button = action("Отменить черновик", "quiet", () => {
       if (busy || needsRefresh) return;
@@ -342,7 +350,7 @@
     } finally { setBusy(false); }
   }
 
-  function modelRows(holder, models, changed, availableModels = []) {
+  function modelRows(holder, models, changed, availableModels = [], pickerLabel = "OpenAI") {
     holder.replaceChildren();
     models.forEach((name, index) => {
       const row = element("div", "model-row");
@@ -356,8 +364,8 @@
       row.append(input);
       if (availableModels.length) {
         const picker = element("select", "model-picker");
-        picker.setAttribute("aria-label", `Выбрать модель OpenAI ${index + 1}`);
-        picker.append(element("option", "", "Выбрать OpenAI…"));
+        picker.setAttribute("aria-label", `Выбрать модель ${pickerLabel} ${index + 1}`);
+        picker.append(element("option", "", `Выбрать ${pickerLabel}…`));
         picker.firstElementChild.value = "";
         availableModels.forEach(model => {
           const option = element("option", "", model);
@@ -382,7 +390,7 @@
           const next = [...holder.querySelectorAll(".model-input")].map((field) => field.value);
           if (delta === 0) next.splice(index, 1);
           else [next[index], next[index + delta]] = [next[index + delta], next[index]];
-          modelRows(holder, next, changed, availableModels);
+          modelRows(holder, next, changed, availableModels, pickerLabel);
           changed();
           const nextIndex = delta === 0 ? Math.min(index, next.length - 1) : index + delta;
           const target = holder.children[nextIndex]?.querySelector("input") ||
@@ -399,6 +407,7 @@
 
   function renderProcess(item) {
     const id = String(item.id);
+    const pollinations = id === "image.pollinations";
     const node = card("process", id);
     node.dataset.group = item.group || "";
     const draft = drafts.getDraft("process", id);
@@ -406,6 +415,7 @@
     node.dataset.search = [node.dataset.searchIdentity, ...(draft?.value.models || [])].join(" ").toLocaleLowerCase("ru");
     node.append(header(item, id), meta(item));
     if (item.note) node.append(element("p", item.editable ? "muted" : "readonly", item.note));
+    if (item.baseline_source) node.append(element("p", "muted", `Источник базовой модели: ${item.baseline_source}.`));
     if (item.scope) node.append(element("p", "control-note", item.scope));
     if (item.cache_note) node.append(element("p", "muted", item.cache_note));
     if (Array.isArray(item.evidence) && item.evidence.length) {
@@ -420,6 +430,7 @@
         : "Этот процесс пока не подключён к управлению. Настройка здесь недоступна."));
       return node;
     }
+    if (item.single_model) return renderLiveModel(node, item, draft);
     const legacyOpenAIRoute = ["chat", "chat.complex", "search"].includes(id);
     const standardRecovery = item.flex_standard_recovery ?? legacyOpenAIRoute;
     const supportsFlex = item.service_tiers?.includes("flex") ?? legacyOpenAIRoute;
@@ -449,10 +460,11 @@
     checkbox.disabled = item.user_model_allowed === false;
     if (checkbox.disabled) checkbox.title = "Модель ответа задаёт активный профиль администратора.";
     if ((item.capabilities || []).includes("provider_order")) inherit.hidden = true;
-    inherit.append(checkbox, element("span", "", "Учитывать модель пользователя"));
+    inherit.append(checkbox, element("span", "", pollinations ? "Пробовать базовую модель режима первой" : "Учитывать модель пользователя"));
     if (checkbox.disabled) inherit.append(element("span", "muted", "Активный профиль задаёт модель ответа; выбор пользователя не применяется."));
     const options = element("div", "options");
-    options.append(strategyField, inherit);
+    if (!pollinations) options.append(strategyField);
+    options.append(inherit);
     const catalog = drafts.getSnapshot().catalogs.find(item => item.provider === "openai");
     const tier = element("select", "service-tier");
     tier.setAttribute("aria-label", "Тариф обработки");
@@ -479,7 +491,9 @@
     if (supportsFlex || current.service_tier === "flex") options.append(tierField, tierNote);
     const configuredModels = catalog?.models || [];
     const eligibleModels = item.openai_model_choices ?? (legacyOpenAIRoute ? [...configuredModels, ...(catalog?.supported_models || [])] : []);
-    const choices = [...new Set([...configuredModels.filter(model => eligibleModels.includes(model)), ...eligibleModels])];
+    const choices = pollinations ? pollinationsModels.map(model => model.id)
+      : [...new Set([...configuredModels.filter(model => eligibleModels.includes(model)), ...eligibleModels])];
+    const pickerLabel = pollinations ? "Pollinations" : "OpenAI";
     const reasoning = element("select", "reasoning-effort");
     reasoning.setAttribute("aria-label", "Reasoning effort");
     const reasoningEfforts = item.reasoning_efforts ?? Object.keys(reasoningLabels);
@@ -519,7 +533,7 @@
       if (value.reasoning_effort != null && reasoning.selectedOptions[0]?.disabled) message(status, "Reasoning override несовместим с маршрутом. Значение осталось в черновике. Уберите переопределение или выберите совместимые модели.", true);
       if (value.reasoning_effort === "none" && value.models.includes("openai-direct/gpt-6.1-sol")) message(status, "Для GPT-6.1 Sol выберите Low, Medium, High или настройку по умолчанию.", true);
     };
-    modelRows(chain, Array.isArray(current.models) ? current.models : [], changed, choices);
+    modelRows(chain, Array.isArray(current.models) ? current.models : [], changed, choices, pickerLabel);
     strategy.addEventListener("change", changed);
     checkbox.addEventListener("change", changed);
     tier.addEventListener("change", changed);
@@ -530,11 +544,11 @@
     actions.append(action("Добавить модель", "secondary", () => {
       const next = [...chain.querySelectorAll(".model-input")].map((field) => field.value);
       next.push("");
-      modelRows(chain, next, changed, choices);
+      modelRows(chain, next, changed, choices, pickerLabel);
       changed();
       chain.lastElementChild?.querySelector("input")?.focus();
     }));
-    actions.append(action("Проверить маршрут", "secondary", async () => {
+    actions.append(action(pollinations ? "Проверить цепочку для базового /draw" : "Проверить маршрут", "secondary", async () => {
       if (busy) return;
       message(status, "Проверяем маршрут…");
       try {
@@ -546,11 +560,14 @@
         const notes = Array.isArray(result.notes) ? result.notes.join(" · ") : "";
         const reasoningNote = Array.isArray(result.models) && result.models.length && result.models.every(model => model.startsWith("openai-direct/"))
           ? ` · reasoning ${result.reasoning_effort ?? "по умолчанию модели"}` : "";
-        message(status, `Маршрут: ${models} · тариф ${result.service_tier === "flex" ? "Flex" : "Standard"}${reasoningNote}${notes ? ` · ${notes}` : ""}`, !result.valid);
+        const tierSummary = pollinations ? "" : ` · тариф ${result.service_tier === "flex" ? "Flex" : "Standard"}${reasoningNote}`;
+        message(status, `Маршрут: ${models}${tierSummary}${notes ? ` · ${notes}` : ""}`, !result.valid);
       } catch (error) { message(status, errorText(error), true); }
     }));
-    actions.append(mutationButton("Сбросить", "quiet", () => save("process", id, status, true)));
-    actions.append(mutationButton("Сохранить маршрут", "save", () => save("process", id, status, false)));
+    if (!pollinations || item.source === "admin") {
+      actions.append(mutationButton(pollinations ? "Сбросить общую цепочку" : "Сбросить", "quiet", () => save("process", id, status, true)));
+    }
+    actions.append(mutationButton(pollinations ? "Сохранить общую цепочку" : "Сохранить маршрут", "save", () => save("process", id, status, false)));
     staleDraftControl(node, "process", id, {
       models: item.models || [], strategy: item.strategy || "sequential",
       inherit_user_model: !!item.inherit_user_model,
@@ -949,6 +966,209 @@
     return node;
   }
 
+  async function loadPollinationsCatalog() {
+    const button = byId("pollinations-catalog-refresh");
+    if (button.disabled) return;
+    const status = byId("pollinations-catalog-status");
+    button.disabled = true;
+    message(status, "Загружаем каталог Pollinations…");
+    try {
+      const data = await api(`${endpoint}/pollinations-image-models`);
+      if (!Array.isArray(data.models) || !data.models.length) throw new Error("Пустой каталог");
+      pollinationsModels.splice(0, pollinationsModels.length, ...data.models);
+      pollinationsCatalogLoaded = true;
+      message(status, "Каталог загружен. Доступ к моделям зависит от ключа и бюджета Pollen.");
+    } catch (_) {
+      pollinationsModels.length = 0;
+      message(status, "Каталог Pollinations недоступен. Сохранённые ID показаны в форме, лимит и тайм-аут можно изменить.", true);
+    } finally {
+      button.disabled = false;
+      if (drafts.getSnapshot()?.pollinations_images) render();
+    }
+  }
+
+  function renderPollinationsImages(settings, route) {
+    const holder = byId("image-list");
+    if (!settings) {
+      holder.replaceChildren(element("p", "readonly", "Настройки Pollinations недоступны в полученной конфигурации."));
+      return;
+    }
+    const section = "image", id = "pollinations";
+    const {baseline, effective, overrides, inline_model_plans: effectivePlans, legacy_models: legacyModels, legacy_inherit_user_model: usePresetFirst,
+      quota_scope: quotaScope} = settings;
+    const draft = drafts.getDraft(section, id);
+    let value = draft?.value ?? overrides;
+    const node = card(section, id);
+    node.append(header({title:"Pollinations", source:Object.keys(overrides).length ? "admin" : "baseline"}, id));
+    node.append(element("p", "control-note", "Изменения применяются к новым операциям. Другие экземпляры перечитают настройки после TTL кэша в 5 секунд."));
+    const fields = element("div", "audio-parameters");
+    const numericFields = [];
+    node.append(fields);
+    const status = feedback(node);
+    const change = (key, next) => {
+      value = {...value};
+      if (next === undefined) delete value[key];
+      else value[key] = next;
+      markDraft(section, id, value, node, status);
+    };
+    const choices = new Map(pollinationsModels.map(model => [String(model.id), model]));
+    const labels = {
+      draw_default:"Модель /draw по умолчанию", img_turbo:"Inline Turbo", img_smart:"Inline Smart",
+      img_art:"Inline Art", img_meme:"Inline Meme", img_edit:"Inline Edit",
+    };
+    for (const [key, label] of Object.entries(labels)) {
+      const field = element("label", "field", label);
+      const select = element("select");
+      select.setAttribute("aria-label", label);
+      const usesChain = legacyModels.length > 0;
+      const inheritedModel = usesChain && !usePresetFirst ? legacyModels[0] : baseline[key];
+      const inherited = element("option", "", `Наследовать · ${inheritedModel}`);
+      inherited.value = "";
+      select.append(inherited);
+      const plan = Array.isArray(value[key]) ? value[key] : value[key] ? [value[key]] : [];
+      const selected = plan[0];
+      const addSavedOption = model => {
+        if (!model || [...select.options].some(option => option.value === model)) return;
+        const saved = element("option", "", `${model} · сохранённый ID`);
+        saved.value = model;
+        select.append(saved);
+      };
+      for (const [modelId, model] of choices) {
+        const title = model.title && model.title !== modelId ? `${model.title} · ` : "";
+        const option = element("option", "", `${title}${modelId}${model.paid_only ? " · платная" : ""}`);
+        option.value = modelId;
+        select.append(option);
+      }
+      addSavedOption(selected);
+      select.value = selected ?? "";
+      field.append(select);
+      const source = Object.hasOwn(overrides, key) ? "отдельное назначение"
+        : usesChain ? (usePresetFirst ? "базовая модель с общей резервной цепочкой" : "общая цепочка") : "базовая модель";
+      const liveReserves = effectivePlans?.[key]?.slice(1) ?? [];
+      const note = element("small", "muted", `Действует ${effective[key]} · ${source}.${liveReserves.length ? ` Резервы: ${liveReserves.join(" → ")}.` : ""}`);
+      note.id = `pollinations-${key}-current`;
+      select.setAttribute("aria-describedby", note.id);
+      const group = element("div");
+      group.append(field, note);
+      if (key === "draw_default") {
+        select.addEventListener("change", () => change(key, select.value || undefined));
+      } else {
+        const details = element("details", "baseline");
+        details.open = plan.length > 1;
+        details.append(element("summary", "", `Резервные попытки · ${label}`));
+        details.append(element("p", "muted", "Резервы идут по порядку. Повтор модели создаёт ещё одну попытку. Выбор «Наследовать» сбрасывает цепочку этого режима."));
+        const reserveRows = element("div", "model-chain");
+        const readReserves = () => [...reserveRows.querySelectorAll(".model-input")].map(input => input.value.trim());
+        const savePlan = () => {
+          const reserves = readReserves();
+          const primary = select.value || inheritedModel;
+          addSavedOption(primary);
+          select.value = primary;
+          change(key, reserves.length ? [primary, ...reserves] : primary);
+        };
+        const showReserves = models => modelRows(reserveRows, models, savePlan, [...choices.keys()], `Pollinations ${label}`);
+        showReserves(plan.slice(1));
+        details.append(reserveRows);
+        actionRow(details).append(action("Добавить резерв", "secondary", () => {
+          const reserves = readReserves();
+          if (reserves.length >= 11) { message(status, "В цепочке помещается до 12 попыток вместе с первой.", true); return; }
+          showReserves([...reserves, select.value || inheritedModel]);
+          savePlan();
+          reserveRows.lastElementChild?.querySelector("input")?.focus();
+        }));
+        select.addEventListener("change", () => {
+          if (select.value) savePlan();
+          else {
+            showReserves([]);
+            change(key, undefined);
+          }
+        });
+        group.append(details);
+      }
+      fields.append(group);
+    }
+    for (const [key, label, min, max, explanation] of [
+      ["timeout_seconds", "Общий тайм-аут генерации, с", 1, 300, `На всю цепочку. Пустое поле использует базовый тайм-аут ${baseline.timeout_seconds} с.`],
+      ["requests_per_hour", "Попыток за календарный час UTC", 0, 10000, "Пустое поле снимает локальный предел. 0 приостанавливает запросы изображений Pollinations."],
+    ]) {
+      const field = element("label", "field", label);
+      const input = element("input");
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = "1";
+      input.value = Number.isNaN(value[key]) ? "" : (value[key] ?? "");
+      input.placeholder = key === "timeout_seconds" ? String(baseline[key]) : "Без локального предела";
+      const note = element("small", "muted", explanation);
+      note.id = `pollinations-${key}-help`;
+      input.setAttribute("aria-describedby", note.id);
+      input.addEventListener("input", () => change(key, input.validity.badInput ? NaN :
+        input.value === "" ? (key === "timeout_seconds" ? undefined : null) : input.valueAsNumber));
+      numericFields.push(input);
+      field.append(input);
+      const group = element("div");
+      group.append(field, note);
+      fields.append(group);
+    }
+    const quotaScopeText = quotaScope === "process" ? "Счётчик ведётся отдельно на каждом экземпляре."
+      : "Redis делит счётчик между экземплярами.";
+    const quotaNote = element("p", "control-note", `Лимит учитывает и неудачные отправки Pollinations из /draw, inline и Daily Croc, включая ручные. ${quotaScopeText} Бюджет Pollen действует отдельно.`);
+    const menu = element("div", "limit-setting");
+    menu.append(element("h4", "", "Модели Pollinations в меню /draw"));
+    menu.append(element("p", "muted", "Порядок строк задаёт порядок в меню. Здесь можно выбрать от 1 до 12 моделей. Выбор модели по умолчанию доступен отдельной кнопкой."));
+    const knownIds = new Set(pollinationsModels.flatMap(model => [model.id, ...(model.aliases || [])]));
+    const unavailable = choices.size ? effective.draw_models.filter(model => !knownIds.has(model)) : [];
+    if (unavailable.length) {
+      menu.append(element("p", "control-note", `В каталоге отсутствуют ID: ${unavailable.join(", ")}. Их можно оставить в списке при изменении настроек.`));
+    }
+    const chain = element("div", "model-chain");
+    const readRows = () => [...chain.querySelectorAll(".model-input")].map(input => input.value.trim());
+    const markRows = () => change("draw_models", readRows());
+    const showRows = models => modelRows(chain, models, markRows, [...choices.keys()], "Pollinations");
+    showRows(value.draw_models ?? baseline.draw_models);
+    menu.append(chain);
+    const menuActions = actionRow(menu);
+    menuActions.append(action("Добавить модель в /draw", "secondary", () => {
+      const models = readRows();
+      if (models.length >= 12) { message(status, "В меню /draw помещается до 12 моделей Pollinations.", true); return; }
+      showRows([...models, ""]);
+      markRows();
+      chain.lastElementChild?.querySelector("input")?.focus();
+    }));
+    menuActions.append(action("Вернуть базовый список /draw", "quiet", () => {
+      showRows(baseline.draw_models);
+      change("draw_models", undefined);
+    }));
+    node.insertBefore(quotaNote, status);
+    node.insertBefore(menu, status);
+    const actions = actionRow(node);
+    actions.append(mutationButton("Сбросить настройки Pollinations", "quiet", () => save(section, id, status, true)));
+    actions.append(mutationButton("Сохранить настройки Pollinations", "save", () => {
+      if (!numericFields.every(input => input.reportValidity())) return;
+      if (Object.values(value).some(Number.isNaN)) {
+        message(status, "Введите целые числа для тайм-аута и лимита.", true);
+        return;
+      }
+      const models = value.draw_models;
+      if (models && (!models.length || models.some(model => !model) || new Set(models).size !== models.length)) {
+        message(status, "Добавьте от 1 до 12 разных ID моделей в меню /draw.", true);
+        return;
+      }
+      for (const [key, label] of Object.entries(labels)) {
+        const plan = value[key];
+        if (key !== "draw_default" && Array.isArray(plan) && (!plan.length || plan.length > 12 || plan.some(model => !model))) {
+          message(status, `${label}: укажите от 1 до 12 непустых ID.`, true);
+          return;
+        }
+      }
+      return save(section, id, status, false);
+    }));
+    staleDraftControl(node, section, id, overrides, status);
+    if (draft) message(status, `Черновик · исходная ревизия ${draft.expected_revision}`);
+    holder.replaceChildren(node);
+    if (route) holder.append(renderProcess({...route, title:"Общая цепочка Pollinations"}));
+  }
+
   function addCustom(section, holder, snapshotItems, idField, renderItem) {
     const form = element("div", "add-custom");
     const input = element("input");
@@ -991,7 +1211,7 @@
         row.append(mutationButton("Восстановить", "secondary", async () => {
           if (busy || needsRefresh) return;
           const data = drafts.getSnapshot();
-          const scope = `маршруты моделей (${data.processes.length}), промпты (${data.prompts.length}), голоса и TTS, алиасы команд, каталоги и лимиты`;
+          const scope = `маршруты моделей (${data.processes.length}), промпты (${data.prompts.length}), голоса и TTS, алиасы команд, каталоги, лимиты и настройки Pollinations`;
           if (!window.confirm(`Восстановить ревизию ${entry.revision} всей конфигурации?\nБудут заменены ${scope}. Это создаст новую ревизию и повлияет на новые запросы. Черновики останутся на странице для сравнения.`)) return;
           setBusy(true);
           message(status, "Восстанавливаем…");
@@ -1076,6 +1296,141 @@
     holder.append(actions);
   }
 
+  function renderLiveModel(node, item, draft) {
+    const readiness = drafts.getSnapshot().base_provider?.live_audio;
+    const vertex = item.id === "live.vertex";
+    const states = {
+      disabled:"Подключение Vertex выключено.", configuration_missing:"Параметры подключения не настроены.",
+      configured:"Параметры подключения заданы.", client_ready:"Клиент Vertex создан.",
+      client_unavailable:"Клиент Vertex не удалось создать.",
+    };
+    if (readiness) {
+      const state = readiness.enabled ? states[vertex ? readiness.vertex : readiness.standard] : "Голосовые сеансы отключены.";
+      node.append(element("p", "control-note", state));
+    }
+    if (item.legacy_inherit_ignored) node.append(element("p", "muted", "Действует сохранённая модель. При следующем сохранении прежний флаг наследования будет снят."));
+    const value = draft?.value?.models?.[0] ?? item.models?.[0] ?? "";
+    const field = element("label", "field", "Модель аудиосеанса");
+    const input = element("input", "model-input");
+    input.value = value;
+    input.maxLength = 200;
+    const options = element("datalist");
+    options.id = `model-options-${item.id}`;
+    input.setAttribute("list", options.id);
+    for (const model of new Set([...(item.model_options || []), value].filter(Boolean))) {
+      const option = element("option");
+      option.value = model;
+      options.append(option);
+    }
+    field.append(input);
+    node.append(field, options);
+    const status = feedback(node);
+    input.addEventListener("input", () => markDraft("process", item.id, {
+      models:[input.value.trim()], strategy:"sequential", inherit_user_model:false,
+    }, node, status));
+    actionRow(node).append(
+      mutationButton("Сбросить", "quiet", () => save("process", item.id, status, true)),
+      mutationButton("Сохранить модель аудиосеанса", "save", () => save("process", item.id, status, false)),
+    );
+    staleDraftControl(node, "process", item.id, {models:item.models}, status);
+    if (draft) message(status, `Черновик · исходная ревизия ${draft.expected_revision}`);
+    return node;
+  }
+
+  function renderBaseProvider(item) {
+    const holder = byId("base-provider");
+    if (!item) { holder.replaceChildren(); return; }
+    const id = "base", section = "provider";
+    const labels = {gemini:"Gemini", opencode:"Opencode Go", openrouter:"OpenRouter", freetheai:"FreeTheAI",
+      openai:"OpenAI напрямую", elevenlabs:"ElevenLabs", pollinations:"Pollinations", jina:"Jina",
+      weather:"WeatherAPI", exchange:"ExchangeRate-API"};
+    const sources = {admin:"управление ботом", legacy:"прежняя настройка /set_provider", env:"окружение",
+      db:"хранилище ключей", missing:"ключ отсутствует"};
+    const node = card(section, id);
+    node.append(element("h3", "", "Базовый провайдер"));
+    node.append(element("p", "control-note", `Выбран ${labels[item.provider]} · источник: ${sources[item.source]}.`));
+    node.append(element("p", "muted", "Базовый провайдер задаёт модель диалога с исходной моделью Gemini и быстрый поиск, когда процесс наследует базовый маршрут. Профили OpenAI и Gemini применяют свои маршруты."));
+    const chat = item.active_for_chat ? item.effective_chat : "действует назначение процесса";
+    const search = item.active_for_search ? item.providers[item.provider].search.join(" → ") : "действует назначение процесса";
+    node.append(element("p", "technical", `Диалог · ${chat}`), element("p", "technical", `Быстрый поиск · ${search}`));
+    const draft = drafts.getDraft(section, id);
+    const field = element("label", "field", "Провайдер базового маршрута");
+    const select = element("select");
+    for (const provider of Object.keys(item.providers)) {
+      const option = element("option", "", labels[provider]);
+      option.value = provider;
+      select.append(option);
+    }
+    select.value = draft?.value ?? item.provider;
+    field.append(select);
+    node.append(field);
+    const details = element("details", "baseline");
+    details.append(element("summary", "", "Ключи и источники подключения"));
+    for (const [provider, state] of Object.entries(item.readiness || {})) {
+      details.append(element("p", "muted", `${labels[provider]} · ${sources[state.source]} · ${state.configured ? "конфигурация ключей есть" : "ключи недоступны локально"}`));
+    }
+    details.append(element("p", "muted", "Доступ к моделям и остаток квоты провайдеров проверяются при вызове."));
+    node.append(details);
+    const status = feedback(node);
+    select.addEventListener("change", () => markDraft(section, id, select.value, node, status));
+    actionRow(node).append(
+      mutationButton(`Вернуть значение из окружения (${labels[item.env_provider]})`, "quiet", () => save(section, id, status, true)),
+      mutationButton("Сохранить базового провайдера", "save", () => save(section, id, status, false)),
+    );
+    staleDraftControl(node, section, id, item.provider, status);
+    if (draft) message(status, `Черновик · исходная ревизия ${draft.expected_revision}`);
+    holder.replaceChildren(node);
+  }
+
+  function renderBudget(id, item, title, note) {
+    const holder = byId(`budget-${id}`);
+    if (!item) { holder.replaceChildren(); return; }
+    const draft = drafts.getDraft("budget", id);
+    const value = {...(draft?.value ?? item.overrides)};
+    const node = card("budget", id);
+    const fields = element("div", "audio-parameters");
+    node.append(element("h3", "", title), element("p", "control-note", note), fields);
+    const status = feedback(node);
+    for (const [key, spec] of Object.entries(item.fields)) {
+      const field = element("label", "field", spec.label);
+      const input = element("input");
+      input.type = "number";
+      input.min = String(spec.minimum);
+      input.max = String(spec.maximum);
+      input.step = "1";
+      input.placeholder = String(item.baseline[key]);
+      input.value = Number.isFinite(value[key]) ? value[key] : "";
+      input.addEventListener("input", () => {
+        if (input.validity.badInput) value[key] = NaN;
+        else if (input.value === "") delete value[key];
+        else value[key] = input.valueAsNumber;
+        markDraft("budget", id, {...value}, node, status);
+      });
+      const source = Object.hasOwn(item.overrides, key) ? "панель" : spec.env;
+      const help = element("small", "muted", `Действует ${item.effective[key]} · ${source}. Пустое поле использует ${spec.env}.`);
+      help.id = `budget-${id}-${key}-help`;
+      input.setAttribute("aria-describedby", help.id);
+      field.append(input);
+      const group = element("div");
+      group.append(field, help);
+      fields.append(group);
+    }
+    actionRow(node).append(
+      mutationButton("Вернуть значения из окружения", "quiet", () => save("budget", id, status, true)),
+      mutationButton("Сохранить ограничения", "save", () => {
+        if (![...fields.querySelectorAll("input")].every(input => input.reportValidity())) return;
+        if (Object.values(value).some(Number.isNaN)) {
+          message(status, "Введите целые числа или оставьте поля пустыми.", true);
+          return;
+        }
+        return save("budget", id, status, false);
+      }),
+    );
+    staleDraftControl(node, "budget", id, item.effective, status);
+    if (draft) message(status, `Черновик · исходная ревизия ${draft.expected_revision}`);
+    holder.replaceChildren(node);
+  }
+
   function render() {
     const focused = document.activeElement;
     const focusedCard = focused?.closest("article[data-id]");
@@ -1083,7 +1438,14 @@
     const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
     const data = drafts.getSnapshot();
     byId("revision").textContent = `Ревизия ${data.revision}`;
-    const processes = Array.isArray(data.processes) ? data.processes : [];
+    const processes = (data.processes || []).filter(item => !data.pollinations_images || item.id !== "image.pollinations");
+    renderBaseProvider(data.base_provider);
+    renderBudget("research", data.budgets?.research, "Бюджет агентного исследования",
+      "Время, токены, страницы и итерации делят все резервные модели. Настройки применяются к следующему исследованию. 0 страниц запрещает чтение страниц.");
+    renderBudget("gemini-image", data.budgets?.["gemini-image"], "Лимиты Gemini Images",
+      "0 запросов на ключ или отправок на модель приостанавливает генерацию. 0 операций на пользователя снимает пользовательский лимит. Квоты действуют со следующего запроса.");
+    renderBudget("heavy-callbacks", data.budgets?.["heavy-callbacks"], "Тяжёлые callback",
+      "Предел действует на экземпляр при следующем допуске. Уже начатые callback продолжают работу.");
     renderLiveRoutes(data, processes);
     const prompts = Array.isArray(data.prompts) ? data.prompts : [];
     const catalogs = Array.isArray(data.catalogs) ? data.catalogs : [];
@@ -1112,6 +1474,7 @@
     byId("prompt-list").replaceChildren(...orderedPrompts.map(renderPrompt));
     byId("audio-list").replaceChildren(...(data.audio || []).map(renderAudio));
     byId("audio-count").textContent = String((data.audio || []).length);
+    renderPollinationsImages(data.pollinations_images, data.processes.find(item => item.id === "image.pollinations"));
     const catalogHolder = byId("catalog-list");
     catalogHolder.replaceChildren(...catalogs.map(renderCatalog));
     const limitHolder = byId("limit-list");
@@ -1154,6 +1517,10 @@
   byId("command-kind").addEventListener("change", () => filterCards("command"));
 
   byId("refresh").addEventListener("click", load);
+  byId("pollinations-catalog-refresh").addEventListener("click", loadPollinationsCatalog);
+  document.addEventListener("controls:sectionchange", event => {
+    if (event.detail === "images" && !pollinationsCatalogLoaded) loadPollinationsCatalog();
+  });
   document.addEventListener("controls:request-snapshot", () => {
     const data = drafts.getSnapshot();
     if (data) document.dispatchEvent(new CustomEvent("controls:snapshot", { detail: data }));

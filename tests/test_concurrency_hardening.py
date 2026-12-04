@@ -384,12 +384,10 @@ def test_role_custom_retry_registered_once():
 
 
 def test_heavy_callback_semaphore_present_and_used():
-    hub_source = Path("app/handlers/callbacks.py").read_text(encoding="utf-8")
-    assert "_HEAVY_CALLBACK_SEMAPHORE = asyncio.Semaphore" in hub_source
+    from app.handlers import callbacks, cb_ai_actions, cb_voice
 
-    actions_source = Path("app/handlers/cb_ai_actions.py").read_text(encoding="utf-8")
-    async_with_count = actions_source.count("async with _HEAVY_CALLBACK_SEMAPHORE")
-    assert async_with_count >= 2
+    assert cb_ai_actions._HEAVY_CALLBACK_SEMAPHORE is callbacks._HEAVY_CALLBACK_SEMAPHORE
+    assert cb_voice._HEAVY_CALLBACK_SEMAPHORE is callbacks._HEAVY_CALLBACK_SEMAPHORE
 
 
 def test_heavy_message_semaphore_present_and_used():

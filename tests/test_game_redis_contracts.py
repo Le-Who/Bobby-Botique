@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -134,6 +135,33 @@ async def test_image_concurrent_admission_and_saved_limit_changes(redis_boundary
     assert not await daily._check_and_consume_image_quota()
     assert await client.get(daily._image_quota_key()) == "2"
     assert 0 < await client.ttl(daily._image_quota_key()) <= 7200
+
+
+async def test_pollinations_image_hour_cap_is_atomic_and_expiring(redis_boundary, monkeypatch):
+    from app.runtime_settings import pollinations_images
+
+    client, prefix = redis_boundary
+    seconds, _ = await client.time()
+    now = datetime.fromtimestamp(seconds, UTC) + timedelta(seconds=5)
+    hour = int(now.timestamp()) // 3600
+    logical_key = f"pollinations:image_hour:{hour}"
+    test_key = f"{prefix}:{logical_key}"
+
+    class ScopedRedis:
+        async def eval(self, script, keys, key, *args):
+            assert key == logical_key and keys == 1
+            return await client.eval(script, keys, test_key, *args)
+
+    monkeypatch.setattr(pollinations_images, "datetime", SimpleNamespace(now=lambda _: now))
+    monkeypatch.setattr(cache, "redis_client", ScopedRedis())
+    try:
+        admitted = await asyncio.gather(*(pollinations_images.reserve_request(1) for _ in range(24)))
+        assert sum(admitted) == 1
+        assert await client.get(test_key) == "1"
+        assert await client.expiretime(test_key) == (hour + 1) * 3600
+        assert 0 < await client.ttl(test_key) <= 3605
+    finally:
+        await client.delete(test_key)
 
 
 async def test_image_replayed_admission_uses_one_slot(redis_boundary, monkeypatch):

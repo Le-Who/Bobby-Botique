@@ -203,7 +203,7 @@ async def test_pollinations_uses_runtime_provider_key_override(monkeypatch):
     client.__aexit__.return_value = None
     monkeypatch.setattr(pollinations.httpx, "AsyncClient", lambda **kwargs: client)
 
-    result = await pollinations.PollinationsProvider()._try_post(
+    result = await pollinations.PollinationsProvider().generate(
         prompt="cat",
         model="flux",
         width=512,
@@ -211,7 +211,6 @@ async def test_pollinations_uses_runtime_provider_key_override(monkeypatch):
         seed=1,
         enhance=False,
         negative_prompt="",
-        timeout=5,
     )
 
     assert result.success is True

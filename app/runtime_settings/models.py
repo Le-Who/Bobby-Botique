@@ -220,7 +220,8 @@ async def list_limits(
             "scope": "gemini_key_rpd" if model in rpd_supported else "gemini_key_rpm",
             "note": (
                 "Общий счётчик Gemini на модель и ключ для text/ASR/TTS. "
-                "Изображения используют IMAGE_GEN_RPD_PER_KEY; embeddings и Live не резервируют этот счётчик."
+                "Gemini Images использует отдельный лимит на ключ в разделе изображений с базовым значением "
+                "IMAGE_GEN_RPD_PER_KEY. Embeddings и Live не резервируют этот счётчик."
                 if model in rpd_supported
                 else "Только локальный RPM на модель и ключ/проект. Суточный учёт этого пути настраивается отдельно."
             ),

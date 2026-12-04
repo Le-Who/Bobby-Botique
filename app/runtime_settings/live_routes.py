@@ -113,6 +113,12 @@ def validate_value(identity: str, value: Any) -> None:
     """Validate profile metadata on history restore, without provider calls."""
     from app.process_policies import validate_policy
 
+    if identity == "base_provider":
+        from app.runtime_settings.provider_routing import validate_provider
+
+        if value is not None:
+            validate_provider(value)
+        return
     if identity == "provider":
         if value not in PROVIDERS:
             raise ValueError("Неизвестный профиль маршрутов")

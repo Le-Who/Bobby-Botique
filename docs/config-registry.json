@@ -404,7 +404,9 @@
     "compose": false
   },
   "MAX_CONCURRENT_HEAVY_CALLBACKS": {
-    "readers": [],
+    "readers": [
+      "app/config.py"
+    ],
     "deploy": true,
     "compose": false
   },

@@ -485,6 +485,7 @@ async def _auto_route_to_image(
     allowing them to modify Model or Aspect Ratio before generating.
     """
     from app.handlers.cmd_image import _build_main_menu, _escape_md, _set_draw_state
+    from app.runtime_settings.lifecycle import operation_snapshot
     from app.utils.formatting import TelegramFormatter
 
     state = _set_draw_state(
@@ -499,7 +500,7 @@ async def _auto_route_to_image(
     )
     formatted, parse_mode = TelegramFormatter.format_text(auto_text)
 
-    keyboard = _build_main_menu(state)
+    keyboard = _build_main_menu(state, await operation_snapshot())
     await placeholder.edit_text(formatted, parse_mode=parse_mode, reply_markup=keyboard)
 
     chat_state = await get_user_chat(user_id)

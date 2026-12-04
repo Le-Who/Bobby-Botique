@@ -64,7 +64,7 @@ const fetch = async (url, options) => {
     assert result.returncode == 0, result.stderr
 
 
-def test_regenerate_reads_card_image_model_not_unrelated_text_model():
+def test_regenerate_only_overrides_the_saved_card_model_when_it_changes():
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is needed for admin JavaScript tests")
@@ -78,6 +78,8 @@ def test_regenerate_reads_card_image_model_not_unrelated_text_model():
         """
 const assert = require('node:assert/strict');
 const card = {value:'qwen/qwen-image-3'};
+const currentPuzzles = [{date:'2026-09-08', difficulty:'easy', image_model:'qwen-image'}];
+const imageModels = [{id:'qwen/qwen-image-3', aliases:['qwen-image']}, {id:'flux'}];
 const document = {getElementById(id) {
   if (id === 'croc-model-2026-09-08-easy') return card;
   if (id === 'global-regen-model') return {value:'gemini-unrelated'};
@@ -92,7 +94,16 @@ const showToast = () => {};
 const loadPuzzles = async () => {};
 """
         + source
-        + "\nregenerate('2026-09-08','easy').then(()=>assert.equal(payload.model, 'qwen/qwen-image-3'));"
+        + """
+(async () => {
+  await regenerate('2026-09-08','easy');
+  assert.equal(Object.hasOwn(payload, 'model'), false);
+  assert.equal(payload.expected_revision, 4);
+  card.value = 'flux';
+  await regenerate('2026-09-08','easy');
+  assert.equal(payload.model, 'flux');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
     )
     result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True)
     assert result.returncode == 0, result.stderr

@@ -42,7 +42,7 @@ Ordinary Crocodile currently has no image-generation step. Per-puzzle image over
 
 The budget covers Pollinations and FTA automatic generation. One puzzle attempt consumes one slot, including failures and an FTA → Pollinations fallback, so outages cannot trigger unlimited automatic retries. Redis shares the counter across workers; without Redis the fallback is process-local, not a global cap. The bucket rolls over each hour. Text-capable delivery remains available without an image.
 
-Admin card regeneration (web and Telegram) and **Подготовить день** bypass and do not consume this automatic quota. Provider limits and preparation locks still apply. The internal `force_image` flag alone does not bypass quota, since player completion also uses it. Authenticated `GET/POST /api/admin/dailycroc/image-quota` reads/saves the limit (`{"limit":6}` for POST).
+Admin card regeneration (web and Telegram) and **Подготовить день** bypass this automatic quota. They still use the [shared Pollinations attempt limit](runtime-controls.md#генерация-изображений-через-pollinations) when they send a request to Pollinations. Provider limits and preparation locks still apply. Player completion can set `force_image`, so quota bypass requires an explicit admin operation. Authenticated `GET/POST /api/admin/dailycroc/image-quota` reads/saves the limit (`{"limit":6}` for POST).
 
 ## Prepare an arbitrary day
 

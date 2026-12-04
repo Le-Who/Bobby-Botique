@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import random
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Literal
 
 import httpx
 
 from app.config import POLLINATIONS_BASE_URL, settings
+from app.observability.schema import JsonValue
 from app.observability.workload_events import start_workload_attempt
 from app.utils.media_download import (
     IMAGE_MIME_TYPES,
@@ -18,10 +24,99 @@ from app.utils.media_download import (
     download_media,
 )
 
-if TYPE_CHECKING:
-    pass
-
 logger = logging.getLogger(__name__)
+
+_NON_PHOTO_IMAGE_MODELS = frozenset(
+    {
+        "hotshotco/hotshot-xl",
+        "ideogram-ai/ideogram-vector-1",
+        "quiverai/arrow-2",
+        "recraft/recraft-v4.1-vector",
+        "recraft/recraft-v4.1-pro-vector",
+    }
+)
+_CONTENT_REFUSAL_CODES = ("content_policy_violation", "content_filter", "moderation_blocked", "safety_violation")
+_CONTENT_REFUSAL_MESSAGES = (
+    "prompt contains unsafe content",
+    "content policy violation",
+    "violates our content policy",
+)
+
+
+def _reports_content_refusal(value: object) -> bool:
+    if isinstance(value, dict):
+        if value.get("code") in _CONTENT_REFUSAL_CODES or value.get("type") in _CONTENT_REFUSAL_CODES:
+            return True
+        value = value.get("message")
+    return isinstance(value, str) and value.strip().casefold().startswith(_CONTENT_REFUSAL_MESSAGES)
+
+
+def _image_rejection_kind(response: httpx.Response) -> str | None:
+    if response.status_code == 422:
+        return "content_policy_violation"
+    if len(response.content) > 65_536:
+        return None
+    try:
+        payload = response.json()
+    except ValueError, RecursionError:
+        return "content_policy_violation" if _reports_content_refusal(response.text) else None
+
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return "content_policy_violation" if _reports_content_refusal(error or payload) else None
+    code = error.get("code")
+    if _reports_content_refusal(error):
+        return "content_policy_violation"
+    if isinstance(code, str) and code in {"unsupported_parameter", "model_not_found"}:
+        return code
+    if code in ("INSUFFICIENT_BALANCE", "KEY_BUDGET_EXHAUSTED", "QUEST_POLLEN_ONLY"):
+        return "provider_quota"
+    if code in ("UNAUTHORIZED", "FORBIDDEN", "invalid_api_key", "permission_denied"):
+        return "provider_auth"
+
+    details = error.get("details")
+    if not isinstance(details, dict):
+        return "request_validation" if error.get("type") == "invalid_request_error" else None
+    if details.get("name") == "ValidationError":
+        return "request_validation"
+    if details.get("name") == "UpstreamError":
+        message = error.get("message")
+        if details.get("upstreamStatus") in (401, 403):
+            return "provider_auth"
+        if details.get("upstreamStatus") == 402:
+            return "provider_quota"
+        if details.get("upstreamStatus") == 422:
+            return "content_policy_violation"
+        upstream_body = details.get("upstreamBody")
+        if isinstance(upstream_body, str):
+            try:
+                upstream = json.loads(upstream_body)
+            except ValueError, RecursionError:
+                upstream = None
+            upstream_error = upstream.get("error") if isinstance(upstream, dict) else None
+            if isinstance(upstream_error, dict):
+                upstream_code = upstream_error.get("code")
+                if _reports_content_refusal(upstream_error):
+                    return "content_policy_violation"
+                if upstream_code in ("model_not_found", "unsupported_parameter"):
+                    return upstream_code
+                if upstream_error.get("type") == "invalid_request_error":
+                    return "request_validation"
+        if isinstance(message, str) and message.startswith("Invalid parameters:"):
+            return "request_validation"
+        return "upstream_rejection"
+    return None
+
+
+def _retry_after(response: httpx.Response) -> float:
+    value = response.headers.get("Retry-After", "")
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except ValueError, OverflowError:
+        return 0.0
+    return max(0.0, (when.replace(tzinfo=when.tzinfo or UTC) - datetime.now(UTC)).total_seconds())
 
 
 async def fetch_models(kind: str) -> list[dict]:
@@ -45,6 +140,10 @@ async def fetch_models(kind: str) -> list[dict]:
             continue
         if kind not in item.get("output_modalities", [kind]):
             continue
+        if kind == "image" and (
+            "text" not in item.get("input_modalities", ["text"]) or model_id in _NON_PHOTO_IMAGE_MODELS
+        ):
+            continue
         if endpoint not in item.get("supported_endpoints", [endpoint]):
             continue
         models.append(
@@ -53,6 +152,7 @@ async def fetch_models(kind: str) -> list[dict]:
                 "title": item.get("title") or model_id,
                 "aliases": [alias for alias in item.get("aliases", []) if isinstance(alias, str)],
                 "publisher": item.get("publisher", ""),
+                "paid_only": item.get("paid_only") is True,
             }
         )
     return models
@@ -79,6 +179,8 @@ _KNOWN_LABELS: dict[str, str] = {
 
 def get_model_label(model_id: str) -> str:
     """Return a human-readable label for a model id, auto-generating for unknowns."""
+    if model_id == "tongyi-mai/z-image-turbo":
+        model_id = "zimage"
     if model_id in _KNOWN_LABELS:
         return _KNOWN_LABELS[model_id]
     pretty = " ".join(w.capitalize() for w in model_id.replace("-", " ").split())
@@ -94,6 +196,8 @@ class PollinationsResult:
     error_message: str = ""
     model_used: str = ""
     warning: str = ""
+    fallback: Literal["stop", "any", "different", "unclassified_400"] = "stop"
+    retry_after: float = 0.0
 
 
 class PollinationsProvider:
@@ -108,21 +212,58 @@ class PollinationsProvider:
         seed: int = 0,
         enhance: bool = False,
         negative_prompt: str = "",
+        *,
+        preset: str | None = None,
     ) -> PollinationsResult:
-        from app.runtime_settings.result_execution import run_result_process
+        """Generate images; deprecated prompt options are accepted for existing callers."""
+        from app.runtime_settings.lifecycle import operation_snapshot
+        from app.runtime_settings.pollinations_images import INLINE_IMAGE_DEFAULTS, KEY, image_model_plan
 
-        async def execute(candidate: str, explicit: bool) -> PollinationsResult:
-            return await self._generate_one_model(prompt, candidate, width, height, seed, enhance, negative_prompt)
-
-        return await run_result_process(
-            "image.pollinations",
-            model,
-            execute,
-            success=lambda result: result.success,
-            terminal=lambda result: result.error_message in {"unauthorized", "empty_prompt", "safety_blocked"},
-            timeout=settings.IMAGE_GEN_TIMEOUT,
-            on_timeout=lambda: PollinationsResult(False, error_message="timeout"),
-        )
+        snapshot = await operation_snapshot()
+        overrides = snapshot.values.get(KEY, {})
+        timeout = overrides.get("timeout_seconds", settings.IMAGE_GEN_TIMEOUT)
+        limit = overrides.get("requests_per_hour")
+        allow_unclassified_400 = preset in INLINE_IMAGE_DEFAULTS and isinstance(overrides.get(preset), (list, tuple))
+        models: tuple[str, ...]
+        if preset is None:
+            models = (model,)
+        else:
+            chosen = preset if preset in INLINE_IMAGE_DEFAULTS or preset == "draw_default" else "img_turbo"
+            models = image_model_plan(chosen, snapshot)
+        if seed == -1:
+            seed = random.randint(1, 2_147_483_647)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        rejected_models: set[str] = set()
+        result = PollinationsResult(False, error_message="timeout", model_used=models[0])
+        for index, candidate in enumerate(models):
+            if candidate in rejected_models:
+                continue
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            attempts_left = len(models) - index
+            attempt_deadline = min(deadline, loop.time() + remaining / attempts_left)
+            result = await self._generate_one_model(
+                prompt,
+                candidate,
+                width,
+                height,
+                seed,
+                deadline=attempt_deadline,
+                limit=limit,
+            )
+            if result.success or result.fallback == "stop":
+                break
+            if result.fallback == "unclassified_400" and not allow_unclassified_400:
+                break
+            if result.fallback in {"different", "unclassified_400"}:
+                rejected_models.add(candidate)
+            if result.retry_after and attempts_left > 1:
+                if result.retry_after >= deadline - loop.time():
+                    break
+                await asyncio.sleep(result.retry_after)
+        return result
 
     async def _generate_one_model(
         self,
@@ -131,8 +272,9 @@ class PollinationsProvider:
         width: int = 1024,
         height: int = 1024,
         seed: int = 0,
-        enhance: bool = False,
-        negative_prompt: str = "",
+        *,
+        deadline: float,
+        limit: int | None,
     ) -> PollinationsResult:
         """
         Generate a single image.
@@ -141,29 +283,46 @@ class PollinationsProvider:
             prompt:          Text description.
             model:           Pollinations model id (e.g. "flux", "zimage").
             width/height:    Output dimensions in pixels.
-            seed:            Reproducibility seed. 0 = deterministic, -1 = random.
-            enhance:         Whether Pollinations should auto-enhance the prompt.
-            negative_prompt: Negative prompt (supported by flux, zimage).
+            seed:            Reproducibility seed for this operation.
 
         Returns:
             PollinationsResult with image bytes on success.
         """
         if not prompt or not prompt.strip():
             return PollinationsResult(success=False, error_message="empty_prompt")
+        if (
+            len(prompt.encode("utf-16-le")) > 64_000
+            or not 1 <= min(width, height) <= max(width, height) < 10**15
+            or not 0 <= seed <= 2_147_483_647
+        ):
+            return PollinationsResult(False, error_message="invalid_request", model_used=model)
 
         from app.repos.provider_keys import get_provider_key
+        from app.runtime_settings.pollinations_images import RequestQuotaUnavailable, reserve_request
 
-        if not await get_provider_key("pollinations"):
-            return PollinationsResult(success=False, error_message="unauthorized", model_used=model)
+        if asyncio.get_running_loop().time() >= deadline:
+            return PollinationsResult(success=False, error_message="timeout", model_used=model)
+        try:
+            async with asyncio.timeout_at(deadline):
+                api_key = await get_provider_key("pollinations")
+                if not api_key:
+                    return PollinationsResult(success=False, error_message="unauthorized", model_used=model)
+                if not await reserve_request(limit):
+                    return PollinationsResult(
+                        success=False, error_message="pollinations_quota_exhausted", model_used=model
+                    )
+        except TimeoutError:
+            return PollinationsResult(success=False, error_message="timeout", model_used=model)
+        except RequestQuotaUnavailable:
+            return PollinationsResult(success=False, error_message="pollinations_quota_unavailable", model_used=model)
         return await self._try_post(
             prompt=prompt,
             model=model,
             width=width,
             height=height,
             seed=seed,
-            enhance=enhance,
-            negative_prompt=negative_prompt,
-            timeout=settings.IMAGE_GEN_TIMEOUT,
+            api_key=api_key,
+            deadline=deadline,
         )
 
     async def transcribe_audio(self, audio_bytes: bytes, model: str = "whisper", timeout: float = 60.0) -> str | None:
@@ -271,17 +430,15 @@ class PollinationsProvider:
         width: int,
         height: int,
         seed: int,
-        enhance: bool,
-        negative_prompt: str,
-        timeout: float,
+        *,
+        api_key: str,
+        deadline: float,
     ) -> PollinationsResult:
+        timeout = deadline - asyncio.get_running_loop().time()
+        if timeout <= 0:
+            return PollinationsResult(success=False, error_message="timeout", model_used=model)
         url = f"{POLLINATIONS_BASE_URL}/v1/images/generations"
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        from app.repos.provider_keys import get_provider_key
-
-        api_key = await get_provider_key("pollinations")
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
         attempt = start_workload_attempt(
             workload="image_generation",
             provider="pollinations",
@@ -293,60 +450,85 @@ class PollinationsProvider:
             height=height,
         )
 
-        def finish(result: PollinationsResult) -> PollinationsResult:
+        def finish(result: PollinationsResult, **fields: JsonValue) -> PollinationsResult:
             attempt.finish(
                 outcome="succeeded" if result.success else "failed",
                 level="info" if result.success else "warning",
                 reason_code=result.error_message or None,
                 result_count=len(result.images),
                 output_bytes=sum(len(image) for image in result.images),
+                **fields,
             )
             return result
 
         payload: dict = {
             "prompt": prompt,
             "model": model,
-            "width": width,
-            "height": height,
             "size": f"{width}x{height}",
             "response_format": "b64_json",
             "seed": seed,
-            "enhance": enhance,
-            "nologo": True,
         }
-        if negative_prompt:
-            payload["negative_prompt"] = negative_prompt
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                attempt.record_dispatch()
-                resp = await client.post(url, json=payload, headers=headers)
+            async with asyncio.timeout_at(deadline):
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    attempt.record_dispatch()
+                    resp = await client.post(url, json=payload, headers=headers)
 
-            if resp.status_code == 402:
-                return finish(PollinationsResult(success=False, error_message="paid_tier_required", model_used=model))
-            if resp.status_code in (401, 403):
-                return finish(PollinationsResult(success=False, error_message="unauthorized", model_used=model))
-            if not (200 <= resp.status_code < 300):
-                return finish(
-                    PollinationsResult(
-                        success=False,
-                        error_message=f"http_{resp.status_code}",
-                        model_used=model,
+                if not (200 <= resp.status_code < 300):
+                    rejection_kind = _image_rejection_kind(resp)
+                    fallback: Literal["stop", "any", "different", "unclassified_400"] = "stop"
+                    match resp.status_code:
+                        case 401 | 403:
+                            reason = "unauthorized"
+                        case 402:
+                            reason = "paid_tier_required"
+                        case _ if rejection_kind == "content_policy_violation":
+                            reason = "safety_blocked"
+                        case _ if rejection_kind == "provider_auth":
+                            reason = "unauthorized"
+                        case _ if rejection_kind == "provider_quota":
+                            reason = "paid_tier_required"
+                        case _:
+                            reason = f"http_{resp.status_code}"
+                            if rejection_kind in {"unsupported_parameter", "model_not_found"}:
+                                fallback = "different"
+                            elif rejection_kind != "request_validation":
+                                if resp.status_code == 400:
+                                    fallback = "unclassified_400"
+                                elif resp.status_code in (408, 429) or 500 <= resp.status_code < 600:
+                                    fallback = "any"
+                    return finish(
+                        PollinationsResult(
+                            False,
+                            error_message=reason,
+                            model_used=model,
+                            fallback=fallback,
+                            retry_after=_retry_after(resp) if resp.status_code == 429 else 0.0,
+                        ),
+                        status_code=resp.status_code,
+                        provider_error_kind=rejection_kind,
                     )
-                )
 
-            data = resp.json()
-            images_bytes = await _extract_b64_or_url_bytes(data, timeout=timeout)
+                data = resp.json()
+                images_bytes = await _extract_b64_or_url_bytes(data, timeout=timeout)
 
-            if not images_bytes:
-                return finish(PollinationsResult(success=False, error_message="empty_response", model_used=model))
+                if not images_bytes:
+                    return finish(
+                        PollinationsResult(False, error_message="empty_response", model_used=model, fallback="any")
+                    )
 
-            logger.info("Pollinations POST: success — model=%s size=%dx%d", model, width, height)
-            return finish(PollinationsResult(success=True, images=images_bytes, model_used=model))
+                logger.info("Pollinations POST: success — model=%s size=%dx%d", model, width, height)
+                return finish(PollinationsResult(success=True, images=images_bytes, model_used=model))
 
+        except TimeoutError:
+            return finish(PollinationsResult(False, error_message="timeout", model_used=model, fallback="any"))
+        except asyncio.CancelledError:
+            attempt.finish(outcome="cancelled", level="warning", reason_code="cancelled")
+            raise
         except httpx.TimeoutException as exc:
             attempt.fail(exc, reason_code="timeout")
-            return PollinationsResult(success=False, error_message="timeout", model_used=model)
+            return PollinationsResult(False, error_message="timeout", model_used=model, fallback="any")
         except Exception as exc:
             logger.debug("Pollinations POST error (error_type=%s)", type(exc).__name__)
             attempt.fail(exc, reason_code="post_error")
@@ -354,6 +536,7 @@ class PollinationsProvider:
                 success=False,
                 error_message=f"post_error:{type(exc).__name__}",
                 model_used=model,
+                fallback="any" if isinstance(exc, (httpx.TransportError, ValueError)) else "stop",
             )
 
     async def _try_get(

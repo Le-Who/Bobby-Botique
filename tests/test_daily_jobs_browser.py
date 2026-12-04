@@ -122,7 +122,7 @@ async def test_croc_long_actions_use_queue_preflight_and_selected_revision(actio
     await page.route('**/api/**',route=>{
       const path=new URL(route.request().url()).pathname;
       if(path==='/api/admin/dailycroc')return route.fulfill({json:{puzzles:[{date:'2026-10-28',difficulty:'easy',target_word:'кот',topic:'Животные',image_prompt:'cat',image_model:'flux',image_file_id:'',content_revision:4,played:false}]}});
-      if(path==='/api/admin/dailycroc/models')return route.fulfill({json:{settings_revision:0,text_models:[],text_processes:[],image_models:[{id:'flux'}],default_image_model:'flux'}});
+      if(path==='/api/admin/dailycroc/models')return route.fulfill({json:{settings_revision:0,text_models:[],text_processes:[],image_models:[{id:'black-forest-labs/flux-schnell',aliases:['flux'],source:'pollinations'}],default_image_model:'flux'}});
       if(path==='/api/admin/daily/jobs/preview'){previews.push(route.request().postDataJSON());return route.fulfill({json:{work_items:1,effective_policy:{models:['flux']}}});}
       if(path==='/api/admin/daily/jobs'&&route.request().method()==='GET')return route.fulfill({json:{items:[]}});
       if(path==='/api/admin/daily/jobs'){writes.push(route.request().postDataJSON());return route.fulfill({status:202,json:{job_id:'croc-job',state:'accepted'}});}
@@ -143,7 +143,11 @@ async def test_croc_long_actions_use_queue_preflight_and_selected_revision(actio
     await page.waitForFunction(()=>document.getElementById('daily-jobs-list').textContent.includes('running'));
     assert.equal(writes.length,1);assert.equal(writes[0].kind,payload.kind);assert.equal(writes[0].date,'2026-10-28');
     if(payload.action!=='prepare'){assert.equal(writes[0].expected_revision,4);assert.equal(writes[0].difficulty,'easy');}
-    if(payload.action==='regen')assert.equal(writes[0].model,'flux');
+    if(payload.action==='regen'){
+      assert.equal(await page.locator('#croc-model-2026-10-28-easy').inputValue(),'black-forest-labs/flux-schnell');
+      assert.equal(Object.hasOwn(previews[0],'model'),false);
+      assert.equal(Object.hasOwn(writes[0],'model'),false);
+    }
     assert.deepEqual(legacy,[]);
 """,
     )

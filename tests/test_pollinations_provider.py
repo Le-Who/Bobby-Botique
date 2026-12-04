@@ -76,3 +76,53 @@ async def test_transcription_uses_authenticated_current_endpoint(monkeypatch):
     assert [r.url.path for r in requests] == ["/v1/audio/transcriptions"]
     assert all(r.headers["Authorization"] == "Bearer test-key" for r in requests)
     assert all(r.url.host == "gen.pollinations.ai" for r in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "error_code", "details_name", "message_prefix", "expected_error", "expected_kind"),
+    [
+        (400, "BAD_REQUEST", "ValidationError", "", "http_400", "request_validation"),
+        (400, "BAD_REQUEST", "UpstreamError", "", "http_400", "upstream_rejection"),
+        (400, "unsupported_parameter", "UpstreamError", "", "http_400", "unsupported_parameter"),
+        (422, "content_policy_violation", "UpstreamError", "", "safety_blocked", "content_policy_violation"),
+        (
+            400,
+            "BAD_REQUEST",
+            "UpstreamError",
+            "Prompt contains unsafe content: ",
+            "safety_blocked",
+            "content_policy_violation",
+        ),
+        (400, "unrecognized_code", "Unrecognized", "", "http_400", None),
+    ],
+)
+async def test_image_rejection_emits_only_safe_classification(
+    monkeypatch, caplog, status, error_code, details_name, message_prefix, expected_error, expected_kind
+):
+    monkeypatch.setattr(provider_keys, "get_provider_key", AsyncMock(return_value="test-key"))
+    private_text = "private synthetic provider text"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            status,
+            json={
+                "error": {
+                    "code": error_code,
+                    "message": message_prefix + private_text,
+                    "details": {"name": details_name, "upstreamBody": private_text},
+                }
+            },
+        )
+    )
+    original = httpx.AsyncClient
+    monkeypatch.setattr(pollinations.httpx, "AsyncClient", lambda **kw: original(transport=transport, **kw))
+
+    result = await pollinations.PollinationsProvider().generate("synthetic prompt", model="gptimage", enhance=True)
+
+    assert result.error_message == expected_error
+    [terminal] = [
+        record for record in caplog.records if record.__dict__.get("_event_name") == "workload.attempt_finished"
+    ]
+    assert terminal.__dict__["status_code"] == status
+    assert terminal.__dict__.get("provider_error_kind") == expected_kind
+    assert private_text not in str(terminal.__dict__)

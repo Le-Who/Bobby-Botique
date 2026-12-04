@@ -26,6 +26,8 @@ from app.config import (
 from app.observability.workload_events import start_workload_attempt
 from app.process_policies import resolve_process
 from app.providers.gemini import get_single_attempt_genai_client as get_cached_genai_client
+from app.runtime_settings.budgets import effective
+from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 
 if TYPE_CHECKING:
     pass
@@ -165,7 +167,7 @@ async def _reserve_key_usage(api_key: str) -> bool:
     """Reserve before an SDK attempt, counting failures and concurrent callers."""
     from app.cache import redis_client
 
-    limit = int(settings.IMAGE_GEN_RPD_PER_KEY)
+    limit = int(effective("gemini-image", await operation_snapshot())["daily_per_key"])
     if redis_client is not None:
         try:
             async with asyncio.timeout(5.0):
@@ -221,7 +223,7 @@ async def _redis_consume_user_quota(user_id: int, limit: int) -> bool | None:
 
 async def _consume_user_daily_quota(user_id: int | None) -> bool:
     """Reserve one of the configured per-user Imagen generations for today."""
-    limit = int(settings.IMAGE_GEN_DAILY_LIMIT)
+    limit = int(effective("gemini-image", await operation_snapshot())["daily_per_user"])
     if user_id is None or limit <= 0:
         return True
 
@@ -277,36 +279,38 @@ class ImagenProvider:
         user_id: int | None = None,
     ) -> ImageGenResult:
         """Generate with the exact configured Gemini image chain, charging user quota once."""
-        policy = await resolve_process("image.gemini", (GEMINI_IMAGE_MODEL,))
-        if not policy.explicit:
-            return await self._generate_one_model(prompt, model, aspect_ratio, number_of_images, user_id=user_id)
-        try:
-            async with asyncio.timeout(settings.IMAGE_GEN_TIMEOUT):
-                last_result: ImageGenResult | None = None
-                for index, candidate in enumerate(policy.models):
-                    result = await self._generate_one_model(
-                        prompt,
-                        candidate,
-                        aspect_ratio,
-                        number_of_images,
-                        user_id=user_id,
-                        _consume_quota=index == 0,
-                        _honor_model=True,
-                    )
-                    if result.success or result.error_message in {
-                        "no_keys",
-                        "user_daily_limit",
-                        "quota_exhausted",
-                        "quota_unavailable",
-                        "paid_tier_required",
-                        "safety_blocked",
-                    }:
-                        return result
-                    last_result = result
-                return last_result or ImageGenResult(success=False, error_message="all_models_failed")
-
-        except TimeoutError:
-            return ImageGenResult(success=False, error_message="timeout")
+        snapshot = await operation_snapshot()
+        async with runtime_settings_scope(snapshot):
+            policy = await resolve_process("image.gemini", (GEMINI_IMAGE_MODEL,))
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + effective("gemini-image", snapshot)["timeout_seconds"]
+            model_plan = policy.models if policy.explicit else (model,)
+            result = ImageGenResult(False, error_message="all_models_failed")
+            for index, candidate in enumerate(model_plan):
+                if loop.time() >= deadline:
+                    return ImageGenResult(False, error_message="timeout", model_used=result.model_used or candidate)
+                result = await self._generate_one_model(
+                    prompt,
+                    candidate,
+                    aspect_ratio,
+                    number_of_images,
+                    user_id=user_id,
+                    _consume_quota=index == 0,
+                    _honor_model=policy.explicit,
+                    deadline=deadline,
+                )
+                if result.success or result.error_message in {
+                    "no_keys",
+                    "user_daily_limit",
+                    "quota_exhausted",
+                    "quota_unavailable",
+                    "paid_tier_required",
+                    "safety_blocked",
+                    "image_attempts_disabled",
+                    "timeout",
+                }:
+                    break
+            return result
 
     async def _generate_one_model(
         self,
@@ -318,6 +322,7 @@ class ImagenProvider:
         *,
         _consume_quota: bool = True,
         _honor_model: bool = False,
+        deadline: float,
     ) -> ImageGenResult:
         """
         Generate images from a text prompt.
@@ -345,23 +350,36 @@ class ImagenProvider:
         keys: list[str] = list(settings.GEMINI_API_KEYS)
         if not keys:
             return ImageGenResult(success=False, error_message="no_keys")
+        budget = effective("gemini-image", await operation_snapshot())
+        max_retries = min(int(budget["max_attempts_per_model"]), len(keys))
+        if max_retries <= 0:
+            return ImageGenResult(False, error_message="image_attempts_disabled", model_used=model)
+        daily_per_key = int(budget["daily_per_key"])
+        if daily_per_key <= 0:
+            return ImageGenResult(False, error_message="quota_exhausted", model_used=model)
         try:
-            user_admitted = not _consume_quota or await _consume_user_daily_quota(user_id)
+            async with asyncio.timeout_at(deadline):
+                user_admitted = not _consume_quota or await _consume_user_daily_quota(user_id)
+        except TimeoutError:
+            return ImageGenResult(False, error_message="timeout", model_used=model)
         except QuotaReservationUnavailable:
             return ImageGenResult(success=False, error_message="quota_unavailable")
         if not user_admitted:
             logger.info("Imagen user daily limit reached: user=%s", user_id)
             return ImageGenResult(success=False, error_message="user_daily_limit")
-        max_retries: int = min(settings.IMAGE_GEN_MAX_RETRIES, len(keys))
-
         last_error = ""
         for attempt_number in range(max_retries):
+            if asyncio.get_running_loop().time() >= deadline:
+                return ImageGenResult(False, error_message="timeout", model_used=model)
             selected_key: str | None = None
             try:
-                for key in keys:
-                    if await _reserve_generation_usage(key, model):
-                        selected_key = key
-                        break
+                async with asyncio.timeout_at(deadline):
+                    for key in keys:
+                        if await _reserve_generation_usage(key, model):
+                            selected_key = key
+                            break
+            except TimeoutError:
+                return ImageGenResult(False, error_message="timeout", model_used=model)
             except QuotaReservationUnavailable:
                 return ImageGenResult(success=False, error_message="quota_unavailable")
 
@@ -369,7 +387,7 @@ class ImagenProvider:
                 logger.warning(
                     "Imagen: all %d keys exhausted for today (RPD limit=%d)",
                     len(keys),
-                    settings.IMAGE_GEN_RPD_PER_KEY,
+                    daily_per_key,
                 )
                 return ImageGenResult(
                     success=False,
@@ -402,9 +420,9 @@ class ImagenProvider:
             client = get_cached_genai_client(selected_key)
 
             try:
-                workload_attempt.record_dispatch()
-                response = await asyncio.wait_for(
-                    client.aio.interactions.create(
+                async with asyncio.timeout_at(deadline):
+                    workload_attempt.record_dispatch()
+                    response = await client.aio.interactions.create(
                         model=model,
                         input=prompt,
                         store=False,
@@ -412,9 +430,7 @@ class ImagenProvider:
                             "type": "image",
                             "aspect_ratio": aspect_ratio,
                         },
-                    ),
-                    timeout=settings.IMAGE_GEN_TIMEOUT,
-                )
+                    )
 
                 images_bytes: list[bytes] = []
                 output_image = getattr(response, "output_image", None)
@@ -454,13 +470,17 @@ class ImagenProvider:
             except TimeoutError as exc:
                 logger.error(
                     "Imagen: timeout after %.0fs (model=%s key_id=%s)",
-                    settings.IMAGE_GEN_TIMEOUT,
+                    budget["timeout_seconds"],
                     model,
                     key_id,
                 )
                 workload_attempt.fail(exc, reason_code="timeout")
                 last_error = "timeout"
                 keys = [k for k in keys if k != selected_key]
+
+            except asyncio.CancelledError:
+                workload_attempt.finish(outcome="cancelled", level="warning", reason_code="cancelled")
+                raise
 
             except Exception as exc:
                 err_lower = str(exc).lower()
@@ -528,6 +548,7 @@ class ImagenProvider:
         return ImageGenResult(
             success=False,
             error_message=last_error or "all_keys_failed",
+            model_used=model,
         )
 
 

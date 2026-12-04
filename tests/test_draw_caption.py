@@ -31,7 +31,7 @@ async def test_generated_photo_keeps_first_delivery_with_oversized_caption(monke
     original = "Оригинал " + punctuation + " 🧪" + "🧪" * 800
     provider_prompt = "Translated " + punctuation + " 🚀" + "🚀" * 800 if translated else original
     label = "Long _configured [model]* " + "🧪" * 800
-    provider = AsyncMock(return_value=SimpleNamespace(success=True, images=[b"synthetic-image"], warning=None))
+    provider = AsyncMock(return_value=cmd_image.PollinationsResult(success=True, images=[b"synthetic-image"]))
     placeholder = SimpleNamespace(delete=AsyncMock(), edit_text=AsyncMock())
 
     async def send_photo(*, photo, caption, caption_entities, parse_mode, **_kwargs):

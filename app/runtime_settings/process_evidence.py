@@ -102,9 +102,9 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
     ),
     "image.pollinations": _row(
         "Pollinations: endpoint изображений",
-        "Генерация изображения через Pollinations с его параметрами и квотой Pollen.",
-        "Уже отправленные изображения и сохранённые file_id не перегенерируются.",
-        ("app/providers/pollinations.py", "PollinationsProvider.generate"),
+        "Историческая цепочка для наследующих пресетов inline и модели /draw по умолчанию. Настройки генерации находятся в разделе изображений.",
+        "Применяется при следующем запросе. Явный выбор /draw и модели Daily Croc используют выбранный ID.",
+        ("app/runtime_settings/pollinations_images.py", "image_model_plan"),
     ),
     "image.fta": _row(
         "FreeTheAI: endpoint изображений",
@@ -285,7 +285,7 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
     ),
     "image.gemini": _row(
         "Gemini SDK: interactions images",
-        "Генерация изображения с отдельной квотой IMAGE_GEN_RPD_PER_KEY.",
+        "Генерация изображения с отдельными лимитами Gemini в разделе изображений.",
         "Уже полученные изображения не перегенерируются; общий Gemini RPD не управляет этим endpoint.",
         ("app/providers/imagen_provider.py", "ImagenProvider.generate"),
     ),

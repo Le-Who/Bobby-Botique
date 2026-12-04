@@ -51,6 +51,11 @@ kill can leave a start without a terminal, which means `unknown`.
 | `configuration.setting_updated` | configuration owner | setting name and value type | configuration changed | never the value |
 | `migration.run_started`, `migration.check_finished`, `migration.apply_started`, `migration.apply_failed`, `migration.apply_finished` | migration runner | mode/version/filename/duration/outcome | deploy schema evidence | no DSN, SQL or params |
 
+Pollinations image HTTP failures include `status_code`. For HTTP 400 or 422 the
+adapter records `provider_error_kind` when it recognizes request validation,
+an upstream rejection, an unsupported parameter, or a content policy violation.
+Provider response messages and bodies stay out of these events.
+
 All exception events carry `error_id` and a scrubbed structured `exception`.
 Raw exception messages are suppressed; `message_length` and a bounded
 `message_fingerprint` retain correlation while type, stack and cause chain retain

@@ -853,7 +853,7 @@ async def test_real_search_direct_handoff_joins_notice(request_flow, monkeypatch
 
         monkeypatch.setattr("app.repos.memory_consent.private_data_lease", gated_lease)
     monkeypatch.setattr("app.repos.keys.get_available_gemini_key", AsyncMock(return_value=None))
-    monkeypatch.setattr(ai_search, "get_primary_provider", lambda: "gemini")
+    monkeypatch.setattr(ai_search, "get_primary_provider", AsyncMock(return_value="gemini"))
     text = "?synthetic question" if boundary == "qna_stop" else "??synthetic research"
     worker = await start_notice_at_boundary(flow, entered, text=text)
     await release_direct_output_after_notice(flow, worker, release)

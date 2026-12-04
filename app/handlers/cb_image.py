@@ -11,7 +11,6 @@ Navigation (no generation):
 State mutation (no generation):
     draw:set:model:<id>  — select a model, return to main menu
     draw:set:ar:<ratio>  — select an aspect ratio, return to main menu
-    draw:toggle:enhance  — toggle "Улучшить промпт" flag
 
 Prompt editing:
     draw:edit:prompt     — enter "awaiting_prompt" mode → user types next message
@@ -35,29 +34,22 @@ from telegram.ext import ContextTypes
 
 from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
+from app.handlers.cmd_image import (
+    _build_main_menu,
+    _build_models_menu,
+    _draw_model_callback_id,
+    _effective_draw_model,
+    _get_all_models,
+    _get_draw_state,
+)
+from app.i18n import t
 from app.providers.imagen_provider import SUPPORTED_ASPECT_RATIOS
+from app.runtime_settings.lifecycle import operation_snapshot
 from app.utils.metrics_middleware import MetricsMiddleware
 
 logger = logging.getLogger(__name__)
 
 _DRAW_STATE_KEY = "draw_state"
-
-
-def _get_draw_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
-    from app.config import settings
-
-    default_model = settings.POLLINATIONS_DEFAULT_IMAGE_MODEL
-    return (context.user_data or {}).get(
-        _DRAW_STATE_KEY,
-        {
-            "prompt": "",
-            "model": default_model,
-            "aspect_ratio": "1:1",
-            "enhance_prompt": True,
-            "awaiting_prompt": False,
-            "last_photo_msg": None,
-        },
-    )
 
 
 def _patch_draw_state(context: ContextTypes.DEFAULT_TYPE, **kwargs) -> dict:
@@ -67,24 +59,6 @@ def _patch_draw_state(context: ContextTypes.DEFAULT_TYPE, **kwargs) -> dict:
     if context.user_data is not None:
         context.user_data[_DRAW_STATE_KEY] = state
     return state
-
-
-def _all_valid_models() -> list[str]:
-    from app.handlers.cmd_image import _get_all_models
-
-    return _get_all_models()
-
-
-def _main_keyboard(state: dict) -> InlineKeyboardMarkup:
-    from app.handlers.cmd_image import _build_main_menu
-
-    return _build_main_menu(state)
-
-
-def _models_keyboard(state: dict) -> InlineKeyboardMarkup:
-    from app.handlers.cmd_image import _build_models_menu
-
-    return _build_models_menu(state)
 
 
 def _formats_keyboard(state: dict) -> InlineKeyboardMarkup:
@@ -139,6 +113,11 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if context.user_data is None:
         await query.answer()
         return
+    if query.data == "draw:toggle:enhance":
+        lang = (getattr(query.from_user, "language_code", None) or "ru").split("-")[0]
+        await query.answer(t("draw.enhance_removed", lang))
+        await _edit_markup(query, _build_main_menu(_get_draw_state(context), await operation_snapshot()))
+        return
     from app.handlers.interaction_work import begin_text_input_intent
 
     input_intent = None
@@ -159,21 +138,30 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     action = parts[1]
 
     state = _get_draw_state(context)
+    settings_snapshot = await operation_snapshot()
 
     if action == "nav":
         sub = parts[2] if len(parts) > 2 else "main"
         if sub == "models":
-            await _edit_markup(query, _models_keyboard(state))
+            await _edit_markup(query, _build_models_menu(state, settings_snapshot))
         elif sub == "formats":
             await _edit_markup(query, _formats_keyboard(state))
         else:
-            await _edit_markup(query, _main_keyboard(state))
+            await _edit_markup(query, _build_main_menu(state, settings_snapshot))
+        return
+
+    if action == "set" and parts[2:3] == ["model-default"]:
+        state = _patch_draw_state(context, model=None)
+        await _edit_markup(query, _build_main_menu(state, settings_snapshot))
         return
 
     if action == "set" and len(parts) > 3 and parts[2] == "model":
-        new_model = ":".join(parts[3:])
-        valid = _all_valid_models()
-        if new_model not in valid:
+        callback_id = ":".join(parts[3:])
+        new_model = next(
+            (model for model in _get_all_models(settings_snapshot) if _draw_model_callback_id(model) == callback_id),
+            None,
+        )
+        if new_model is None:
             await query.answer("⚠️ Модель недоступна.", show_alert=True)
             return
         if new_model == state.get("model"):
@@ -182,7 +170,7 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await query.answer(f"✅ Уже используется {_model_label(new_model)}")
             return
         state = _patch_draw_state(context, model=new_model)
-        await _edit_markup(query, _main_keyboard(state))
+        await _edit_markup(query, _build_main_menu(state, settings_snapshot))
         return
 
     if action == "set" and len(parts) > 3 and parts[2] == "ar":
@@ -194,15 +182,7 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await query.answer(f"✅ Уже используется {new_ar}")
             return
         state = _patch_draw_state(context, aspect_ratio=new_ar)
-        await _edit_markup(query, _main_keyboard(state))
-        return
-
-    if action == "toggle" and len(parts) > 2 and parts[2] == "enhance":
-        current = state.get("enhance_prompt", False)
-        state = _patch_draw_state(context, enhance_prompt=not current)
-        label = "✅ Улучшение промпта включено" if not current else "✨ Улучшение промпта выключено"
-        await query.answer(label)
-        await _edit_markup(query, _main_keyboard(state))
+        await _edit_markup(query, _build_main_menu(state, settings_snapshot))
         return
 
     if action == "edit" and len(parts) > 2 and parts[2] == "prompt":
@@ -247,10 +227,10 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         safe_limit = 400
         short = current_prompt[:safe_limit].strip() + ("..." if len(current_prompt) > safe_limit else "")
-        model_str = _model_label(state.get("model", ""))
+        model_str = _escape_md(_model_label(_effective_draw_model(state, settings_snapshot)))
         ar_str = state.get("aspect_ratio", "1:1")
         caption = f"🎨 *{_escape_md(short)}*\n_{model_str} · {ar_str}_"
-        await _edit_caption_and_markup(query, caption, _main_keyboard(state))
+        await _edit_caption_and_markup(query, caption, _build_main_menu(state, settings_snapshot))
         return
 
     if action in {"execute", "regen"}:
@@ -285,11 +265,8 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                             update=update,
                             context=context,
                             prompt=current_prompt,
-                            model=snapshot.get(
-                                "model", "flux" if action == "regen" else settings.POLLINATIONS_DEFAULT_IMAGE_MODEL
-                            ),
+                            model=snapshot.get("model"),
                             aspect_ratio=snapshot.get("aspect_ratio", "1:1"),
-                            enhance=snapshot.get("enhance_prompt", True),
                         )
             finally:
                 owner = asyncio.current_task()
@@ -306,9 +283,3 @@ async def draw_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     logger.warning("draw_callback: unknown action=%r data=%r", action, data)
-
-
-try:
-    from app.config import settings  # noqa: E402
-except ImportError:
-    pass

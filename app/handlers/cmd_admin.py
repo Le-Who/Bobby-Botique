@@ -1116,7 +1116,6 @@ async def set_inline_tabs_command(update: Update, context: ContextTypes.DEFAULT_
     )
 
 
-_VALID_PROVIDERS = frozenset({"opencode", "gemini", "freetheai"})
 _VALID_ON_OFF_VALUES = frozenset({"on", "off"})
 _VALID_DAILY_GAME_MODES = frozenset(
     {
@@ -1129,53 +1128,41 @@ _VALID_DAILY_GAME_MODES = frozenset(
 
 @admin_only
 async def set_provider_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Switch the PRIMARY_PROVIDER at runtime (no restart required).
+    """Set the same revisioned base provider used by the web panel."""
+    from app.runtime_settings import provider_routing, store
 
-    Usage: /set_provider <opencode|gemini|freetheai>
-
-    - ``opencode``: Route all requests through Opencode Go models first,
-      with automatic fallback to Gemini on key exhaustion.
-    - ``gemini``: Revert to Gemini-only mode; Opencode Go models are
-      still accessible via /model if explicitly selected.
-    - ``freetheai``: Route requests through FreeTheAI models.
-    """
     if update.message is None or update.effective_user is None:
         return
-    args = context.args or []
-    current_raw = await get_global_setting("primary_provider", settings.PRIMARY_PROVIDER)
-
-    if not args or args[0].lower() not in _VALID_PROVIDERS:
+    args = context.args or ()
+    requested = args[0].lower() if args else ""
+    snapshot = await store.get_snapshot(force=True)
+    if requested not in (*provider_routing.PROVIDERS, "reset"):
+        current, source = await provider_routing.base_provider(snapshot)
         await update.message.reply_text(
-            f"⚙️ <b>Текущий провайдер:</b> <code>{current_raw}</code>\n\n"
-            "Использование: <code>/set_provider &lt;opencode|gemini|freetheai&gt;</code>\n\n"
-            "📝 <b>Описание:</b>\n"
-            "• <code>opencode</code> — приоритет Opencode Go (с авто-фоллбэком на Gemini)\n"
-            "• <code>gemini</code>   — только Gemini (классический режим)\n"
-            "• <code>freetheai</code> — приоритет FreeTheAI\n\n"
-            "Смена вступает в силу немедленно без перезапуска.",
+            f"Базовый провайдер <code>{current}</code> ({source}).\n"
+            "<code>/set_provider &lt;gemini|opencode|openrouter|freetheai|reset&gt;</code>\n"
+            "Настройка действует для диалога и быстрого поиска, которые используют базовый маршрут.",
             parse_mode="HTML",
         )
         return
-
-    provider = args[0].lower()
-    await set_global_setting("primary_provider", provider)
-
-    from app.config import _invalidate_primary_provider_cache  # noqa: PLC0415
-
-    _invalidate_primary_provider_cache()
-
-    logging.info("Admin %s switched PRIMARY_PROVIDER → %s", update.effective_user.id, provider)
-
-    if provider == "opencode":
-        label = "🚀 Opencode Go (фоллбэк: Gemini)"
-    elif provider == "freetheai":
-        label = "🔮 FreeTheAI"
-    else:
-        label = "🔵 Gemini (классический режим)"
-
+    try:
+        saved = await provider_routing.save(
+            None if requested == "reset" else requested,
+            expected_revision=snapshot.revision,
+            actor="telegram_admin",
+        )
+    except store.RevisionConflict:
+        await update.message.reply_text(
+            "Настройки изменились в другой вкладке. Проверьте /set_provider и повторите команду."
+        )
+        return
+    except Exception:
+        await update.message.reply_text("Сохранение не подтверждено. Проверьте текущее значение через /set_provider.")
+        return
+    provider, _ = await provider_routing.base_provider(saved)
     await update.message.reply_text(
-        f"✅ <b>Провайдер переключён:</b> {label}\n"
-        "Все новые запросы будут маршрутизироваться через выбранный провайдер.",
+        f"Базовый провайдер <code>{provider}</code> сохранён. Ревизия {saved.revision}.\n"
+        "Настройка действует для диалога и быстрого поиска, которые используют базовый маршрут.",
         parse_mode="HTML",
     )
 

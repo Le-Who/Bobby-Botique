@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _PROCESS_READERS = {
     "resolve_process",
+    "resolve_policy_value",
     "execute_text_process",
     "run_gemini_override",
     "run_result_process",

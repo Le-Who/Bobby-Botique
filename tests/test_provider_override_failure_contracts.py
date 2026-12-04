@@ -182,7 +182,11 @@ async def test_pollinations_unreadable_override_stops_before_http(
     monkeypatch.setattr(pollinations.httpx, "AsyncClient", lambda **kwargs: client_type(transport=transport, **kwargs))
     provider = pollinations.PollinationsProvider()
     if consumer == "image":
-        result = await provider._generate_one_model("synthetic image prompt", model="flux")
+        from app.runtime_settings.lifecycle import runtime_settings_scope
+        from app.runtime_settings.store import SettingsSnapshot
+
+        async with runtime_settings_scope(SettingsSnapshot(0, {})):
+            result = await provider.generate("synthetic image prompt", model="flux")
         assert result.success is False
         assert result.error_message == "unauthorized"
         assert result.model_used == "flux"

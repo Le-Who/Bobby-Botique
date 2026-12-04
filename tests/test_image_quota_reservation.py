@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.providers import imagen_provider as images
+from app.runtime_settings.lifecycle import runtime_settings_scope
+from app.runtime_settings.store import SettingsSnapshot
 
 
 @pytest.mark.asyncio
@@ -84,3 +86,59 @@ async def test_unavailable_quota_store_is_not_reported_as_exhausted(monkeypatch,
     result = await images.ImagenProvider().generate("cat", user_id=user_id)
     assert result.error_message == "quota_unavailable"
     client.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_gemini_budget_caps_attempts_per_model_and_counts_one_user_operation(monkeypatch):
+    from app.repos import keys
+
+    monkeypatch.setattr("app.cache.redis_client", None)
+    monkeypatch.setattr(keys, "get_model_minute_limit", AsyncMock(return_value=None))
+    monkeypatch.setattr(images, "_KEY_DAY_BUCKET", {})
+    monkeypatch.setattr(images, "_USER_DAY_BUCKET", {})
+    monkeypatch.setattr(images.settings, "GEMINI_API_KEYS", ["test-key-one", "test-key-two"])
+    sent = []
+
+    def client_for(key):
+        async def create(*, model, **kwargs):
+            sent.append((key, model))
+            if model == "gemini-primary-image":
+                raise RuntimeError("synthetic overloaded")
+            return SimpleNamespace(output_image=SimpleNamespace(data="aW1hZ2U="))
+
+        return SimpleNamespace(aio=SimpleNamespace(interactions=SimpleNamespace(create=create)))
+
+    monkeypatch.setattr(images, "get_cached_genai_client", client_for)
+    snapshot = SettingsSnapshot(
+        12,
+        {
+            "budget:gemini-image": {"daily_per_key": 1, "daily_per_user": 1, "max_attempts_per_model": 1},
+            "process:image.gemini": {"models": ["gemini-primary-image", "gemini-reserve-image"]},
+        },
+    )
+    provider = images.ImagenProvider()
+    async with runtime_settings_scope(snapshot):
+        result = await provider.generate("A penguin", user_id=123)
+        assert result.success and result.model_used == "gemini-reserve-image"
+        assert (await provider.generate("A penguin", user_id=123)).error_message == "user_daily_limit"
+        assert (await provider.generate("A penguin", user_id=124)).error_message == "quota_exhausted"
+    assert sent == [("test-key-one", "gemini-primary-image"), ("test-key-two", "gemini-reserve-image")]
+    assert await images._get_key_usage("test-key-one") == 1
+    assert await images._get_key_usage("test-key-two") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "error"), [("daily_per_key", "quota_exhausted"), ("max_attempts_per_model", "image_attempts_disabled")]
+)
+async def test_gemini_budget_zero_stops_inherited_route_before_reservation(monkeypatch, field, error):
+    monkeypatch.setattr(images.settings, "GEMINI_API_KEYS", ["test-key"])
+    reserve = AsyncMock()
+    monkeypatch.setattr(images, "_consume_user_daily_quota", reserve)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(images, "get_cached_genai_client", dispatch)
+    async with runtime_settings_scope(SettingsSnapshot(3, {"budget:gemini-image": {field: 0}})):
+        result = await images.ImagenProvider().generate("A penguin", user_id=1)
+    assert result.error_message == error
+    reserve.assert_not_awaited()
+    dispatch.assert_not_called()

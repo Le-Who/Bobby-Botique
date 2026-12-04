@@ -471,7 +471,10 @@ const CrocModule = (() => {
 
   async function regenerate(date, diff) {
     const model = document.getElementById(`croc-model-${date}-${diff}`)?.value;
-    return runCrocJob({kind:'croc.regenerate_image',date,difficulty:diff,mode:'replace',model,
+    const savedModel = currentPuzzles.find(puzzle => puzzle.date === date && puzzle.difficulty === diff)?.image_model;
+    const selected = imageModels.find(item => item.id === model);
+    const changed = model && model !== savedModel && !selected?.aliases?.includes(savedModel);
+    return runCrocJob({kind:'croc.regenerate_image',date,difficulty:diff,mode:'replace',...(changed ? {model} : {}),
       expected_revision:revisionFor(date,diff)}, document.getElementById(`croc-regen-${date}-${diff}`));
   }
 

@@ -72,7 +72,7 @@ async def test_draw_execution_owns_one_completed_operation(monkeypatch, collecto
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rejected", ["busy", "empty", "menu"])
-async def test_draw_rejection_or_navigation_does_not_count_a_request(monkeypatch, collector, rejected):
+async def test_draw_rejection_or_navigation_does_not_count_a_request(collector, rejected):
     from app import state
     from app.handlers import cb_image
 
@@ -84,7 +84,6 @@ async def test_draw_rejection_or_navigation_does_not_count_a_request(monkeypatch
         edit_message_reply_markup=AsyncMock(),
     )
     context = SimpleNamespace(user_data={"draw_state": {"prompt": "" if rejected == "empty" else "Synthetic image"}})
-    monkeypatch.setattr(cb_image, "_main_keyboard", lambda value: None)
     if rejected == "busy":
         state.get_user_state(42).is_processing = True
     await cb_image.draw_callback(SimpleNamespace(callback_query=query), context)

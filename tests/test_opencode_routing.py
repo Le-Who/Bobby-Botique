@@ -5,7 +5,6 @@ Coverage:
 - get_provider_for_model() factory routing
 - OpencodeGoProvider URL/headers/model stripping
 - JINA search_for_grounding() happy path and error fallback
-- get_primary_provider() and _invalidate_primary_provider_cache()
 - ProviderRouter multimodal guard — Opencode vision pass-through
 - _pick_transient_fallback_model() for Opencode models
 - /set_provider routing in admin command (unit)
@@ -368,30 +367,6 @@ class TestJinaSearch:
             result = await search_for_grounding("my query")
 
         assert "example.com" in result
-
-
-class TestPrimaryProviderConfig:
-    def test_default_returns_opencode(self):
-        from app.config import get_primary_provider
-
-        provider = get_primary_provider()
-        assert provider in {"opencode", "gemini", "openrouter"}
-
-    def test_invalidate_clears_cache(self):
-        from app import config as cfg
-
-        cfg._primary_provider_cache = "opencode"
-        assert cfg._primary_provider_cache == "opencode"
-
-        cfg._invalidate_primary_provider_cache()
-        assert cfg._primary_provider_cache is None
-
-    def test_cache_persists_across_calls(self):
-        from app import config as cfg
-
-        cfg._primary_provider_cache = "gemini"
-        provider = cfg.get_primary_provider()
-        assert provider == "gemini"
 
 
 class TestPickTransientFallbackModel:

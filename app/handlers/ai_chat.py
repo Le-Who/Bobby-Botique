@@ -20,6 +20,7 @@ from app.i18n import detect_language, t
 from app.observability.events import emit
 from app.prompt_registry import get_registry
 from app.repos.chats import ensure_chat_generation, update_user_chat
+from app.runtime_settings.lifecycle import runtime_settings_scope
 from app.utils.chat_actions import send_chat_action
 from app.utils.formatting import TelegramFormatter
 from app.utils.heartbeat import retire_heartbeat
@@ -238,6 +239,7 @@ def _store_memory_in_background(
         pass
 
 
+@runtime_settings_scope()
 async def _handle_regular_chat(
     placeholder_message: Message,
     user_id: int,
@@ -274,7 +276,8 @@ async def _handle_regular_chat(
     model_for_this_request = model_override or chat_state.model
     from app.process_policies import resolve_process
     from app.runtime_settings.lifecycle import operation_snapshot
-    from app.runtime_settings.live_routes import active_provider
+    from app.runtime_settings.live_routes import active_provider, effective_policy_value
+    from app.runtime_settings.provider_routing import base_provider, chat_model, configured
 
     snapshot = await operation_snapshot()
     process_id = "chat"
@@ -286,6 +289,17 @@ async def _handle_regular_chat(
         route_reason = complexity.reason_code
         if complexity.is_complex:
             process_id = "chat.complex"
+    inherited_provider = (
+        model_override is None
+        and model_for_this_request == chat_model("gemini")
+        and effective_policy_value(process_id, snapshot) is None
+    )
+    use_gemini_only = False
+    if inherited_provider:
+        provider, _ = await base_provider(snapshot)
+        selected_provider = provider if configured(provider) else "gemini"
+        model_for_this_request = chat_model(selected_provider)
+        use_gemini_only = selected_provider == "gemini"
     if process_id == "chat.complex":
         process_policy = await resolve_process("chat.complex", (model_for_this_request,))
     else:
@@ -332,8 +346,17 @@ async def _handle_regular_chat(
         model_used = process_policy.models[0]
         key_data, _, _ = await AgentRequestUseCase().resolve_exact_ai_request(model_used)
         resolution = "configured"
+    elif use_gemini_only:
+        key_data, model_used, resolution = await _resolve_ai_request(model_for_this_request, use_openrouter=False)
     else:
         key_data, model_used, resolution = await _resolve_ai_request(model_for_this_request)
+        if (
+            inherited_provider
+            and model_for_this_request != chat_model("gemini")
+            and resolution in {"no_keys", "all_exhausted"}
+        ):
+            model_for_this_request = chat_model("gemini")
+            key_data, model_used, resolution = await _resolve_ai_request(model_for_this_request, use_openrouter=False)
 
     if resolution in ("all_exhausted", "decryption_failed"):
         from app.utils.metrics_middleware import mark_operation_failed

@@ -387,9 +387,9 @@ and does not consume this ADC file.
 
 | Variable | Required | Format / Example | Default | Notes |
 |---|---|---|---|---|
-| `OPENCODE_API_KEYS` | ⚙️ | `sk-abc,sk-xyz` | `[]` | Comma-separated Opencode Go API keys. When set and `PRIMARY_PROVIDER=opencode`, routes standard chat/search/inline through `opencode.ai/zen/go/v1` using Bearer auth. Key rotation works identically to Gemini keys. |
+| `OPENCODE_API_KEYS` | ⚙️ | `sk-abc,sk-xyz` | `[]` | Comma-separated Opencode Go API keys. The Opencode Go base provider uses this pool for inherited chat and quick search. An explicit Opencode Go model can also use the pool. |
 | `OPENCODE_AVAILABLE_MODELS` | ⚙️ | `opencode-go/minimax-m2.7,opencode-go/qwen3.5-plus` | Role-model defaults | Exact, ordered Opencode list shown in `/model`. Use `none` for an intentionally empty list. |
-| `PRIMARY_PROVIDER` | ⚙️ | `opencode` / `gemini` / `openrouter` / `freetheai` | `opencode` | Legacy default provider selection; persisted `/set_provider` overrides take precedence. The live-answer profile in `/controls` pins all covered processes, including existing users, independently of their saved model. Use that profile for a complete OpenAI/Gemini switch. |
+| `PRIMARY_PROVIDER` | ⚙️ | `opencode` / `gemini` / `openrouter` / `freetheai` | `opencode` | Base provider for inherited chat and quick search. `/controls#processes` and `/set_provider` share a revisioned override. The OpenAI and Gemini profiles apply their own process routes. |
 | `OPENAI_API_KEYS` | ⚙️ | `synthetic-key-one,synthetic-key-two` | `[]` | Direct OpenAI credentials, separate from OpenRouter; comma-separated pool with rotation. `OPENAI_API_KEY` is the local single-key fallback when the pool is empty. Deployment forwards `OPENAI_API_KEYS`. |
 | `OPENAI_AVAILABLE_MODELS` | ⚙️ | `openai-direct/gpt-6-luna,openai-direct/gpt-6.1-terra` | Luna + Terra | Exact ordered direct-OpenAI catalog. `none` keeps an intentionally empty selector catalog without disabling internal process routes. `openai/…` retains its existing OpenRouter meaning. |
 | `OPENAI_DEFAULT_MODEL` | ⚙️ | `openai-direct/gpt-6.1-terra` | `openai-direct/gpt-6.1-terra` | Initial OpenAI profile for document/image and other live answers. Ordinary chat/search use Luna Flex, complex chat uses Terra Flex, and Crocodile judgement uses Luna Standard. Role overrides also accept bare IDs; saved dashboard plans take precedence. |
@@ -455,22 +455,19 @@ deployed Secret.
 
 | Variable | Required | Format / Example | Default | Notes |
 |---|---|---|---|---|
-| `AGENTIC_MODEL` | ⚙️ | Gemini model ID | `""` (falls back to `RESEARCH_MODEL`) | Used when neither a handler model override nor the current chat model is set. It does not override an explicit chat selection. |
-| `AGENTIC_MAX_ITERATIONS` | ⚙️ | `5`—`15` | `5` | Maximum research loop cycles before the agent is forced to synthesize an answer. Each iteration = one round of query → search → read → reflect. Higher = deeper research, higher API cost. |
+| `AGENTIC_MODEL` | ⚙️ | Gemini model ID | `""` (falls back to `RESEARCH_MODEL`) | Baseline Gemini research model for chat using `DEFAULT_MODEL` or a model that cannot run Gemini research. A Gemini request override or individual Gemini chat model takes precedence unless an explicit research process policy applies. |
+| `AGENTIC_MAX_ITERATIONS` | ⚙️ | `5`–`15` | `5` | Shared cap on research iterations across model attempts. The agent can synthesize one answer after reaching the research cap. |
 | `AGENTIC_MAX_PAGES` | ⚙️ | `3`—`10` | `3` | Shared admission limit on `read_page` across the research fallback-chain. Slots are reserved before a batch executes. |
 | `AGENTIC_MAX_TOKENS` | ⚙️ | `100000`—`500000` | `100000` | Known usage plus reservations for missing usage gate the next iteration/fallback. An admitted call and final synthesis may overshoot; not a billing ceiling. |
-| `AGENTIC_TIMEOUT_SECONDS` | ⚙️ | `90`—`300` | `90` | Shared cooperative async deadline for research attempts/tools/fallback, with `min(15 seconds, timeout / 6)` reserved for synthesis. Cleanup may add time; initial key lookup and final Telegram delivery are outside the interval. |
+| `AGENTIC_TIMEOUT_SECONDS` | ⚙️ | `90`–`300` | `90` | Shared cooperative async deadline for key lookup, research tools and model attempts. `min(15 seconds, timeout / 6)` is reserved for synthesis. Telegram delivery follows research. |
 | `AGENTIC_PAGE_CONTENT_LIMIT` | ⚙️ | `4096`—`16384` | `8192` | Maximum characters extracted from each web page before truncation. Higher = more context per page, more LLM tokens consumed. |
 | `ADAPTIVE_THINKING_ENABLED` | ⚙️ | `true` / `false` | `true` | Enables the Gemini chat thinking resolver: explicit user level/off, then model-specific defaults, then the heuristic classifier. OpenAI uses administrator reasoning or the model default; automatic complex-chat routing is separate. |
 
-The agentic loop in `app/core/agentic.py` uses the Gemini SDK directly. Its handler
-chooses `model_override` → `chat_state.model` → `AGENTIC_MODEL` → `RESEARCH_MODEL`;
-selection alone does not guarantee that a model has a usable Gemini key/capability.
-The handler shares one budget across at most three agent runs. Missing usage
-reserves 4,000 tokens per call for admission and is reported as uncertain, never
-as confirmed spend. A synthesized answer after a cutoff carries a visible limit
-notice. Ordinary
-provider-routed chat/search and specialized research execution have distinct paths.
+The agentic loop in `app/core/agentic.py` uses the Gemini SDK directly. The
+research process route and the **Бюджет агентного исследования** card are in
+`/controls#processes`. One budget covers at most three attempts. Missing usage
+reserves 4,000 tokens per call for admission and produces an uncertain estimate.
+A synthesized answer after a cutoff carries a visible limit notice.
 
 ---
 
@@ -480,6 +477,7 @@ provider-routed chat/search and specialized research execution have distinct pat
 |---|---|---|---|---|
 | `DAILY_LIMITS` | ⚙️ | JSON model-to-limit map or comma-separated `model:limit` entries | Model-specific map in `app/config.py` | Local Gemini RPD budgets per key and model, reserved atomically in PostgreSQL before dispatch, including TTS. Reset at midnight Pacific Time. Admin model-limit overrides take precedence; models without a configured cap still accumulate usage. |
 | `MAX_CONCURRENT_HEAVY_REQUESTS` | ⚙️ | `4`—`32` | `4` | Global asyncio semaphore limiting simultaneously active LLM/TTS requests. Backed by Redis for multi-replica safety. Tune against measured load, provider quota and memory limits. |
+| `MAX_CONCURRENT_HEAVY_CALLBACKS` | ⚙️ | `1`–`128` | `4` | Per-process limit for AI and voice callbacks that share the heavy callback gate. The admin controls can override this limit at runtime. |
 | `MAX_CONCURRENT_ULTRA_HEAVY_REQUESTS` | ⚙️ | `1`—`8` | `1` | Separate semaphore for agentic research (`??`) sessions. These are memory-intensive due to iterative context accumulation. Tune against measured resource use. |
 | `LRU_STATE_CACHE_SIZE` | ⚙️ | `1000`—`50000` | `1000` | Maximum number of `UserState` objects held in the in-process LRU cache. Tune from measured state size and cache misses. |
 | `DB_POOL_MIN_SIZE` | ⚙️ | `2`—`10` | `2` | See Database section. |
@@ -562,9 +560,8 @@ repository. A runtime setting is not automatically forwarded by the VPS workflow
 for example, `INLINE_MODEL`, `OPENCODE_URL_SELECTION_MODEL`,
 `WEBHOOK_MAX_CONNECTIONS` and `UPDATE_QUEUE_MAXSIZE` are loaded by code but are not
 currently passed through that workflow. Adding a GitHub Secret alone does not
-activate them. Conversely, legacy `USE_OPENROUTER` and
-`MAX_CONCURRENT_HEAVY_CALLBACKS` are forwarded but not loaded by `load_settings()`;
-the latter currently uses the handler's fallback of 4. Provider selection uses
+activate them. The workflow still forwards legacy `USE_OPENROUTER`.
+Provider selection uses
 `PRIMARY_PROVIDER` and its persisted override. See the [audit](docs/documentation-audit-2026-09-20.md).
 
 ---

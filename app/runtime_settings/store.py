@@ -23,6 +23,9 @@ from app.utils.json_compat import json
 _KEY = "runtime_controls:v1"
 _PREFIXES = (
     "audio:",
+    "budget:",
+    "image:",
+    "inline_cover:",
     "process:",
     "prompt:",
     "model_limit:",

@@ -27,10 +27,9 @@ import asyncio
 from telegram.ext import Application, CallbackQueryHandler
 
 from app import state
-from app.config import settings
+from app.handlers.callback_capacity import HeavyCallbackSlots
 
-_HEAVY_CALLBACK_LIMIT = max(1, int(getattr(settings, "MAX_CONCURRENT_HEAVY_CALLBACKS", 4)))
-_HEAVY_CALLBACK_SEMAPHORE = asyncio.Semaphore(_HEAVY_CALLBACK_LIMIT)
+_HEAVY_CALLBACK_SEMAPHORE = HeavyCallbackSlots()
 
 _background_tasks: set = set()
 

@@ -71,16 +71,18 @@ async def test_elevenlabs_restarts_whole_message_with_next_model(monkeypatch):
 @pytest.mark.asyncio
 async def test_terminal_image_failure_does_not_try_paid_reserve(monkeypatch):
     from app.providers.pollinations import PollinationsProvider, PollinationsResult
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+    from app.runtime_settings.store import SettingsSnapshot
 
-    monkeypatch.setattr(
-        result_execution,
-        "resolve_process",
-        AsyncMock(return_value=ResolvedPolicy(("flux", "reserve"), "sequential", True, 7)),
+    snapshot = SettingsSnapshot(
+        7,
+        {"process:image.pollinations": {"models": ["flux", "reserve"]}},
     )
     provider = PollinationsProvider()
     execute = AsyncMock(return_value=PollinationsResult(False, error_message="unauthorized"))
     monkeypatch.setattr(provider, "_generate_one_model", execute)
-    assert not (await provider.generate("cat")).success
+    async with runtime_settings_scope(snapshot):
+        assert not (await provider.generate("cat", preset="img_turbo")).success
     execute.assert_awaited_once()
 
 
@@ -143,10 +145,12 @@ async def test_gemini_image_chain_has_one_deadline(monkeypatch):
         AsyncMock(return_value=ResolvedPolicy(("gemini-first-image", "gemini-second-image"), "sequential", True, 1)),
     )
     monkeypatch.setattr(images.settings, "IMAGE_GEN_TIMEOUT", 0.01)
+    monkeypatch.setattr(images.settings, "GEMINI_API_KEYS", ["test-key"])
+    monkeypatch.setattr(images, "_reserve_generation_usage", AsyncMock(return_value=True))
     attempted = []
     stopped = asyncio.Event()
 
-    async def execute(prompt, model, *args, **kwargs):
+    async def execute(*, model, **kwargs):
         attempted.append(model)
         try:
             await asyncio.Event().wait()
@@ -154,7 +158,8 @@ async def test_gemini_image_chain_has_one_deadline(monkeypatch):
             stopped.set()
 
     provider = images.ImagenProvider()
-    monkeypatch.setattr(provider, "_generate_one_model", execute)
+    client = SimpleNamespace(aio=SimpleNamespace(interactions=SimpleNamespace(create=execute)))
+    monkeypatch.setattr(images, "get_cached_genai_client", lambda _key: client)
     assert (await provider.generate("cat")).error_message == "timeout"
     assert attempted == ["gemini-first-image"]
     assert stopped.is_set()

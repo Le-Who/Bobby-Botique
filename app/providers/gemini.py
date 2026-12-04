@@ -383,6 +383,19 @@ def get_vertex_live_client() -> genai.Client | None:
     return _vertex_live_client
 
 
+def vertex_live_readiness() -> str:
+    if not getattr(settings, "VERTEX_LIVE_ENABLED", False):
+        return "disabled"
+    if _vertex_live_client_initialized:
+        return "client_ready" if _vertex_live_client is not None else "client_unavailable"
+    if not getattr(settings, "VERTEX_AI_PROJECT", ""):
+        return "configuration_missing"
+    credentials_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    if credentials_path and not os.access(credentials_path, os.R_OK):
+        return "configuration_missing"
+    return "configured"
+
+
 class GeminiProvider(BaseAIProvider):
     """Google Gemini AI provider — self-contained execution logic."""
 

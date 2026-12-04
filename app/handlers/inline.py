@@ -16,12 +16,9 @@ Flow:
        d) Converts the Markdown response to Telegram HTML and edits the inline
           placeholder message in-place using ``bot.edit_message_text(inline_message_id=…)``.
 
-Image intent routing (5 modes, auto-selected):
-  ⚡ Турбо     (zimage)      — fast, high-quality, general use
-  🧠 Умный    (gptimage)    — GPT Image 1, prompt auto-enhanced by model
-  🎨 Арт      (qwen-image)  — Qwen stylized / avatars
-  🅰️ Мем/Текст (wan-image)  — auto-routed when quoted text detected in prompt
-  🪄 Изменить фото (klein)  — auto-routed by image editing intent keywords
+Image requests offer Turbo, Smart, Art, and Meme presets. Quoted text puts Meme
+first, and editing keywords select the Edit preset. Model choices come from the
+Pollinations runtime settings.
 
 Prerequisites (one-time BotFather setup):
   - ``/setinline``         — enable inline mode; set placeholder text.
@@ -61,6 +58,9 @@ from app.metrics import metrics_collector
 from app.observability.content import content_fields
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
 from app.repos.settings_repo import get_global_setting
+from app.runtime_settings.inline_covers import PRESETS as IMAGE_COVER_PRESETS
+from app.runtime_settings.inline_covers import resolve_photos
+from app.runtime_settings.lifecycle import operation_snapshot
 from app.tarot import SpreadType
 from app.utils.api_logger import api_logger
 from app.utils.metrics_middleware import MetricsMiddleware
@@ -150,36 +150,8 @@ _IMAGE_EDIT_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_IMAGE_MODELS_IDS: list[tuple[str, str]] = [
-    ("img_turbo", "zimage"),
-    ("img_smart", "gptimage"),
-    ("img_art", "qwen-image"),
-    ("img_meme", "wan-image"),
-]
-
-
-def _get_image_models(lang: str) -> list[tuple[str, str, str]]:
-    return [
-        ("img_turbo", t("inline.img_turbo", lang), "zimage"),
-        ("img_smart", t("inline.img_smart", lang), "gptimage"),
-        ("img_art", t("inline.img_art", lang), "qwen-image"),
-        ("img_meme", t("inline.img_meme", lang), "wan-image"),
-    ]
-
-
-_IMG_KLEIN_ID = "img_edit"
-_IMG_KLEIN_MODEL = "klein"
-
-_PLACEHOLDER_STYLES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], str]] = {
-    "img_turbo": ((13, 17, 23), (88, 166, 255), "⚡ Turbo"),
-    "img_smart": ((13, 43, 13), (0, 230, 118), "🤖 Smart"),
-    "img_art": ((26, 13, 46), (204, 119, 255), "🎨 Art"),
-    "img_meme": ((43, 21, 0), (255, 170, 0), "🅰️ Meme"),
-    _IMG_KLEIN_ID: ((26, 26, 13), (255, 224, 102), "🪄 Edit"),
-}
-
-_placeholder_file_ids: dict[str, str] = {}
-
+_IMAGE_PRESET_IDS = ("img_turbo", "img_smart", "img_art", "img_meme")
+_IMG_EDIT_ID = "img_edit"
 
 _BOARD_PREFIX_RE = re.compile(r"^(?:доска|board|трекер)\s*:\s*", re.IGNORECASE)
 
@@ -217,90 +189,6 @@ _MODEL_EMOJI: dict[str, str] = {
 
 def _get_model_emoji(model: str) -> str:
     return _MODEL_EMOJI.get(model, "🎨")
-
-
-_placeholder_mint_lock = asyncio.Lock()
-
-
-async def _ensure_placeholders(bot) -> None:
-    """Mint file_ids for placeholder images on first inline query.
-
-    Generates small colored JPEGs via Pillow (no network fetch), uploads each
-    to the admin chat to capture a stable Telegram ``file_id``, then deletes
-    the temporary messages.  Subsequent calls are no-ops.
-    """
-    if _placeholder_file_ids:
-        return
-
-    async with _placeholder_mint_lock:
-        if _placeholder_file_ids:
-            return
-
-        from PIL import Image, ImageDraw, ImageFont
-
-        all_ids = [m[0] for m in _IMAGE_MODELS_IDS] + [_IMG_KLEIN_ID]
-
-        pending: list[tuple[str, io.BytesIO]] = []
-        for result_id in all_ids:
-            style = _PLACEHOLDER_STYLES.get(result_id)
-            if not style:
-                continue
-            bg_rgb, fg_rgb, label = style
-
-            W, H = 800, 450
-            img = Image.new("RGB", (W, H), bg_rgb)
-            draw = ImageDraw.Draw(img)
-
-            try:
-                font_large = ImageFont.load_default(size=56)
-                font_small = ImageFont.load_default(size=28)
-            except TypeError:
-                font_large = ImageFont.load_default()
-                font_small = font_large
-
-            hint_line = "⏳ Генерация…"
-
-            bb1 = draw.textbbox((0, 0), label, font=font_large)
-            tw1, th1 = bb1[2] - bb1[0], bb1[3] - bb1[1]
-            bb2 = draw.textbbox((0, 0), hint_line, font=font_small)
-            tw2, th2 = bb2[2] - bb2[0], bb2[3] - bb2[1]
-
-            gap = 18
-            total_h = th1 + gap + th2
-            y1 = (H - total_h) / 2
-            y2 = y1 + th1 + gap
-
-            draw.text(((W - tw1) / 2, y1), label, fill=fg_rgb, font=font_large)
-            dim_fg = tuple(max(0, c - 60) for c in fg_rgb)
-            draw.text(((W - tw2) / 2, y2), hint_line, fill=dim_fg, font=font_small)
-
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=75)
-            buf.seek(0)
-            pending.append((result_id, buf))
-
-        async def _mint_one(result_id: str, buf: io.BytesIO) -> None:
-            try:
-                msg = await bot.send_photo(
-                    chat_id=settings.ADMIN_ID,
-                    photo=InputFile(buf, filename=f"{result_id}.jpg"),
-                )
-                _placeholder_file_ids[result_id] = msg.photo[-1].file_id
-                with contextlib.suppress(Exception):
-                    await bot.delete_message(
-                        chat_id=settings.ADMIN_ID,
-                        message_id=msg.message_id,
-                    )
-            except Exception:
-                logging.exception("Failed to mint placeholder file_id for %s", result_id)
-
-        await asyncio.gather(*[_mint_one(rid, buf) for rid, buf in pending])
-
-        logging.info(
-            "Minted %d/%d inline placeholder file_ids",
-            len(_placeholder_file_ids),
-            len(all_ids),
-        )
 
 
 _TABS_TTL_S = 600.0
@@ -584,42 +472,54 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
         has_quoted_text = parsed["has_quoted_text"]
         has_edit_intent = parsed["has_edit_intent"]
 
+        routed_presets: tuple[str, ...]
         if has_edit_intent:
-            routed_models: list[tuple[str, str, str]] = [(_IMG_KLEIN_ID, t("inline.img_edit", lang), _IMG_KLEIN_MODEL)]
+            routed_presets = (_IMG_EDIT_ID,)
             auto_hint = t("inline.img_edit_hint", lang)
         elif has_quoted_text:
-            models_for_lang = _get_image_models(lang)
-            meme_entry = next((m for m in models_for_lang if m[0] == "img_meme"), None)
-            rest = [m for m in models_for_lang if m[0] != "img_meme"]
-            routed_models = ([meme_entry] if meme_entry else []) + rest
+            routed_presets = ("img_meme", *(preset for preset in _IMAGE_PRESET_IDS if preset != "img_meme"))
             auto_hint = t("inline.img_meme_hint", lang)
         else:
-            routed_models = _get_image_models(lang)
+            routed_presets = _IMAGE_PRESET_IDS
             auto_hint = ""
 
-        await _ensure_placeholders(context.bot)
+        def photo_results(file_ids: dict[str, str]) -> list[InlineQueryResultCachedPhoto]:
+            return [
+                InlineQueryResultCachedPhoto(
+                    id=result_id,
+                    photo_file_id=file_ids[result_id],
+                    title=t(f"inline.{result_id}", lang),
+                    description=(f"{auto_hint} · {stripped_prompt[:70]}" if auto_hint else stripped_prompt[:100]),
+                    caption=(
+                        t("inline.img_caption", lang, prompt=_html.escape(stripped_prompt[:200]))
+                        + (f"\n<i>{_html.escape(auto_hint)}</i>" if auto_hint else "")
+                        + "\n"
+                        + t("inline.loading", lang)
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=_get_loading_keyboard(lang),
+                )
+                for result_id in routed_presets
+                if result_id in file_ids
+            ]
 
-        results_img = [
-            InlineQueryResultCachedPhoto(
-                id=result_id,
-                photo_file_id=_placeholder_file_ids.get(result_id, ""),
-                title=title,
-                description=(f"{auto_hint} · {stripped_prompt[:70]}" if auto_hint else stripped_prompt[:100]),
-                caption=(
-                    t("inline.img_caption", lang, prompt=_html.escape(stripped_prompt[:200]))
-                    + (f"\n<i>{_html.escape(auto_hint)}</i>" if auto_hint else "")
-                    + "\n"
-                    + t("inline.loading", lang)
-                ),
-                parse_mode="HTML",
-                reply_markup=_get_loading_keyboard(lang),
-            )
-            for result_id, title, _ in routed_models
-            if result_id in _placeholder_file_ids
-        ]
-        if not results_img:
-            logging.error("No placeholder file_ids minted — cannot serve inline image results")
-        await query.answer(results_img, cache_time=0, is_personal=True)
+        snapshot = await operation_snapshot()
+        file_ids = await resolve_photos(context.bot, routed_presets, snapshot)
+        try:
+            await query.answer(photo_results(file_ids), cache_time=0, is_personal=True)
+        except BadRequest as error:
+            if not any(
+                marker in str(error).lower()
+                for marker in (
+                    "wrong file identifier",
+                    "wrong remote file identifier",
+                    "file_reference_expired",
+                    "file reference expired",
+                )
+            ):
+                raise
+            fallback = await resolve_photos(context.bot, routed_presets, snapshot, builtin_only=True)
+            await query.answer(photo_results(fallback), cache_time=0, is_personal=True)
         return
 
     if _BOARD_PREFIX_RE.match(user_query):
@@ -883,22 +783,17 @@ async def handle_chosen_inline_result(update: Update, context: ContextTypes.DEFA
         return
 
     if result_id.startswith("img_"):
-        all_known_models = _IMAGE_MODELS_IDS + [(_IMG_KLEIN_ID, _IMG_KLEIN_MODEL)]
-        prov_model = next(
-            (entry[1] for entry in all_known_models if entry[0] == result_id),
-            "zimage",
-        )
+        preset = result_id if result_id in IMAGE_COVER_PRESETS else "img_turbo"
         parsed = parse_inline_query(user_query)
         prompt = parsed.get("stripped_prompt", user_query)
-        enhance_prompt = result_id == "img_smart"
         get_task_manager().submit(
             _generate_and_swap_media(
                 bot=context.bot,
                 inline_message_id=inline_message_id,
                 prompt=prompt,
-                model=prov_model,
+                preset=preset,
                 user_id=user_id,
-                enhance_prompt=enhance_prompt,
+                lang=_get_lang(chosen),
             )
         )
         return
@@ -966,23 +861,23 @@ async def _generate_and_swap_media(
     bot,
     inline_message_id: str,
     prompt: str,
-    model: str,
+    preset: str,
     user_id: int | None,
-    enhance_prompt: bool = False,
+    *,
+    lang: str = "ru",
 ) -> None:
     """Own one admitted inline image operation through generation and delivery."""
     async with MetricsMiddleware("inline_image", user_id=user_id) as operation:
-        operation.success = await _generate_and_swap_media_impl(
-            bot, inline_message_id, prompt, model, enhance_prompt=enhance_prompt
-        )
+        operation.success = await _generate_and_swap_media_impl(bot, inline_message_id, prompt, preset, lang=lang)
 
 
 async def _generate_and_swap_media_impl(
     bot,
     inline_message_id: str,
     prompt: str,
-    model: str,
-    enhance_prompt: bool = False,
+    preset: str,
+    *,
+    lang: str = "ru",
 ) -> bool:
     """Generate an image via Pollinations and swap the inline placeholder photo.
 
@@ -1000,21 +895,30 @@ async def _generate_and_swap_media_impl(
 
     from app.config import settings as _settings
     from app.providers.pollinations import get_pollinations_provider
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+    from app.runtime_settings.pollinations_images import get_inline_image_model
 
     _gen_start = time.monotonic()
     provider = get_pollinations_provider()
+    model = ""
 
     try:
-        result = await provider.generate(prompt=prompt, model=model, seed=-1, enhance=enhance_prompt)
+        async with runtime_settings_scope(await operation_snapshot()):
+            model = await get_inline_image_model(preset)
+            result = await provider.generate(prompt=prompt, model=model, seed=-1, preset=preset)
     except Exception as exc:
-        logging.error("Inline image: generation exception: %s", exc, exc_info=True)
+        logging.error("Inline image: generation exception (%s)", type(exc).__name__, exc_info=True)
         result = None
 
     elapsed = time.monotonic() - _gen_start
+    actual_model = (result.model_used or model) if result else model
 
     if result and result.success and result.images:
         image_bytes = result.images[0]
-        caption = f"🎨 <b>{_html.escape(prompt[:200])}</b>\n<i>{_get_model_emoji(model)} {model} • {elapsed:.1f}s</i>"
+        caption = (
+            f"🎨 <b>{_html.escape(prompt[:200])}</b>\n"
+            f"<i>{_get_model_emoji(actual_model)} {_html.escape(actual_model)} • {elapsed:.1f}s</i>"
+        )
 
         file_id: str | None = None
         temp_msg = None
@@ -1055,7 +959,7 @@ async def _generate_and_swap_media_impl(
                 extra={
                     "_event_name": "image.delivery_finished",
                     "duration_ms": round(elapsed * 1000, 2),
-                    "model": model,
+                    "model": actual_model,
                     "outcome": "succeeded",
                     **content_fields("image_prompt", prompt, sensitive=True, subsystem="inline"),
                 },
@@ -1075,18 +979,26 @@ async def _generate_and_swap_media_impl(
             extra={
                 "_event_name": "image.generation_finished",
                 "outcome": "failed",
+                "model": actual_model or None,
                 "error_summary": err_msg,
                 **content_fields("image_prompt", prompt, sensitive=True, subsystem="inline"),
             },
         )
+        match err_msg:
+            case "safety_blocked":
+                caption = t("inline.img_safety_blocked", lang)
+            case "http_400":
+                caption = t("inline.img_request_rejected", lang)
+            case "pollinations_quota_exhausted":
+                caption = t("inline.img_quota_exhausted", lang)
+            case "pollinations_quota_unavailable":
+                caption = t("inline.img_quota_unavailable", lang)
+            case _:
+                caption = t("inline.img_generation_error", lang, error=_html.escape(err_msg))
         with contextlib.suppress(Exception):
             await bot.edit_message_caption(
                 inline_message_id=inline_message_id,
-                caption=(
-                    f"❌ <b>Не удалось сгенерировать изображение.</b>\n"
-                    f"<code>{_html.escape(err_msg)}</code>\n\n"
-                    "Попробуйте другой запрос или модель."
-                ),
+                caption=caption,
                 parse_mode="HTML",
             )
     return False

@@ -408,6 +408,7 @@ class Settings(BaseModel):
     ALERT_COOLDOWN_SECONDS: int = 3600
     MAX_DOCUMENTS_PER_USER: int = 5
     MAX_CONCURRENT_HEAVY_REQUESTS: int = 4
+    MAX_CONCURRENT_HEAVY_CALLBACKS: int = Field(default=4, ge=1, le=128)
     MAX_CONCURRENT_ULTRA_HEAVY_REQUESTS: int = 1
     LRU_STATE_CACHE_SIZE: int = 1000
 
@@ -586,6 +587,7 @@ def load_settings() -> Settings:
             "DAILY_LIMITS": _load_daily_limits(),
             "GEMINI_TTS_RPM_PER_KEY": int(os.getenv("GEMINI_TTS_RPM_PER_KEY") or "3"),
             "MAX_CONCURRENT_HEAVY_REQUESTS": int(os.getenv("MAX_CONCURRENT_HEAVY_REQUESTS", "4")),
+            "MAX_CONCURRENT_HEAVY_CALLBACKS": int(os.getenv("MAX_CONCURRENT_HEAVY_CALLBACKS") or "4"),
             "MAX_CONCURRENT_ULTRA_HEAVY_REQUESTS": int(os.getenv("MAX_CONCURRENT_ULTRA_HEAVY_REQUESTS", "1")),
             "LRU_STATE_CACHE_SIZE": int(os.getenv("LRU_STATE_CACHE_SIZE", "1000")),
             "JINA_API_KEY": os.getenv("JINA_API_KEY", ""),
@@ -828,52 +830,16 @@ def get_all_available_models() -> list[str]:
     return models
 
 
-_primary_provider_cache: str | None = None
+async def get_primary_provider() -> str:
+    from app.runtime_settings.provider_routing import base_provider
+
+    provider, _ = await base_provider()
+    return provider
 
 
-def _invalidate_primary_provider_cache() -> None:
-    """Clear the in-process primary-provider cache (called after /set_provider)."""
-    global _primary_provider_cache
-    _primary_provider_cache = None
-
-
-def get_primary_provider() -> str:
-    """Returns the currently active primary provider name.
-
-    Reads from (in priority order):
-    1. In-process cache (cleared by ``_invalidate_primary_provider_cache``).
-    2. DB global_settings key ``primary_provider`` (set by ``/set_provider``).
-    3. ``settings.PRIMARY_PROVIDER`` (from env, default ``"opencode"``).
-
-    Returns:
-        ``"opencode"`` | ``"gemini"`` | ``"openrouter"`` | ``"freetheai"``
-    """
-    global _primary_provider_cache
-    if _primary_provider_cache is not None:
-        return _primary_provider_cache
-
-    try:
-        env_value: str = config_manager.get_setting("PRIMARY_PROVIDER", "opencode")
-    except Exception:
-        env_value = os.getenv("PRIMARY_PROVIDER", "opencode").strip().lower() or "opencode"
-    return env_value
-
-
-async def get_primary_provider_async() -> str:
-    """Async version: reads DB first, then env fallback, updates in-process cache."""
-    global _primary_provider_cache
-    try:
-        from app.repos.settings_repo import get_global_setting
-
-        db_value = await get_global_setting("primary_provider", "")
-        if db_value:
-            _primary_provider_cache = db_value
-            return db_value
-    except Exception:
-        pass
-    try:
-        env_value: str = config_manager.get_setting("PRIMARY_PROVIDER", "opencode")
-    except Exception:
-        env_value = os.getenv("PRIMARY_PROVIDER", "opencode").strip().lower() or "opencode"
-    _primary_provider_cache = env_value
-    return env_value
+def research_baseline_model() -> tuple[str, str]:
+    for name in ("AGENTIC_MODEL", "RESEARCH_MODEL"):
+        model = getattr(settings, name, "")
+        if is_gemini_chat_model_id(model):
+            return model, name
+    return GEMINI_PRIMARY_MODEL, "default"

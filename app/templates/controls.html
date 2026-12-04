@@ -8,7 +8,7 @@
     <title>Управление · GemAI</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/controls.css', v='controls-reasoning-admin-20261108-1') }}" />
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/admin-api.js') }}" defer></script>
-    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls.js', v='controls-route-editor-20261119-1') }}" defer></script>
+    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls.js', v='controls-base-provider-20261204-2') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-diagnostics.js', v='controls-20261023-3') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-queues.js', v='queues-20261028-1') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-navigation.js', v='controls-20261023-3') }}" defer></script>
@@ -28,6 +28,7 @@
           <a href="#queues">Очереди</a>
           <a href="#prompts">Промпты <span id="prompt-count">—</span></a>
           <a href="#audio">Голоса и TTS <span id="audio-count">—</span></a>
+          <a href="#images">Генерация изображений</a>
           <a href="#commands">Команды и алиасы <span id="command-count">—</span></a>
           <a href="#catalogs">Каталоги</a>
           <a href="#limits">Лимиты RPD и RPM</a>
@@ -38,13 +39,13 @@
       <main id="main" tabindex="-1">
         <div class="page-heading"><p class="eyebrow">GemAI / настройки</p><h1>Управление ботом</h1><p class="intro">Модели, голоса, инструкции, алиасы команд и лимиты. Изменения сохраняются отдельно в каждой карточке.</p></div>
         <div class="view-toolbar">
-          <label class="section-picker" for="section-select">Раздел<select id="section-select"><option value="processes">Маршруты моделей</option><option value="diagnostics">Диагностика моделей</option><option value="queues">Очереди</option><option value="prompts">Системные промпты</option><option value="audio">Голоса и TTS</option><option value="commands">Команды и алиасы</option><option value="catalogs">Каталоги моделей</option><option value="limits">Лимиты RPD и RPM</option><option value="history">История изменений</option></select></label>
+          <label class="section-picker" for="section-select">Раздел<select id="section-select"><option value="processes">Маршруты моделей</option><option value="diagnostics">Диагностика моделей</option><option value="queues">Очереди</option><option value="prompts">Системные промпты</option><option value="audio">Голоса и TTS</option><option value="images">Генерация изображений</option><option value="commands">Команды и алиасы</option><option value="catalogs">Каталоги моделей</option><option value="limits">Лимиты RPD и RPM</option><option value="history">История изменений</option></select></label>
           <strong id="view-revision" class="muted">Загрузка…</strong>
           <button id="refresh" class="button secondary" type="button">Обновить данные</button>
         </div>
         <p id="notice" class="notice" role="status" aria-live="polite">Получаем текущие настройки…</p>
         <noscript><p class="notice error">Для просмотра и изменения настроек включите JavaScript.</p></noscript>
-        <section id="processes" class="control-section"><div class="section-heading"><h2>Маршруты моделей</h2><p>Приоритет сверху вниз. Проверка маршрута не вызывает модель.</p></div><div id="live-route-profile" class="control-card" aria-live="polite"></div><div class="filters"><label class="field">Найти процесс<input id="process-search" type="search" placeholder="Название, ID, модель…" /></label><label class="field">Группа<select id="process-group"><option value="">Все группы</option></select></label><span id="process-visible" class="muted" role="status"></span></div><div id="process-list" class="cards"></div></section>
+        <section id="processes" class="control-section"><div class="section-heading"><h2>Маршруты моделей</h2><p>Приоритет сверху вниз. Проверка маршрута не вызывает модель. Для Pollinations откройте <a href="#images">«Генерацию изображений»</a>.</p></div><div id="base-provider" class="cards"></div><div id="live-route-profile" class="control-card" aria-live="polite"></div><div id="budget-research" class="cards"></div><div class="filters"><label class="field">Найти процесс<input id="process-search" type="search" placeholder="Название, ID, модель…" /></label><label class="field">Группа<select id="process-group"><option value="">Все группы</option></select></label><span id="process-visible" class="muted" role="status"></span></div><div id="process-list" class="cards"></div></section>
         <section id="diagnostics" class="control-section" hidden>
           <div class="section-heading"><h2>Диагностика моделей</h2><p>Где назначена модель, сколько запросов учтено сегодня и что ограничивает локальный допуск. Сохранённый маршрут не доказывает выполнение запроса или доступ у провайдера.</p></div>
           <div class="diagnostics-toolbar"><p id="diagnostics-status" class="muted" role="status" aria-live="polite">Учёт загрузится при открытии раздела.</p><button id="diagnostics-refresh" class="button secondary" type="button">Обновить диагностику</button></div>
@@ -56,6 +57,35 @@
         </section>
         <section id="prompts" class="control-section" hidden><div class="section-heading"><h2>Системные промпты</h2><p>Сравните текст с базовым шаблоном перед сохранением. Определения и прямые обращения в коде обнаруживаются автоматически; динамическая композиция может использовать дополнительные шаблоны.</p></div><div class="filters"><label class="field">Найти инструкцию<input id="prompt-search" type="search" placeholder="Название, ID, текст…" /></label><span id="prompt-visible" class="muted" role="status"></span></div><div id="prompt-list" class="cards"></div></section>
         <section id="audio" class="control-section" hidden><div class="section-heading"><h2>Голоса и TTS</h2><p>Добавляйте и редактируйте доступные голоса, меняйте их порядок и голос по умолчанию. ID должен поддерживаться провайдером. Модели синтеза, распознавания и порядок резервных провайдеров находятся в <a href="#processes">«Маршрутах моделей» → группа «Аудио»</a>. Общие инструкции синтеза, стиля и темпа доступны в <a href="#prompts">«Промптах»</a>; инструкции отдельных голосов Gemini — ниже. Изменения применяются к новым операциям.</p></div><div id="audio-list" class="cards"></div></section>
+        <section id="images" class="control-section" hidden>
+          <div class="section-heading"><h2>Генерация изображений</h2><p>Модели Pollinations для /draw и inline, тайм-аут и общий лимит попыток. Модель заданий Крокодила и квота их автоподготовки доступны в <a href="/admin_daily#croc">Daily Admin</a>.</p></div>
+          <div class="diagnostics-toolbar"><p id="pollinations-catalog-status" class="muted" role="status">Каталог моделей загружается при открытии раздела.</p><button id="pollinations-catalog-refresh" class="button secondary" type="button">Обновить каталог Pollinations</button></div>
+          <div id="image-list" class="cards"></div>
+          <div id="budget-gemini-image" class="cards"></div>
+          <div id="inline-covers">
+            <div class="section-heading"><h3>Обложки inline</h3><p>Обложка видна при выборе режима в Telegram. После отправки она остаётся в сообщении до завершения генерации. Выбирайте файлы, которые можно показать пользователям бота.</p></div>
+            <p class="muted">JPEG, PNG или WebP без анимации, до 5 МБ. Изображение вписывается в обложку 16:9.</p>
+            <div class="cards compact">
+              {% for preset, label in [('img_turbo', 'Turbo'), ('img_smart', 'Smart'), ('img_art', 'Art'), ('img_meme', 'Meme'), ('img_edit', 'Edit')] %}
+              <article class="control-card" data-cover-preset="{{ preset }}">
+                <h4>{{ label }}</h4>
+                <p data-cover-source class="muted">Загрузка обложки…</p>
+                <img data-cover-current width="320" style="max-width:100%;height:auto" alt="Текущая обложка {{ label }}" hidden />
+                <p data-cover-unavailable class="muted" hidden>Текущий предпросмотр недоступен. Обновите данные или восстановите стандартную обложку.</p>
+                <label class="field">Файл обложки {{ label }}<input data-cover-file type="file" accept="image/jpeg,image/png,image/webp" disabled /></label>
+                <figure data-cover-draft hidden><img width="320" style="max-width:100%;height:auto" alt="Выбранный файл для {{ label }}" /><figcaption>Выбранный файл</figcaption></figure>
+                <div class="actions">
+                  <button data-cover-save class="button save" type="button" disabled>Сохранить</button>
+                  <button data-cover-reset class="button quiet" type="button" disabled>Стандартная обложка</button>
+                  <button data-cover-rebase class="button secondary" type="button" hidden>Использовать новую ревизию</button>
+                </div>
+                <p data-cover-feedback class="feedback" role="status"></p>
+              </article>
+              {% endfor %}
+            </div>
+          </div>
+          <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-inline-covers.js', v='1') }}" defer></script>
+        </section>
         <section id="commands" class="control-section" hidden><div class="section-heading"><h2>Команды и алиасы</h2><p id="command-note" class="muted" role="status">Получаем зарегистрированные команды…</p></div><div class="filters"><label class="field">Найти команду<input id="command-search" type="search" placeholder="/tarot, /таро, натальная, обработчик…" /></label><label class="field">Публичное меню<select id="command-kind"><option value="">Все команды</option><option value="public">В публичном меню</option><option value="service">Вне публичного меню</option></select></label><span id="command-visible" class="muted" role="status"></span></div><div id="command-list" class="cards compact"></div></section>
         <section id="catalogs" class="control-section" hidden><div class="section-heading"><h2>Каталоги моделей</h2><p>Списки для выбора моделей. Наличие ID в каталоге не гарантирует доступ у провайдера.</p></div><div id="catalog-list" class="cards"></div></section>
         <section id="limits" class="control-section" hidden><div class="section-heading"><h2>Лимиты RPD и RPM Gemini</h2><p>Локальные пределы запросов Gemini на ключ/проект: RPD в сутки и RPM в скользящем окне 60 секунд. RPD здесь доступен для text/ASR/TTS; RPM — также для images, embeddings и Live. Каждый ключ считается отдельным проектом. При заполненном окне RPM выбирается другой доступный ключ без штрафа. Если весь пул занят, запрос не отправляется. Для Live учитываются новые подключения, а не сообщения внутри сеанса. Изображения Gemini используют отдельный IMAGE_GEN_RPD_PER_KEY и пользовательский IMAGE_GEN_DAILY_LIMIT; эти пределы здесь не меняются. Это ограничения бота, а не официальная квота провайдера. Пустое значение снимает локальный предел. Новые запросы читают сохранённое значение; другие экземпляры проверяют изменения при следующем обращении после TTL кэша в 5 секунд.</p></div><div id="limit-list" class="cards compact"></div></section>
@@ -65,6 +95,7 @@
           <div class="diagnostics-toolbar"><p id="queue-status" class="muted" role="status" aria-live="polite">Получаем состояние очередей…</p><button class="button secondary" id="queue-refresh" type="button">Обновить очереди</button></div>
           <button id="queue-reconcile" class="button secondary" type="button" hidden>Проверить результат команды</button>
           <div id="queue-lanes" class="queue-lanes"></div>
+          <div id="budget-heavy-callbacks" class="cards"></div>
           <details class="queue-process-load"><summary>Нагрузка этого экземпляра: только просмотр</summary><div id="queue-load" class="queue-load"></div><p class="muted">PTB, TaskManager и TTS не поддерживают команды этой панели. Общие Redis-счётчики не суммируются по экземплярам.</p></details>
           <div class="filters"><label class="field">Очередь<select id="queue-lane-filter"><option value="">Все</option><option>deferred</option><option>maintenance</option><option>daily</option></select></label><label class="field">Состояние<select id="queue-state-filter"><option value="">Все</option><option>queued</option><option>delayed</option><option>running</option><option>cancel_requested</option><option>succeeded</option><option>failed</option><option>cancelled</option><option>expired</option><option>unknown_delivery</option></select></label></div>
           <form id="queue-find-job" class="queue-find"><label class="field">Найти по ID задания<input id="queue-job-search" maxlength="128" autocomplete="off" /></label><button class="button secondary" type="submit">Открыть задание</button></form>

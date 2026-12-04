@@ -33,6 +33,8 @@ class ProcessSpec:
         return self.connected and not self.gemini_only and ("text" in self.capabilities or "json" in self.capabilities)
 
 
+LIVE_AUDIO_IDS = frozenset({"live", "live.vertex"})
+
 PROCESSES: dict[str, ProcessSpec] = {
     "media.memory_voice": ProcessSpec(
         "Память: голос с метаданными", "Память", "", "gemini-3.1-flash-lite", ("audio_input",), True
@@ -68,7 +70,7 @@ PROCESSES: dict[str, ProcessSpec] = {
         "POLLINATIONS_DEFAULT_IMAGE_MODEL",
         "flux",
         ("image_output",),
-        note="Сохраняет Pollen, выбранный формат и параметры улучшения. Доступность ID проверяет провайдер.",
+        note="Историческая цепочка для наследующих пресетов inline и модели /draw по умолчанию.",
     ),
     "image.fta": ProcessSpec(
         "Генерация / правка изображений: FreeTheAI",
@@ -291,7 +293,7 @@ def validate_policy(process_id: str, value: Any) -> dict[str, Any]:
     models = value.get("models")
     if not isinstance(models, (list, tuple)) or not 1 <= len(models) <= 12:
         raise ValueError("Укажите от 1 до 12 моделей")
-    if process_id in {"live", "live.vertex"} and len(models) != 1:
+    if process_id in LIVE_AUDIO_IDS and len(models) != 1:
         raise ValueError("Live использует одну модель на аудиосеанс")
     clean: list[str] = []
     for model in models:
@@ -366,6 +368,8 @@ def validate_policy(process_id: str, value: Any) -> dict[str, Any]:
     inherit = value.get("inherit_user_model", False)
     if not isinstance(inherit, bool):
         raise ValueError("inherit_user_model должен быть boolean")
+    if process_id in LIVE_AUDIO_IDS:
+        inherit = False
     if inherit and "provider_order" in spec.capabilities:
         raise ValueError("Порядок провайдеров не наследует модель пользователя")
     tier = value.get("service_tier", ServiceTier.DEFAULT.value)
@@ -433,7 +437,7 @@ def resolve_policy_value(
         and (reasoning is None or reasoning in openai_reasoning_efforts(baseline[0]))
     ):
         models = tuple(dict.fromkeys((baseline[0], *models)))
-        validate_policy(process_id, {**value, "models": models})
+        validate_policy(process_id, {**value, "models": models[:1] if process_id == "image.pollinations" else models})
     return ResolvedPolicy(
         models,
         value["strategy"],
@@ -445,7 +449,7 @@ def resolve_policy_value(
 
 
 async def list_processes() -> list[dict[str, Any]]:
-    from app.config import SUPPORTED_OPENAI_CHAT_MODELS
+    from app.config import SUPPORTED_OPENAI_CHAT_MODELS, research_baseline_model
     from app.runtime_settings.lifecycle import operation_snapshot
     from app.runtime_settings.live_routes import LIVE_PROCESS_IDS, active_provider, effective_policy_value
     from app.runtime_settings.process_evidence import process_evidence
@@ -476,13 +480,37 @@ async def list_processes() -> list[dict[str, Any]]:
                 "reasoning_effort": value.get("reasoning_effort") if isinstance(value, Mapping) else None,
                 "reasoning_efforts": [effort.value for effort in ReasoningEffort] if spec.supports_openai else [],
                 "reasoning_effort_explicit": isinstance(value, Mapping) and "reasoning_effort" in value,
-                "inherit_user_model": value.get("inherit_user_model", False) if isinstance(value, Mapping) else False,
-                "user_model_allowed": active_provider(snapshot) == "baseline" or process_id not in LIVE_PROCESS_IDS,
+                "inherit_user_model": bool(value.get("inherit_user_model"))
+                if isinstance(value, Mapping) and process_id not in LIVE_AUDIO_IDS
+                else False,
+                "user_model_allowed": process_id not in LIVE_AUDIO_IDS
+                and (active_provider(snapshot) == "baseline" or process_id not in LIVE_PROCESS_IDS),
                 "capabilities": list(spec.capabilities),
                 "strategies": ["sequential", "hedged"] if spec.hedging else ["sequential"],
                 "editable": spec.connected,
                 "note": spec.note or ("" if spec.connected else "Подключение исполнителя ещё не завершено"),
-                "apply": "new_session" if process_id in {"live", "live.vertex"} else "next_request",
+                **(
+                    {
+                        "baseline_source": research_baseline_model()[1],
+                        "note": "Без назначения процесса сначала учитывается модель запроса или индивидуальная модель Gemini, затем базовая модель из окружения.",
+                    }
+                    if process_id == "research"
+                    else {}
+                ),
+                "apply": "new_session" if process_id in LIVE_AUDIO_IDS else "next_request",
+                **(
+                    {
+                        "single_model": True,
+                        "legacy_inherit_ignored": bool(isinstance(value, Mapping) and value.get("inherit_user_model")),
+                        "model_options": list(
+                            dict.fromkeys([*baseline, "gemini-3.8-live-extended-thinking"])
+                            if process_id == "live"
+                            else baseline
+                        ),
+                    }
+                    if process_id in LIVE_AUDIO_IDS
+                    else {}
+                ),
                 "registry_version": 1,
                 **process_evidence(process_id),
                 **(
@@ -537,10 +565,19 @@ async def baseline_models(process_id: str) -> tuple[str, ...]:
         return (primary, "gemini-3.5-flash")
     if process_id == "media.intent":
         return (primary, "gemini-3.5-flash", "opencode-go/big-pickle")
+    if process_id in {"chat", "chat.complex"}:
+        from app.runtime_settings.provider_routing import chat_model, configured
+
+        provider = await get_primary_provider()
+        return (chat_model(provider if configured(provider) else "gemini"),)
     if process_id == "search":
-        if get_primary_provider() == "opencode":
-            return (settings.OPENCODE_QNA_MODEL, settings.QNA_MODEL)
-        return (GEMINI_ECONOMY_MODEL, GEMINI_PRIMARY_MODEL)
+        from app.runtime_settings.provider_routing import quick_search_models
+
+        return quick_search_models(await get_primary_provider())
+    if process_id == "research":
+        from app.config import research_baseline_model
+
+        return (research_baseline_model()[0],)
     if process_id == "daily.trivia":
         chosen = await get_global_setting("daily_trivia_llm_model", GEMINI_ECONOMY_MODEL)
         primary = normalize_gemini_runtime_model(chosen, fallback=GEMINI_ECONOMY_MODEL)

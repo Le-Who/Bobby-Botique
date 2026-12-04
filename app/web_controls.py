@@ -22,7 +22,16 @@ from app.command_aliases import (
 )
 from app.observability.events import emit
 from app.process_policies import PROCESSES, baseline_models, list_processes, resolve_policy_value, validate_policy
-from app.runtime_settings import audio, live_routes, models, prompts
+from app.runtime_settings import (
+    audio,
+    budgets,
+    inline_covers,
+    live_routes,
+    models,
+    pollinations_images,
+    prompts,
+    provider_routing,
+)
 from app.runtime_settings.store import (
     RevisionConflict,
     get_state,
@@ -30,6 +39,8 @@ from app.runtime_settings.store import (
     restore_revision,
     set_value,
 )
+from app.web_inline_covers import PATH as INLINE_COVER_PATH
+from app.web_inline_covers import register_inline_cover_routes
 
 
 class _RevisionOptions(TypedDict):
@@ -144,8 +155,9 @@ async def _queue_command_body(*, lane_state: bool = False) -> dict[str, Any]:
 class _ControlsBody(Body):
     """Wake the JSON reader as soon as streamed input crosses the controls bound."""
 
-    def __init__(self, content_length: int | None) -> None:
-        super().__init__(content_length, MAX_CONTROL_BODY_BYTES)
+    def __init__(self, content_length: int | None, max_bytes: int = MAX_CONTROL_BODY_BYTES) -> None:
+        super().__init__(content_length, max_bytes)
+        self._max_bytes = max_bytes
         self._received_bytes = 0
         self._oversized = False
 
@@ -153,7 +165,7 @@ class _ControlsBody(Body):
         if not data or self._oversized:
             return
         self._received_bytes += len(data)
-        if self._received_bytes > MAX_CONTROL_BODY_BYTES:
+        if self._received_bytes > self._max_bytes:
             self._oversized = True
             self.set_complete()
             return
@@ -171,7 +183,9 @@ class ControlsRequest(Request):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if self.path in {
+        if self.method == "PUT" and self.path.startswith(INLINE_COVER_PATH):
+            self.body = _ControlsBody(self.content_length, inline_covers.MAX_UPLOAD_BYTES)
+        elif self.path in {
             "/api/admin/controls",
             "/api/admin/daily/jobs",
             "/api/admin/daily/jobs/preview",
@@ -187,11 +201,15 @@ def _csrf() -> str:
     return token
 
 
-async def _mutation_body() -> dict[str, Any]:
+def _require_csrf() -> None:
     expected = session.get("controls_csrf", "")
     supplied = request.headers.get("X-CSRF-Token", "")
     if not expected or not hmac.compare_digest(str(expected).encode(), supplied.encode()):
         raise PermissionError("Обновите страницу: токен изменения отсутствует или устарел")
+
+
+async def _mutation_body() -> dict[str, Any]:
+    _require_csrf()
     if request.content_length is not None and request.content_length > MAX_CONTROL_BODY_BYTES:
         raise ValueError("Слишком большой запрос")
     raw = await request.get_data()
@@ -237,6 +255,18 @@ def _validated(data: dict[str, Any]) -> tuple[str, str, Any]:
             raise KeyError(identity)
         if not data.get("reset"):
             value = audio.validate_config(identity, value)
+    elif section == "provider":
+        if identity != "base":
+            raise KeyError(identity)
+        if not data.get("reset"):
+            provider_routing.validate_provider(value)
+    elif section == "budget":
+        value = budgets.validate(identity, {} if data.get("reset") else value)
+    elif section == "image":
+        if identity != "pollinations":
+            raise KeyError(identity)
+        if not data.get("reset"):
+            value = pollinations_images.validate_overrides(value)
     elif section == "command":
         value = validate_aliases(bot_instance.get_application(), identity, [] if data.get("reset") else value)
     else:
@@ -269,6 +299,10 @@ def _validate_restored_values(values: Mapping[str, Any]) -> None:
             live_routes.validate_value(identity, value)
             continue
         if section == "command_aliases":
+            continue
+        if section == "inline_cover":
+            inline_covers.cover_key(identity)
+            inline_covers.validate_file_id(value)
             continue
         _validated(
             {
@@ -545,6 +579,10 @@ def register_controls(app, require_auth) -> None:
                     csrf_token=_csrf(),
                     processes=processes,
                     live_routes=live_routes.status(snapshot),
+                    base_provider=await provider_routing.status(snapshot),
+                    budgets=budgets.status(snapshot),
+                    pollinations_images=pollinations_images.status(snapshot),
+                    inline_covers=inline_covers.status(snapshot),
                     prompts=await prompts.list_prompts(),
                     catalogs=catalogs,
                     audio=await audio.list_audio_configs(snapshot=snapshot),
@@ -589,6 +627,15 @@ def register_controls(app, require_auth) -> None:
                     if data.get("reset")
                     else await audio.save_config(identity, value, **options)
                 )
+            elif section == "provider":
+                snapshot = await provider_routing.save(None if data.get("reset") else value, **options)
+            elif section == "budget":
+                snapshot = await budgets.save(identity, value, **options)
+            elif section == "image":
+                try:
+                    snapshot = await pollinations_images.save_overrides({} if data.get("reset") else value, **options)
+                except pollinations_images.CatalogUnavailable as error:
+                    return jsonify(error=str(error), admission={"state": "rejected"}), 503
             elif section == "command":
                 snapshot = (
                     await reset_aliases(bot_instance.get_application(), identity, **options)
@@ -601,6 +648,11 @@ def register_controls(app, require_auth) -> None:
                     from app.runtime_settings.processes import reset_process
 
                     snapshot = await reset_process(identity, **options)
+                elif identity == pollinations_images.LEGACY_PROCESS:
+                    try:
+                        snapshot = await pollinations_images.save_legacy_policy(value, **options)
+                    except pollinations_images.CatalogUnavailable as error:
+                        return jsonify(error=str(error), admission={"state": "rejected"}), 503
                 else:
                     snapshot = await set_value(key, value, **options)
         except ValueError, KeyError:
@@ -610,6 +662,19 @@ def register_controls(app, require_auth) -> None:
                 error="Не удалось сохранить настройки. Данные не подтверждены; обновите состояние перед повтором."
             ), 503
         return jsonify(revision=snapshot.revision)
+
+    @bp.route("/api/admin/controls/pollinations-image-models")
+    @require_auth
+    async def controls_pollinations_image_models():
+        from app.providers.pollinations import fetch_models
+
+        try:
+            catalog = await fetch_models("image")
+        except Exception:
+            catalog = []
+        if not catalog:
+            return jsonify(models=[], error="Каталог моделей Pollinations недоступен"), 503
+        return jsonify(models=catalog)
 
     @bp.route("/api/admin/controls/live-provider", methods=["POST"])
     @require_auth
@@ -721,4 +786,5 @@ def register_controls(app, require_auth) -> None:
             await invalidate_model_limit_cache(model)
         return jsonify(revision=snapshot.revision)
 
+    register_inline_cover_routes(bp, require_auth, _require_csrf)
     app.register_blueprint(bp)

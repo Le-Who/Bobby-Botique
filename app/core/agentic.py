@@ -284,10 +284,11 @@ class AgenticSearch:
         self.model_name = model_name
         self.api_key = api_key
         self.client = get_cached_genai_client(api_key)
-        self.max_iterations = int(settings.AGENTIC_MAX_ITERATIONS)
-        self.max_pages = int(settings.AGENTIC_MAX_PAGES)
-        self.max_tokens = int(settings.AGENTIC_MAX_TOKENS)
-        self.timeout_seconds = float(settings.AGENTIC_TIMEOUT_SECONDS)
+        self.max_iterations = budget.max_iterations if budget else int(settings.AGENTIC_MAX_ITERATIONS)
+        self.max_pages = budget.max_pages if budget else int(settings.AGENTIC_MAX_PAGES)
+        self.max_tokens = budget.max_tokens if budget else int(settings.AGENTIC_MAX_TOKENS)
+        self.timeout_seconds = budget.timeout_seconds if budget else float(settings.AGENTIC_TIMEOUT_SECONDS)
+        self.page_content_limit = budget.page_content_limit if budget else int(settings.AGENTIC_PAGE_CONTENT_LIMIT)
         self._ltm_enabled = ltm_enabled
         self._ltm_api_key = ltm_api_key
         self._ltm_expected_epoch = ltm_expected_epoch
@@ -469,7 +470,9 @@ class AgenticSearch:
                     )
                     return complete({"content": session_page_cache[url]})
 
-                cached = _get_cached_page(url)
+                limit = self.page_content_limit
+                cache_key = f"{limit}:{url}"
+                cached = _get_cached_page(cache_key)
                 if cached is not None:
                     emit(
                         "cache.lookup_finished",
@@ -484,7 +487,6 @@ class AgenticSearch:
 
                 content = await read_url(url, timeout=12.0)
 
-                limit = int(settings.AGENTIC_PAGE_CONTENT_LIMIT)
                 if len(content) > limit:
                     content = content[:limit] + f"\n\n[...truncated at {limit} chars. Full content at {url}]"
                     emit(
@@ -496,7 +498,7 @@ class AgenticSearch:
                         output_chars=limit,
                     )
 
-                _set_cached_page(url, content)
+                _set_cached_page(cache_key, content)
                 if session_page_cache is not None:
                     session_page_cache[url] = content
 
@@ -576,6 +578,8 @@ class AgenticSearch:
             timeout_seconds=self.timeout_seconds,
             max_tokens=self.max_tokens,
             max_pages=self.max_pages,
+            max_iterations=self.max_iterations,
+            page_content_limit=self.page_content_limit,
         )
         tokens_before = budget.tokens_known
         try:
@@ -712,13 +716,10 @@ class AgenticSearch:
                 config.thinking_config = tc
 
             pages_read = 0
-            iterations = 0
-            while iterations < self.max_iterations:
-                iterations += 1
-
+            while budget.iterations_used < self.max_iterations:
                 elapsed = time.monotonic() - start_time
                 try:
-                    budget.check_iteration()
+                    iterations = budget.begin_iteration()
                 except BudgetExhausted:
                     break
 
@@ -969,6 +970,8 @@ class AgenticSearch:
                     )
 
             logger.warning("Agentic loop finished without explicit conclusion. Forcing synthesis.")
+            if budget.iterations_used >= self.max_iterations and budget.reason is None:
+                budget.reason = "iterations"
             await on_status(STAGES_AGENTIC_RESEARCH[-1][1])
 
             try:

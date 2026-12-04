@@ -51,6 +51,7 @@ def test_connected_process_evidence_points_to_actual_policy_consumption(process)
         return
     routing_functions = {
         "resolve_process",
+        "resolve_policy_value",
         "execute_text_process",
         "run_gemini_override",
         "run_result_process",

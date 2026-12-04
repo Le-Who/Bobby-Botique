@@ -151,6 +151,35 @@ async def test_openai_profile_replaces_saved_gemini_model_and_ignores_user_reaso
     mock_boundaries["resolve"].assert_not_awaited()
 
 
+@pytest.mark.parametrize("custom,credentials", [(False, True), (True, True), (False, False)])
+async def test_base_provider_routes_inherited_chat_without_overwriting_choice(
+    mock_boundaries, monkeypatch, custom, credentials
+):
+    from app.config import settings
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+    from app.runtime_settings.store import SettingsSnapshot
+
+    monkeypatch.setattr(settings, "FREETHEAI_API_KEYS", ["synthetic"] if credentials else [])
+    monkeypatch.setattr(settings, "FREETHEAI_DEFAULT_MODEL", "cat/selected-test")
+    monkeypatch.setattr(settings, "PRIMARY_PROVIDER", "gemini")
+    selected = "gemini-personal" if custom else settings.DEFAULT_MODEL
+    expected = "cat/selected-test" if credentials and not custom else selected
+    resolver = mock_boundaries["resolve"]
+    resolver.return_value = ({"api_key": "synthetic", "key_hash": "safe"}, expected, "direct")
+    placeholder = make_telegram_message(user_id=123)
+    placeholder.get_bot = MagicMock(return_value=None)
+    chat_state = make_chat_state(model=selected, ltm_enabled=False)
+    async with runtime_settings_scope(SettingsSnapshot(42, {"live_route:base_provider": "freetheai"})):
+        await _handle_regular_chat(placeholder, 123, "Give me an answer", chat_state)
+
+    if credentials:
+        resolver.assert_awaited_once_with(expected)
+    else:
+        resolver.assert_awaited_once_with(expected, use_openrouter=False)
+    assert mock_boundaries["delivery"].stream.await_args.args[1].models == (expected,)
+    assert chat_state.model == selected
+
+
 @pytest.mark.asyncio
 async def test_openai_chat_memory_recall_uses_separate_gemini_embedding_key(mock_boundaries, monkeypatch):
     from app.process_policies import ResolvedPolicy

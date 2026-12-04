@@ -177,6 +177,29 @@ async def test_qna_search_opencode_path():
     assert "[grounding context]" in (request.system_instruction or "")
 
 
+@pytest.mark.parametrize("provider,model", [("openrouter", "vendor/route"), ("freetheai", "cat/route")])
+async def test_qna_base_provider_uses_saved_gateway_instead_of_env(monkeypatch, provider, model):
+    from app.config import settings
+    from app.handlers.ai_search import _handle_qna_search
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+    from app.runtime_settings.store import SettingsSnapshot
+
+    monkeypatch.setattr(settings, "PRIMARY_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "OPENROUTER_QNA_MODEL", "vendor/route")
+    monkeypatch.setattr(settings, "FREETHEAI_DEFAULT_MODEL", "cat/route")
+    monkeypatch.setattr("app.search_jina.search_for_grounding", AsyncMock(return_value="synthetic context"))
+    monkeypatch.setattr("app.handlers.ai_search.update_stage", AsyncMock())
+    monkeypatch.setattr("app.handlers.ai_search.metrics_collector.record_search_query", AsyncMock())
+    delivery = SimpleNamespace(stream=AsyncMock(return_value=None))
+    monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
+    async with runtime_settings_scope(SettingsSnapshot(3, {"live_route:base_provider": provider})):
+        await _handle_qna_search(make_placeholder(), "Question", make_chat_state(), user_id=123)
+
+    request = delivery.stream.await_args.args[1]
+    assert request.models == (model, settings.QNA_MODEL)
+    assert request.grounding.value == "provided_context"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "models,tier,native_openai,external",
@@ -208,7 +231,7 @@ async def test_qna_effective_plan_selects_native_search_without_jina_for_direct_
     monkeypatch.setattr(ai_search, "_retire_placeholder_notice", AsyncMock())
     monkeypatch.setattr(ai_search, "update_stage", AsyncMock())
     monkeypatch.setattr(ai_search.metrics_collector, "record_search_query", AsyncMock())
-    monkeypatch.setattr(ai_search, "get_primary_provider", lambda: "opencode")
+    monkeypatch.setattr(ai_search, "get_primary_provider", AsyncMock(return_value="opencode"))
     snapshot = SettingsSnapshot(
         123,
         {
@@ -376,17 +399,9 @@ async def test_research_agent_no_results():
 async def test_research_filters_non_gemini_user_models_before_sdk_key_selection(
     monkeypatch, saved_model, explicit_plan
 ):
+    from app.config import settings
     from app.handlers import ai_search
     from app.process_policies import ResolvedPolicy
-
-    original_setting = ai_search._setting
-
-    def setting(name, fallback):
-        if name == "AGENTIC_MODEL":
-            return ""
-        if name == "RESEARCH_MODEL":
-            return "gemini-configured-research"
-        return original_setting(name, fallback)
 
     async def resolve(process_id, baseline):
         assert process_id == "research"
@@ -397,7 +412,8 @@ async def test_research_filters_non_gemini_user_models_before_sdk_key_selection(
             else ResolvedPolicy(baseline)
         )
 
-    monkeypatch.setattr(ai_search, "_setting", setting)
+    monkeypatch.setattr(settings, "AGENTIC_MODEL", "gemini-configured-research")
+    monkeypatch.setattr(settings, "RESEARCH_MODEL", "gemini-older-research")
     monkeypatch.setattr(ai_search, "_available_models", list)
     monkeypatch.setattr("app.process_policies.resolve_process", resolve)
     get_key = AsyncMock(return_value={"api_key": "test-gemini", "key_hash": "gemini-hash"})
@@ -512,6 +528,9 @@ async def test_research_agent_uses_unified_completed_response_delivery(partial):
 
 
 async def test_research_fallback_shares_budget_and_displays_limit_reason():
+    from app.runtime_settings.lifecycle import runtime_settings_scope
+    from app.runtime_settings.store import SettingsSnapshot
+
     placeholder = make_placeholder()
     placeholder.get_bot.return_value = None
     state = make_chat_state()
@@ -547,10 +566,19 @@ async def test_research_fallback_shares_budget_and_displays_limit_reason():
     ):
         from app.handlers.ai_search import _handle_research_agent
 
-        await _handle_research_agent(placeholder, 123, "Query", state)
+        overrides = {
+            "max_pages": 1,
+            "max_tokens": 6000,
+            "max_iterations": 2,
+            "timeout_seconds": 31,
+            "page_content_limit": 123,
+        }
+        async with runtime_settings_scope(SettingsSnapshot(22, {"budget:research": overrides})):
+            await _handle_research_agent(placeholder, 123, "Query", state)
 
     assert len(budgets) == 2
     assert budgets[0] is not None and budgets[0] is budgets[1]
+    assert all(getattr(budgets[1], key) == value for key, value in overrides.items())
     assert budgets[1].pages_used == 1
     assert budgets[1].usage_uncertain
     presentation = delivery.deliver.await_args.kwargs["presentation"]

@@ -28,7 +28,6 @@ State (draw_state in context.user_data):
     prompt          str   — original user prompt (always Russian / original language)
     model           str   — last used model id
     aspect_ratio    str   — last used aspect ratio (e.g. "1:1")
-    enhance_prompt  bool  — whether to pass enhance=True / use enhanced LLM prompt
     awaiting_prompt bool  — True when bot is waiting for the user to type a new prompt
     last_photo_msg  int | None  — message_id of the last sent photo, so we can
                                   update its reply_markup without sending a new photo.
@@ -42,6 +41,7 @@ Config:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import re
@@ -79,6 +79,10 @@ from app.providers.pollinations import (
     get_pollinations_provider,
 )
 from app.runtime_settings import media_prompts as _media_prompts  # noqa: F401
+from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
+from app.runtime_settings.pollinations_images import KEY as POLLINATIONS_IMAGE_SETTINGS
+from app.runtime_settings.pollinations_images import image_model_plan
+from app.runtime_settings.store import SettingsSnapshot
 from app.utils.chat_actions import send_chat_action
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.ux_improvements import make_copy_text_button
@@ -97,7 +101,7 @@ _AR_TO_PIXELS: dict[str, tuple[int, int]] = {
     "16:9": (1024, 576),
 }
 
-_CYRILLIC_NATIVE_MODELS: frozenset[str] = frozenset({"zimage"})
+_CYRILLIC_NATIVE_MODELS: frozenset[str] = frozenset({"zimage", "tongyi-mai/z-image-turbo"})
 
 _CYRILLIC_RE = re.compile(r"[а-яёА-ЯЁ]")
 
@@ -244,9 +248,8 @@ def _get_draw_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
         return user_data[_DRAW_STATE_KEY]
     return {
         "prompt": "",
-        "model": settings.POLLINATIONS_DEFAULT_IMAGE_MODEL,
+        "model": None,
         "aspect_ratio": "1:1",
-        "enhance_prompt": True,
         "awaiting_prompt": False,
         "last_photo_msg": None,
     }
@@ -256,9 +259,7 @@ def _set_draw_state(
     context: ContextTypes.DEFAULT_TYPE,
     *,
     prompt: str | None = None,
-    model: str | None = None,
     aspect_ratio: str | None = None,
-    enhance_prompt: bool | None = None,
     awaiting_prompt: bool | None = None,
     last_photo_msg: int | None | str = "KEEP",
 ) -> dict:
@@ -266,12 +267,8 @@ def _set_draw_state(
     state = _get_draw_state(context)
     if prompt is not None:
         state["prompt"] = prompt
-    if model is not None:
-        state["model"] = model
     if aspect_ratio is not None:
         state["aspect_ratio"] = aspect_ratio
-    if enhance_prompt is not None:
-        state["enhance_prompt"] = enhance_prompt
     if awaiting_prompt is not None:
         state["awaiting_prompt"] = awaiting_prompt
     if last_photo_msg != "KEEP":
@@ -300,15 +297,36 @@ def _needs_translation(prompt: str, model: str) -> bool:
     return bool(_CYRILLIC_RE.search(prompt))
 
 
-def _get_all_models() -> list[str]:
-    models = list(settings.POLLINATIONS_IMAGE_MODELS)
+def _get_all_models(snapshot: SettingsSnapshot) -> list[str]:
     from app.config import get_freetheai_keys
 
+    overrides = snapshot.values.get(POLLINATIONS_IMAGE_SETTINGS, {})
+    models = list(overrides.get("draw_models", settings.POLLINATIONS_IMAGE_MODELS))
     if get_freetheai_keys():
         for m in FTA_IMAGE_MODELS:
             if m not in models:
                 models.append(m)
-    return models
+        return models
+    return [model for model in models if not _is_fta_image_model(model)]
+
+
+def _selected_draw_model(state: dict, snapshot: SettingsSnapshot) -> str | None:
+    selected = state.get("model")
+    if not isinstance(selected, str):
+        return None
+    if selected in IMAGEN_MODEL_LABELS or selected in _get_all_models(snapshot):
+        return selected
+    return None
+
+
+def _effective_draw_model(state: dict, snapshot: SettingsSnapshot) -> str:
+    return _selected_draw_model(state, snapshot) or image_model_plan("draw_default", snapshot)[0]
+
+
+def _draw_model_callback_id(model: str) -> str:
+    if len(f"draw:set:model:{model}".encode()) <= 64:
+        return model
+    return f"id.{hashlib.sha256(model.encode()).hexdigest()[:24]}"
 
 
 def _model_label(model: str) -> str:
@@ -383,13 +401,13 @@ def _ideal_columns(n: int, max_cols: int = 3) -> int:
     return max_cols
 
 
-def _build_main_menu(state: dict) -> InlineKeyboardMarkup:
+def _build_main_menu(state: dict, snapshot: SettingsSnapshot) -> InlineKeyboardMarkup:
     """
     Main canvas menu shown under the generated photo.
 
     Layout:
         [🖼 Модель: Flux]   [📐 Формат: 1:1]
-        [✨ Улучшить: Выкл]  [✏️ Изменить промпт]
+        [✏️ Изменить промпт]
         [▶️ СГЕНЕРИРОВАТЬ]
         [📋 Скопировать промпт]   [🔄 Повторить]
         [✖️ Новая тема]
@@ -398,9 +416,8 @@ def _build_main_menu(state: dict) -> InlineKeyboardMarkup:
     switch_inline_query_current_chat pre-fills the input field for quick editing.
     Both gracefully degrade on older clients.
     """
-    model = state.get("model", settings.POLLINATIONS_DEFAULT_IMAGE_MODEL)
+    model = _effective_draw_model(state, snapshot)
     ar = state.get("aspect_ratio", "1:1")
-    enhance = state.get("enhance_prompt", False)
     prompt = state.get("prompt", "")
 
     model_btn = InlineKeyboardButton(
@@ -411,15 +428,13 @@ def _build_main_menu(state: dict) -> InlineKeyboardMarkup:
         f"📐 Формат: {ar}",
         callback_data="draw:nav:formats",
     )
-    enhance_label = "✅ Улучшить: Вкл" if enhance else "✨ Улучшить: Выкл"
-    enhance_btn = InlineKeyboardButton(enhance_label, callback_data="draw:toggle:enhance")
     edit_btn = InlineKeyboardButton("✏️ Изменить промпт", callback_data="draw:edit:prompt")
     generate_btn = InlineKeyboardButton("▶️ СГЕНЕРИРОВАТЬ", callback_data="draw:execute")
     close_btn = InlineKeyboardButton("✖️ Новая тема", callback_data="new_topic")
 
     rows: list[list[InlineKeyboardButton]] = [
         [model_btn, format_btn],
-        [enhance_btn, edit_btn],
+        [edit_btn],
         [generate_btn],
     ]
 
@@ -436,20 +451,21 @@ def _build_main_menu(state: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def _build_models_menu(state: dict) -> InlineKeyboardMarkup:
+def _build_models_menu(state: dict, snapshot: SettingsSnapshot) -> InlineKeyboardMarkup:
     """Sub-menu: choose a model."""
-    current = state.get("model", settings.POLLINATIONS_DEFAULT_IMAGE_MODEL)
-    all_models = _get_all_models()
+    current = _selected_draw_model(state, snapshot)
+    all_models = _get_all_models(snapshot)
 
     model_buttons = []
     for m in all_models:
         label = _model_label(m)
         if m == current:
             label = f"✅ {label}"
-        model_buttons.append(InlineKeyboardButton(label, callback_data=f"draw:set:model:{m}"))
+        model_buttons.append(InlineKeyboardButton(label, callback_data=f"draw:set:model:{_draw_model_callback_id(m)}"))
 
     cols = _ideal_columns(len(model_buttons))
-    rows: list[list[InlineKeyboardButton]] = []
+    default_label = "По умолчанию" if current is not None else "✅ По умолчанию"
+    rows = [[InlineKeyboardButton(default_label, callback_data="draw:set:model-default")]]
     for chunk in _chunk(model_buttons, cols):
         rows.append(chunk)
 
@@ -495,9 +511,8 @@ async def _run_generation(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     prompt: str,
-    model: str,
+    model: str | None,
     aspect_ratio: str,
-    enhance: bool = True,
 ) -> bool:
     """
     Execute image generation and post the result.
@@ -514,14 +529,17 @@ async def _run_generation(
     chat_id = message.chat_id if message.chat else 0
     user_id = update.effective_user.id if update.effective_user else None
 
-    _set_draw_state(
+    state = _set_draw_state(
         context,
         prompt=prompt,
-        model=model,
         aspect_ratio=aspect_ratio,
-        enhance_prompt=enhance,
         awaiting_prompt=False,
     )
+    settings_snapshot = await operation_snapshot()
+    state["model"] = model
+    selected_model = _selected_draw_model(state, settings_snapshot)
+    model = selected_model or image_model_plan("draw_default", settings_snapshot)[0]
+    model_used = model
 
     async def _do_translate():
         if _needs_translation(prompt, model):
@@ -559,6 +577,7 @@ async def _run_generation(
             )
             if result.success and result.images:
                 image_bytes = result.images[0]
+                model_used = result.model_used or model
             else:
                 error_message = result.error_message
         elif _is_fta_image_model(model):
@@ -571,6 +590,7 @@ async def _run_generation(
             )
             if fta_result.success and fta_result.images:
                 image_bytes = fta_result.images[0]
+                model_used = fta_result.model_used or model
             else:
                 error_message = fta_result.error_message
         else:
@@ -578,16 +598,18 @@ async def _run_generation(
             import random
 
             poll_provider = get_pollinations_provider()
-            poll_result: PollinationsResult = await poll_provider.generate(
-                prompt=api_prompt,
-                model=model,
-                width=width,
-                height=height,
-                seed=random.randint(1, 2147483647),
-                enhance=enhance,
-            )
+            async with runtime_settings_scope(settings_snapshot):
+                poll_result: PollinationsResult = await poll_provider.generate(
+                    prompt=api_prompt,
+                    model=model,
+                    width=width,
+                    height=height,
+                    seed=random.randint(1, 2147483647),
+                    preset="draw_default" if selected_model is None else None,
+                )
             if poll_result.success and poll_result.images:
                 image_bytes = poll_result.images[0]
+                model_used = poll_result.model_used or model
                 if poll_result.warning:
                     logger.info("Pollinations warning user=%s: %s", user_id, poll_result.warning)
             else:
@@ -599,10 +621,10 @@ async def _run_generation(
             await heartbeat_task
 
     state = _get_draw_state(context)
-    keyboard = _build_main_menu(state)
+    keyboard = _build_main_menu(state, settings_snapshot)
 
     if image_bytes:
-        model_label = _model_label(model)
+        model_label = _model_label(model_used)
         caption, caption_entities = _draw_caption(
             api_prompt, model_label, aspect_ratio, original=prompt if translated else None
         )
@@ -675,10 +697,14 @@ def _error_text(err: str) -> str:
             "⏳ *Дневной лимит генерации изображений исчерпан.*\n\n"
             "Попробуйте завтра или переключитесь на другую модель."
         )
-    if err == "quota_unavailable":
-        return "🖼️ *Не удалось проверить лимит генераций.* Сервис учёта временно недоступен; попробуйте позже."
+    if err in {"quota_unavailable", "pollinations_quota_unavailable"}:
+        return "🖼️ *Не удалось проверить лимит генераций.* Сервис учёта временно недоступен. Попробуйте позже."
+    if err == "pollinations_quota_exhausted":
+        return "⏳ *Сработал часовой лимит Pollinations.* Попробуйте позже или выберите модель другого сервиса."
     if err == "user_daily_limit":
         return "⏳ *Ваш дневной лимит генераций Imagen исчерпан.* Попробуйте снова завтра."
+    if err == "image_attempts_disabled":
+        return "🖼️ *Генерация изображений Gemini приостановлена.* Выберите модель другого сервиса."
     if err == "paid_tier_required":
         return (
             "💳 *Недостаточно Pollen на балансе Pollinations.*\n\n"
@@ -780,7 +806,7 @@ async def handle_draw_prompt_input(update: Update, context: ContextTypes.DEFAULT
     _set_draw_state(context, prompt=new_prompt, awaiting_prompt=False)
 
     state = _get_draw_state(context)
-    keyboard = _build_main_menu(state)
+    keyboard = _build_main_menu(state, await operation_snapshot())
 
     last_photo_id = state.get("last_photo_msg")
     chat_id = message.chat_id if message.chat else 0
@@ -814,9 +840,9 @@ async def handle_draw_prompt_input(update: Update, context: ContextTypes.DEFAULT
     return True
 
 
-def _build_help_text() -> str:
-    models = _get_all_models()
-    model_list = " · ".join(_model_label(m) for m in models)
+def _build_help_text(snapshot: SettingsSnapshot) -> str:
+    models = _get_all_models(snapshot)
+    model_list = " · ".join(_escape_md(_model_label(m)) for m in models)
     return (
         "🎨 *Генерация изображений*\n\n"
         "Отправьте `/draw <описание>` чтобы создать изображение.\n\n"
@@ -849,7 +875,7 @@ async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             else ""
         )
         await message.reply_text(
-            _build_help_text() + prev_info,
+            _build_help_text(await operation_snapshot()) + prev_info,
             parse_mode="Markdown",
         )
         return
@@ -872,5 +898,5 @@ async def draw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     formatted, parse_mode = TelegramFormatter.format_text(auto_text)
 
-    keyboard = _build_main_menu(state)
+    keyboard = _build_main_menu(state, await operation_snapshot())
     await message.reply_text(formatted, parse_mode=parse_mode, reply_markup=keyboard)

@@ -52,10 +52,18 @@ process.stdin.on('end', async () => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', dialog => dialog.accept());
   let revision=1, provider='baseline', conflict=false, documentLoads=0;
-  const writes=[];
+  let base='gemini', liveModel='gemini-3.8-live', research={};
+  const writes=[], configWrites=[];
   const snapshot=()=>({revision,degraded:false,prompts:[],catalogs:[],limits:[],history:[],audio:[],
    commands:{available:false,commands:[]},
-   processes:[{id:'chat',title:'Диалог',group:'Общение',models:[provider==='openai'?'openai-direct/gpt-6.1-terra':'gemini-test'],editable:true,strategy:'sequential',inherit_user_model:false,user_model_allowed:provider==='baseline'}],
+   processes:[{id:'chat',title:'Диалог',group:'Общение',models:[provider==='openai'?'openai-direct/gpt-6.1-terra':'gemini-test'],editable:true,strategy:'sequential',inherit_user_model:false,user_model_allowed:provider==='baseline'},
+    {id:'live',title:'Live Audio',group:'Аудио',models:[liveModel],model_options:['gemini-3.8-live','gemini-3.8-live-extended-thinking'],editable:true,single_model:true,strategy:'sequential'}],
+   base_provider:{provider:base,source:'admin',env_provider:'gemini',active_for_chat:provider==='baseline',active_for_search:provider==='baseline',effective_chat:'gemini-test',
+    providers:{gemini:{search:['gemini-test']},openrouter:{search:['vendor/test']}},
+    readiness:{gemini:{configured:true,source:'env'},pollinations:{configured:true,source:'db'}},
+    live_audio:{enabled:true,standard:'configured',vertex:'disabled'}},
+   budgets:{research:{baseline:{max_pages:3},overrides:research,effective:{max_pages:3,...research},
+    fields:{max_pages:{label:'Страниц для чтения',env:'AGENTIC_MAX_PAGES',minimum:0,maximum:100}}}},
    live_routes:{provider,process_ids:['chat'],readiness:{openai:{configured:true},gemini:{configured:true}},
     can_restore_baseline:provider!=='baseline',openai_defaults:{chat:'openai-direct/gpt-6.1-terra'},note:'Только наличие ключей.'}});
   await page.route('**/*', async route=>{
@@ -63,7 +71,18 @@ process.stdin.on('end', async () => {
    if(path==='/controls'){documentLoads++;return route.fulfill({contentType:'text/html',body:data.html});}
    if(data.scripts[path])return route.fulfill({contentType:'application/javascript',body:data.scripts[path]});
    if(path.endsWith('.css'))return route.fulfill({contentType:'text/css',body:data.css});
-   if(path==='/api/admin/controls')return route.fulfill({json:snapshot()});
+   if(path==='/api/admin/controls'){
+    if(route.request().method()==='POST') {
+     assert.equal(route.request().headers()['x-csrf-token'],'test-profile-csrf');
+     const payload=route.request().postDataJSON(); configWrites.push(payload);
+     assert.equal(payload.expected_revision, revision);
+     if(payload.section==='provider') base=payload.value;
+     if(payload.section==='process') liveModel=payload.value.models[0];
+     if(payload.section==='budget') research=payload.value;
+     return route.fulfill({json:{revision:++revision}});
+    }
+    return route.fulfill({json:snapshot()});
+   }
    if(path==='/api/admin/controls/live-provider'){
     assert.equal(route.request().headers()['x-csrf-token'],'test-profile-csrf');
     const body=route.request().postDataJSON();writes.push(body);
@@ -91,6 +110,24 @@ process.stdin.on('end', async () => {
   await page.waitForFunction(()=>document.querySelector('#notice').classList.contains('error'));
   assert.equal(provider,'gemini');assert.equal(writes.length,3);
   assert.equal(await chat.locator('.model-input').inputValue(),'openai-direct/gpt-6.1-sol');
+  await page.getByRole('button',{name:'Обновить данные'}).click();
+  const baseCard=page.locator('#base-provider');
+  await baseCard.getByText('Диалог · действует назначение процесса').waitFor();
+  await baseCard.getByLabel('Провайдер базового маршрута').selectOption('openrouter');
+  await baseCard.getByRole('button',{name:'Сохранить базового провайдера'}).click();
+  await baseCard.getByText('Выбран OpenRouter', {exact:false}).waitFor();
+  const live=page.locator('article[data-id="live"]');
+  assert.equal(await live.locator('input').count(),1);
+  assert.equal(await live.getByRole('button',{name:'Добавить модель'}).count(),0);
+  await live.getByLabel('Модель аудиосеанса').fill('gemini-3.8-live-extended-thinking');
+  await live.getByRole('button',{name:'Сохранить модель аудиосеанса'}).click();
+  await page.getByText('Сохранено · ревизия 6.',{exact:false}).waitFor();
+  assert.deepEqual(configWrites[1].value,{models:['gemini-3.8-live-extended-thinking'],strategy:'sequential',inherit_user_model:false});
+  const researchCard=page.locator('#budget-research');
+  await researchCard.getByLabel('Страниц для чтения').fill('0');
+  await researchCard.getByRole('button',{name:'Сохранить ограничения'}).click();
+  await researchCard.getByText('Действует 0 · панель.',{exact:false}).waitFor();
+  assert.deepEqual(configWrites[2].value,{max_pages:0});
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:data.screenshot,fullPage:true});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);

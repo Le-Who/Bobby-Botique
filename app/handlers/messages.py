@@ -732,9 +732,8 @@ async def _handle_request(
                             update,
                             context,
                             prompt=_prompt,
-                            model=_ds["model"],
-                            aspect_ratio=_ds["aspect_ratio"],
-                            enhance=_ds.get("enhance_prompt", False),
+                            model=_ds.get("model"),
+                            aspect_ratio=_ds.get("aspect_ratio", "1:1"),
                         )
                         elapsed = api_logger.log_response("telegram", _st, method="handle_message")
                         await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=_uid)
