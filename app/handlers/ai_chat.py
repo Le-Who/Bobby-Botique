@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.config import settings
+from app.config import is_gemini_chat_model_id, settings
 from app.database import ChatState
 from app.handlers.ai_core import _resolve_ai_request
 from app.handlers.chat_logic import classify_resolution
@@ -467,8 +467,9 @@ async def _handle_regular_chat(
                 from app.repos.memory import get_current_retrieved_edge_ids
                 from app.repos.memory_consent import private_data_lease
 
-                memory_api_key = key_data["api_key"]
-                if model_used and model_used.startswith("openai-direct/"):
+                if is_gemini_chat_model_id(model_used):
+                    memory_api_key = key_data["api_key"]
+                else:
                     from app.repos.keys import get_available_gemini_key
                     from app.repos.memory_config import EMBEDDING_MODEL
 

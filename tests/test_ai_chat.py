@@ -181,17 +181,20 @@ async def test_base_provider_routes_inherited_chat_without_overwriting_choice(
 
 
 @pytest.mark.asyncio
-async def test_openai_chat_memory_recall_uses_separate_gemini_embedding_key(mock_boundaries, monkeypatch):
+@pytest.mark.parametrize(
+    "model",
+    ["openai-direct/test-chat", "opencode-go/qwen3.5-plus", "cat/selected-test", "google/gemini-3.1-flash-lite"],
+)
+async def test_external_chat_memory_recall_uses_separate_gemini_embedding_key(mock_boundaries, monkeypatch, model):
     from app.process_policies import ResolvedPolicy
     from app.repos.memory_config import EMBEDDING_MODEL
 
-    model = "openai-direct/test-chat"
     monkeypatch.setattr(
         "app.process_policies.resolve_process", AsyncMock(return_value=ResolvedPolicy((model,), "sequential", True, 42))
     )
     monkeypatch.setattr(
         "app.agent_use_cases.AgentRequestUseCase.resolve_exact_ai_request",
-        AsyncMock(return_value=({"api_key": "test-openai", "key_hash": "hash"}, model, "direct")),
+        AsyncMock(return_value=({"api_key": "test-chat-provider", "key_hash": "hash"}, model, "direct")),
     )
     embedding = AsyncMock(return_value={"api_key": "test-gemini-embedding", "key_hash": "embedding"})
     monkeypatch.setattr("app.repos.keys.get_available_gemini_key", embedding)

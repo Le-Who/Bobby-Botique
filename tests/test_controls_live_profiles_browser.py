@@ -53,6 +53,8 @@ process.stdin.on('end', async () => {
   page.on('dialog', dialog => dialog.accept());
   let revision=1, provider='baseline', conflict=false, documentLoads=0;
   let base='gemini', liveModel='gemini-3.8-live', research={};
+  let finishRefresh;
+  const delayedRefresh=new Promise(resolve=>{finishRefresh=resolve;});
   const writes=[], configWrites=[];
   const snapshot=()=>({revision,degraded:false,prompts:[],catalogs:[],limits:[],history:[],audio:[],
    commands:{available:false,commands:[]},
@@ -81,6 +83,7 @@ process.stdin.on('end', async () => {
      if(payload.section==='budget') research=payload.value;
      return route.fulfill({json:{revision:++revision}});
     }
+    if(conflict && revision===4) await delayedRefresh;
     return route.fulfill({json:snapshot()});
    }
    if(path==='/api/admin/controls/live-provider'){
@@ -109,12 +112,22 @@ process.stdin.on('end', async () => {
   await profile.getByRole('button',{name:'Включить OpenAI напрямую',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#notice').classList.contains('error'));
   assert.equal(provider,'gemini');assert.equal(writes.length,3);
+  assert.equal(writes[2].expected_revision,3);
   assert.equal(await chat.locator('.model-input').inputValue(),'openai-direct/gpt-6.1-sol');
-  await page.getByRole('button',{name:'Обновить данные'}).click();
   const baseCard=page.locator('#base-provider');
+  const saveBase=baseCard.getByRole('button',{name:'Сохранить базового провайдера'});
+  const refreshStarted=page.waitForRequest(request=>request.method()==='GET' &&
+    new URL(request.url()).pathname==='/api/admin/controls');
+  await page.getByRole('button',{name:'Обновить данные'}).click();
+  await refreshStarted;
+  assert.equal(await saveBase.isDisabled(),true);
+  finishRefresh();
+  await page.waitForFunction(()=>document.querySelector('#revision').textContent==='Ревизия 4');
+  assert.equal(await chat.locator('.model-input').inputValue(),'openai-direct/gpt-6.1-sol');
+  await chat.getByText('Черновик от ревизии 2; сейчас ревизия 4.').waitFor();
   await baseCard.getByText('Диалог · действует назначение процесса').waitFor();
   await baseCard.getByLabel('Провайдер базового маршрута').selectOption('openrouter');
-  await baseCard.getByRole('button',{name:'Сохранить базового провайдера'}).click();
+  await saveBase.click();
   await baseCard.getByText('Выбран OpenRouter', {exact:false}).waitFor();
   const live=page.locator('article[data-id="live"]');
   assert.equal(await live.locator('input').count(),1);

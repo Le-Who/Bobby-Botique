@@ -5,6 +5,7 @@ hit the AI router, and output a result that persists.
 """
 
 import asyncio
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -74,12 +75,16 @@ async def test_e2e_happy_path_conversation(db_conn_with_key, force_test_db_conn)
         )
     )
 
+    def gemini_memory_client(api_key):
+        assert hashlib.sha256(api_key.encode()).hexdigest() == key_hash, "Memory recall must use the Gemini test key"
+        return memory_client
+
     local_sem = asyncio.Semaphore(1)
     task_manager = TaskManager()
 
     with (
         patch("app.providers.get_provider_router", return_value=fake_router),
-        patch("app.repos.memory.get_cached_genai_client", return_value=memory_client),
+        patch("app.repos.memory.get_cached_genai_client", side_effect=gemini_memory_client),
         patch("app.handlers.messages.submit_task", task_manager.submit),
         patch("app.handlers.messages.try_submit_task", task_manager.try_submit),
         patch("app.repos.memory_autosave.submit_memory_task"),
