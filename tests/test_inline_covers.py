@@ -11,6 +11,7 @@ from telegram.error import BadRequest
 
 from app.runtime_settings import inline_covers, store
 from app.runtime_settings.lifecycle import runtime_settings_scope
+from app.runtime_settings.pollinations_images import KEY as POLLINATIONS_IMAGE_SETTINGS
 from tests.test_runtime_settings_store import Database
 
 
@@ -138,7 +139,7 @@ async def test_inline_choice_is_one_cached_photo_and_invalid_reference_uses_defa
     mint = AsyncMock(side_effect=mint_unused)
     monkeypatch.setattr(inline_covers, "mint_photo", mint)
     query = SimpleNamespace(
-        query="draw a blue cat", from_user=SimpleNamespace(id=1, language_code="en"), answer=AsyncMock()
+        query="draw a detailed blue cat <b>&", from_user=SimpleNamespace(id=1, language_code="en"), answer=AsyncMock()
     )
     update = SimpleNamespace(inline_query=query)
     context = SimpleNamespace(bot=bot)
@@ -146,30 +147,113 @@ async def test_inline_choice_is_one_cached_photo_and_invalid_reference_uses_defa
     async with runtime_settings_scope(snapshot):
         await inline.handle_inline_query(update, context)
         [results] = query.answer.await_args.args
-        assert [result.id for result in results] == ["img_turbo", "img_smart", "img_art", "img_meme"]
-        smart = results[1]
+        assert [result.id for result in results] == [
+            "img_auto:img_smart",
+            "img_turbo",
+            "img_smart",
+            "img_art",
+            "img_meme",
+            "img_edit",
+        ]
+        assert [result.title.split(" ", 1)[1] for result in results] == [
+            "Auto select",
+            "Quick sketch",
+            "Detailed scene",
+            "Illustration",
+            "Meme with text",
+            "Edit with words",
+        ]
+        assert len({result.description for result in results[1:]}) == 5
+        assert "Detailed scene" in results[0].description
+        assert "blue cat" not in results[0].description
+        assert "&lt;b&gt;&amp;" in results[0].caption
+        assert results[0].photo_file_id == "builtin-img_auto"
+        smart = results[2]
         assert smart.photo_file_id == "saved-smart"
         assert smart.input_message_content is None
         assert query.answer.await_args.kwargs == {"cache_time": 0, "is_personal": True}
-        assert mint.await_count == 3
+        assert mint.await_count == 5
 
         query.answer.side_effect = [BadRequest("Wrong file identifier/HTTP URL specified"), None]
         await inline.handle_inline_query(update, context)
         [fallback] = query.answer.await_args.args
         assert [result.id for result in fallback] == [result.id for result in results]
-        assert fallback[1].photo_file_id == "builtin-img_smart"
-        assert mint.await_count == 4
+        assert fallback[2].photo_file_id == "builtin-img_smart"
+        assert mint.await_count == 6
 
     async with runtime_settings_scope(store.SettingsSnapshot(10, {})):
         query.answer.side_effect = None
         await inline.handle_inline_query(update, context)
-    assert query.answer.await_args.args[0][1].photo_file_id == "builtin-img_smart"
+    assert query.answer.await_args.args[0][2].photo_file_id == "builtin-img_smart"
 
     query.query = "измени фото кота"
     snapshot = store.SettingsSnapshot(11, {inline_covers.cover_key("img_edit"): "saved-edit"})
     async with runtime_settings_scope(snapshot):
         await inline.handle_inline_query(update, context)
-    [edit] = query.answer.await_args.args[0]
-    assert (edit.id, edit.photo_file_id) == ("img_edit", "saved-edit")
-    assert "Edit from text" in edit.title
-    assert "Describe the edit in text only" in edit.description
+    auto, *manual = query.answer.await_args.args[0]
+    assert auto.id == "img_auto:img_edit"
+    assert "Edit with words" in auto.description
+    assert "Edit request detected" in auto.caption
+    assert [result.id for result in manual] == ["img_turbo", "img_smart", "img_art", "img_meme", "img_edit"]
+    assert manual[-1].photo_file_id == "saved-edit"
+    assert "from your text alone" in manual[-1].description
+
+
+@pytest.mark.asyncio
+async def test_manual_picker_toggle_uses_current_snapshot_and_fetches_only_needed_covers(monkeypatch):
+    from app.handlers import inline
+
+    async def cover_ids(_bot, presets, _snapshot, *, builtin_only=False):
+        return {preset: f"cover-{preset}" for preset in presets}
+
+    covers = AsyncMock(side_effect=cover_ids)
+    monkeypatch.setattr(inline, "resolve_photos", covers)
+    query = SimpleNamespace(
+        query='нарисуй кота с надписью "&<b>"',
+        from_user=SimpleNamespace(id=1, language_code="ru"),
+        answer=AsyncMock(),
+    )
+    update = SimpleNamespace(inline_query=query)
+    context = SimpleNamespace(bot=SimpleNamespace(first_name="Test", id=10))
+    async with runtime_settings_scope(store.SettingsSnapshot(20, {})):
+        await inline.handle_inline_query(update, context)
+    results = query.answer.await_args.args[0]
+    assert [result.title.split(" ", 1)[1] for result in results] == [
+        "Автовыбор",
+        "Быстрый эскиз",
+        "Детальная сцена",
+        "Иллюстрация",
+        "Мем с текстом",
+        "Правка словами",
+    ]
+    assert results[0].id == "img_auto:img_meme"
+    assert "Обнаружен текст в кавычках" in results[0].caption
+    assert "&amp;&lt;b&gt;" in results[0].caption
+    assert all("Обнаружен текст" not in result.caption for result in results[1:])
+
+    async with runtime_settings_scope(
+        store.SettingsSnapshot(21, {POLLINATIONS_IMAGE_SETTINGS: {"inline_manual_selection": False}})
+    ):
+        await inline.handle_inline_query(update, context)
+    [auto] = query.answer.await_args.args[0]
+    assert auto.id == "img_auto:img_meme"
+    assert auto.photo_file_id == "cover-img_auto"
+    assert covers.await_args.args[1] == ("img_auto",)
+    assert query.answer.await_args.kwargs == {"cache_time": 0, "is_personal": True}
+
+    covers.side_effect = [{}, {"img_meme": "cover-img_meme"}]
+    async with runtime_settings_scope(
+        store.SettingsSnapshot(22, {POLLINATIONS_IMAGE_SETTINGS: {"inline_manual_selection": False}})
+    ):
+        await inline.handle_inline_query(update, context)
+    [auto_fallback] = query.answer.await_args.args[0]
+    assert auto_fallback.id == "img_auto:img_meme"
+    assert auto_fallback.photo_file_id == "cover-img_meme"
+    assert [call.args[1] for call in covers.await_args_list[-2:]] == [("img_auto",), ("img_meme",)]
+
+    covers.side_effect = cover_ids
+    async with runtime_settings_scope(
+        store.SettingsSnapshot(23, {POLLINATIONS_IMAGE_SETTINGS: {"inline_manual_selection": True}})
+    ):
+        await inline.handle_inline_query(update, context)
+    assert [result.id for result in query.answer.await_args.args[0]] == [result.id for result in results]

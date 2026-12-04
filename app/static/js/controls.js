@@ -1011,10 +1011,23 @@
       else value[key] = next;
       markDraft(section, id, value, node, status);
     };
+    const manualSelection = element("input");
+    manualSelection.type = "checkbox";
+    manualSelection.checked = value.inline_manual_selection ?? baseline.inline_manual_selection ?? true;
+    const manualField = element("label", "check");
+    manualField.append(manualSelection, element("span", "", "Показывать ручные режимы в Telegram inline"));
+    const manualHelp = element("p", "control-note", (effective.inline_manual_selection ?? true)
+      ? "Сейчас после автовыбора показываются пять ручных режимов."
+      : "Сейчас в выдаче остаётся только автовыбор.");
+    manualHelp.id = "pollinations-inline-manual-current";
+    manualSelection.setAttribute("aria-describedby", manualHelp.id);
+    manualSelection.addEventListener("change", () => change("inline_manual_selection", manualSelection.checked));
+    node.insertBefore(manualField, fields);
+    node.insertBefore(manualHelp, fields);
     const choices = new Map(pollinationsModels.map(model => [String(model.id), model]));
     const labels = {
-      draw_default:"Модель /draw по умолчанию", img_turbo:"Inline Turbo", img_smart:"Inline Smart",
-      img_art:"Inline Art", img_meme:"Inline Meme", img_edit:"Inline Edit",
+      draw_default:"Модель /draw по умолчанию", img_turbo:"Inline · Быстрый эскиз", img_smart:"Inline · Детальная сцена",
+      img_art:"Inline · Иллюстрация", img_meme:"Inline · Мем с текстом", img_edit:"Inline · Правка словами",
     };
     for (const [key, label] of Object.entries(labels)) {
       const field = element("label", "field", label);

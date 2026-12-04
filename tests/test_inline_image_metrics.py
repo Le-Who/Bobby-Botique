@@ -59,14 +59,17 @@ async def test_inline_image_counts_its_completed_user_operation(monkeypatch, out
 
 
 @pytest.mark.asyncio
-async def test_smart_uses_configured_model_and_displays_actual_model(monkeypatch):
+@pytest.mark.parametrize("result_id", ["img_smart", "img_auto:img_smart"])
+async def test_smart_uses_configured_model_and_displays_actual_model(monkeypatch, result_id):
     from app.runtime_settings import pollinations_images, store
     from app.utils import background_tasks
 
     collector = MetricsCollector()
     monkeypatch.setattr(metrics, "metrics_collector", collector)
     get_snapshot = AsyncMock(
-        return_value=store.SettingsSnapshot(1, {pollinations_images.KEY: {"img_smart": "configured/model"}})
+        return_value=store.SettingsSnapshot(
+            1, {pollinations_images.KEY: {"img_smart": "configured/model", "inline_manual_selection": False}}
+        )
     )
     monkeypatch.setattr(store, "get_snapshot", get_snapshot)
 
@@ -86,7 +89,7 @@ async def test_smart_uses_configured_model_and_displays_actual_model(monkeypatch
     chosen = SimpleNamespace(
         inline_message_id="inline-id",
         query="нарисуй маяк",
-        result_id="img_smart",
+        result_id=result_id,
         from_user=SimpleNamespace(id=42, language_code="ru"),
     )
 

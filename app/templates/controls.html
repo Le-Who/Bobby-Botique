@@ -8,7 +8,7 @@
     <title>Управление · GemAI</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/controls.css', v='controls-reasoning-admin-20261108-1') }}" />
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/admin-api.js') }}" defer></script>
-    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls.js', v='controls-base-provider-20261204-2') }}" defer></script>
+    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls.js', v='controls-inline-labels-20261204-3') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-diagnostics.js', v='controls-20261023-3') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-queues.js', v='queues-20261028-1') }}" defer></script>
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/controls-navigation.js', v='controls-20261023-3') }}" defer></script>
@@ -66,7 +66,7 @@
             <div class="section-heading"><h3>Обложки inline</h3><p>Обложка видна при выборе режима в Telegram. После отправки она остаётся в сообщении до завершения генерации. Выбирайте файлы, которые можно показать пользователям бота.</p></div>
             <p class="muted">JPEG, PNG или WebP без анимации, до 5 МБ. Изображение вписывается в обложку 16:9.</p>
             <div class="cards compact">
-              {% for preset, label in [('img_turbo', 'Turbo'), ('img_smart', 'Smart'), ('img_art', 'Art'), ('img_meme', 'Meme'), ('img_edit', 'Edit')] %}
+              {% for preset, label in [('img_auto', 'Автовыбор'), ('img_turbo', 'Быстрый эскиз'), ('img_smart', 'Детальная сцена'), ('img_art', 'Иллюстрация'), ('img_meme', 'Мем с текстом'), ('img_edit', 'Правка словами')] %}
               <article class="control-card" data-cover-preset="{{ preset }}">
                 <h4>{{ label }}</h4>
                 <p data-cover-source class="muted">Загрузка обложки…</p>

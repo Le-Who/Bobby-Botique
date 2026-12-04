@@ -54,6 +54,7 @@ const { chromium } = require(data.playwright_module);
   const baseline = {
    draw_default:'zimage', draw_models:['zimage','flux'], img_turbo:'zimage', img_smart:'gptimage',
    img_art:'qwen-image', img_meme:'wan-image', img_edit:'klein', timeout_seconds:60, requests_per_hour:null,
+   inline_manual_selection:true,
   };
   const models = ['zimage','flux','qwen-image','wan-image','klein'].map(id => ({id,title:id,aliases:[],paid_only:false}));
   const posts = [];
@@ -88,7 +89,7 @@ const { chromium } = require(data.playwright_module);
   const card = page.locator('article[data-section="image"]');
   const save = card.getByRole('button',{name:'Сохранить настройки Pollinations'});
   const quota = card.getByLabel('Попыток за календарный час UTC');
-  const smart = card.getByLabel('Inline Smart',{exact:true});
+  const smart = card.getByLabel('Inline · Детальная сцена',{exact:true});
   const chain = page.locator('#image-list article[data-id="image.pollinations"]');
   assert.equal(await page.locator('#section-select').inputValue(),'images');
   assert.equal(await smart.inputValue(),'saved-old');
@@ -97,7 +98,7 @@ const { chromium } = require(data.playwright_module);
   await card.getByText('В каталоге отсутствуют ID: retired-draw.',{exact:false}).waitFor();
   assert.equal(await page.locator('#process-list article[data-id="image.pollinations"]').count(),0);
   await card.getByLabel('Модель /draw по умолчанию').selectOption('qwen-image');
-  await card.getByLabel('Inline Turbo').selectOption('zimage');
+  await card.getByLabel('Inline · Быстрый эскиз').selectOption('zimage');
   await card.getByLabel('Выбрать модель Pollinations 1').selectOption('wan-image');
   await card.getByLabel('Общий тайм-аут генерации, с').fill('75');
   await quota.fill('12');
@@ -146,21 +147,32 @@ const { chromium } = require(data.playwright_module);
   assert.deepEqual(posts[6].body,{section:'process',id:'image.pollinations',expected_revision:7,
    value:{models:['wan-image'],strategy:'sequential',inherit_user_model:false}});
   await smart.selectOption('qwen-image');
-  const smartReserves = card.locator('details').filter({hasText:'Резервные попытки · Inline Smart'});
+  const smartReserves = card.locator('details').filter({hasText:'Резервные попытки · Inline · Детальная сцена'});
   await smartReserves.locator('summary').click();
   await smartReserves.getByRole('button',{name:'Добавить резерв'}).click();
   assert.equal(await smartReserves.getByLabel('Модель 1',{exact:true}).inputValue(),'qwen-image');
   await smartReserves.getByRole('button',{name:'Добавить резерв'}).click();
-  await smartReserves.getByLabel('Выбрать модель Pollinations Inline Smart 2').selectOption('flux');
+  await smartReserves.getByLabel('Выбрать модель Pollinations Inline · Детальная сцена 2').selectOption('flux');
   await save.click();
   await page.getByText('Сохранено · ревизия 9.').waitFor();
   assert.deepEqual(posts[7].body.value.img_smart,['qwen-image','qwen-image','flux']);
-  assert.equal(await card.getByLabel('Inline Turbo').inputValue(),'');
+  assert.equal(await card.getByLabel('Inline · Быстрый эскиз').inputValue(),'');
   assert.equal(await smartReserves.getByLabel('Модель 2',{exact:true}).inputValue(),'flux');
   await smart.selectOption('');
   await save.click();
   await page.getByText('Сохранено · ревизия 10.').waitFor();
   assert.equal(Object.hasOwn(posts[8].body.value,'img_smart'),false);
+  const manual = card.getByLabel('Показывать ручные режимы в Telegram inline',{exact:true});
+  assert.equal(await manual.isChecked(),true);
+  await manual.uncheck();
+  await save.click();
+  await card.getByText('Сейчас в выдаче остаётся только автовыбор.',{exact:true}).waitFor();
+  assert.deepEqual(posts[9].body,{section:'image',id:'pollinations',expected_revision:10,value:{inline_manual_selection:false}});
+  assert.equal(await manual.isChecked(),false);
+  await manual.check();
+  await save.click();
+  await card.getByText('Сейчас после автовыбора показываются пять ручных режимов.',{exact:true}).waitFor();
+  assert.deepEqual(posts[10].body,{section:'image',id:'pollinations',expected_revision:11,value:{inline_manual_selection:true}});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),true);
   assert.deepEqual(errors,[]);
  } finally { await browser.close(); }

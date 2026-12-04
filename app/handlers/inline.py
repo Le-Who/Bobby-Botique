@@ -53,14 +53,15 @@ from telegram.ext import ContextTypes
 from app.cache import get_inline_context, store_inline_context
 from app.config import GEMINI_GROUNDING_FALLBACK_MODEL, GEMINI_GROUNDING_MODEL, settings
 from app.errors import is_error_message
+from app.handlers.inline_image_routing import parse_inline_query as parse_inline_query
 from app.i18n import t
 from app.metrics import metrics_collector
 from app.observability.content import content_fields
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
 from app.repos.settings_repo import get_global_setting
-from app.runtime_settings.inline_covers import PRESETS as IMAGE_COVER_PRESETS
 from app.runtime_settings.inline_covers import resolve_photos
 from app.runtime_settings.lifecycle import operation_snapshot
+from app.runtime_settings.pollinations_images import KEY as POLLINATIONS_IMAGE_SETTINGS
 from app.tarot import SpreadType
 from app.utils.api_logger import api_logger
 from app.utils.metrics_middleware import MetricsMiddleware
@@ -110,48 +111,9 @@ _INLINE_SEARCH_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_IMAGE_INTENT_RE = re.compile(
-    r"(?:"
-    r"нарисуй|нарисуйте|нарисовать|рисуй"
-    r"|изобрази|изобразите|изобразить"
-    r"|сгенерируй|сгенерируйте|сгенерировать"
-    r"|создай\s+(?:изображение|картинку|рисунок|арт|фото|картину|аватар|постер|обложку|мем)"
-    r"|создайте\s+(?:изображение|картинку|рисунок|арт|фото|картину)"
-    r"|создать\s+(?:изображение|картинку|рисунок|арт|фото|картину)"
-    r"|сделай\s+(?:изображение|картинку|рисунок|арт|фото|картину|аватар|мем)"
-    r"|покажи\s+(?:изображение|картинку|рисунок)"
-    r"|draw|draws|drawing"
-    r"|generate\s*(?:an?\s+)?(?:image|picture|photo|art|illustration|avatar|meme)"
-    r"|create\s*(?:an?\s+)?(?:image|picture|photo|art|illustration|avatar|meme)"
-    r"|make\s*(?:an?\s+)?(?:image|picture|photo|art|illustration|avatar|meme)"
-    r"|imagine|portrait"
-    r")",
-    re.IGNORECASE,
-)
-
-_QUOTED_TEXT_RE = re.compile(r'["\u00ab\u00bb\u201c\u201d].+?["\u00ab\u00bb\u201c\u201d]|\'.+?\'', re.DOTALL)
-
-_IMAGE_EDIT_INTENT_RE = re.compile(
-    r"(?:"
-    r"(?:измени|отредактируй|добавь|убери|замени|перекраси"
-    r"|улучши|подправь|подтяни|ретушируй|обрежь|вырежи|удали)"
-    r"\s+(?:фото|фотку|картинку|изображение)"
-    r"|"
-    r"(?:удал[ий]|сотри|убери|вырежи)\s+(?:фон|задний\s+план)"
-    r"\s+(?:(?:с|на|у|из|со)\s+)?(?:фото|фотки|картинки|картинку|изображени[яе])"
-    r"|"
-    r"(?:edit|change|add|remove|replace|modify|inpaint"
-    r"|enhance|retouch|touch.?up|crop|upscale)"
-    r"\s+(?:фото|фотку|картинку|изображение|image|photo|picture|the\s+image|the\s+photo)"
-    r"|"
-    r"(?:remove|erase)\s+(?:the\s+)?background"
-    r"\s+(?:from\s+)?(?:фото|фотки|картинки|image|photo|picture|the\s+image|the\s+photo)"
-    r")",
-    re.IGNORECASE,
-)
-
-_IMAGE_PRESET_IDS = ("img_turbo", "img_smart", "img_art", "img_meme")
-_IMG_EDIT_ID = "img_edit"
+_IMAGE_PRESET_IDS = ("img_turbo", "img_smart", "img_art", "img_meme", "img_edit")
+_IMAGE_AUTO_COVER = "img_auto"
+_IMAGE_AUTO_PREFIX = f"{_IMAGE_AUTO_COVER}:"
 
 _BOARD_PREFIX_RE = re.compile(r"^(?:доска|board|трекер)\s*:\s*", re.IGNORECASE)
 
@@ -274,48 +236,6 @@ def _parse_inline_followup_query(query: str) -> tuple[str, str] | None:
     if not match:
         return None
     return match.group(1).lower(), match.group(2).strip()
-
-
-def parse_inline_query(query: str) -> dict:
-    """Parse an inline query to determine its intent, stripped prompt, and auto-routed models.
-
-    Returns a dict with:
-      - is_image_intent: bool
-      - stripped_prompt: str
-      - has_edit_intent: bool
-      - has_quoted_text: bool
-    """
-    if not query:
-        return {}
-
-    user_query = query.strip()
-    is_image = bool(_IMAGE_INTENT_RE.search(user_query))
-    has_edit_intent = bool(_IMAGE_EDIT_INTENT_RE.search(user_query))
-
-    if has_edit_intent:
-        is_image = True
-
-    if not is_image:
-        return {
-            "is_image_intent": False,
-            "stripped_prompt": user_query,
-            "has_edit_intent": False,
-            "has_quoted_text": False,
-        }
-
-    if _IMAGE_INTENT_RE.search(user_query):
-        stripped_prompt = _IMAGE_INTENT_RE.sub("", user_query, count=1).strip(" ,-.!") or user_query
-    else:
-        stripped_prompt = user_query
-
-    has_quoted_text = bool(_QUOTED_TEXT_RE.search(stripped_prompt))
-
-    return {
-        "is_image_intent": True,
-        "stripped_prompt": stripped_prompt,
-        "has_edit_intent": has_edit_intent,
-        "has_quoted_text": has_quoted_text,
-    }
 
 
 async def handle_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -469,42 +389,51 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
 
     if parsed.get("is_image_intent"):
         stripped_prompt = parsed["stripped_prompt"]
-        has_quoted_text = parsed["has_quoted_text"]
-        has_edit_intent = parsed["has_edit_intent"]
+        suggested = parsed["preset"]
+        snapshot = await operation_snapshot()
+        manual_selection = snapshot.values.get(POLLINATIONS_IMAGE_SETTINGS, {}).get("inline_manual_selection", True)
+        covers = (_IMAGE_AUTO_COVER, *_IMAGE_PRESET_IDS) if manual_selection else (_IMAGE_AUTO_COVER,)
 
-        routed_presets: tuple[str, ...]
-        if has_edit_intent:
-            routed_presets = (_IMG_EDIT_ID,)
-            auto_hint = t("inline.img_edit_hint", lang)
-        elif has_quoted_text:
-            routed_presets = ("img_meme", *(preset for preset in _IMAGE_PRESET_IDS if preset != "img_meme"))
-            auto_hint = t("inline.img_meme_hint", lang)
-        else:
-            routed_presets = _IMAGE_PRESET_IDS
-            auto_hint = ""
+        async def cover_files(*, builtin_only: bool = False) -> dict[str, str]:
+            file_ids = await resolve_photos(context.bot, covers, snapshot, builtin_only=builtin_only)
+            if not manual_selection and _IMAGE_AUTO_COVER not in file_ids:
+                file_ids.update(await resolve_photos(context.bot, (suggested,), snapshot, builtin_only=builtin_only))
+            return file_ids
 
         def photo_results(file_ids: dict[str, str]) -> list[InlineQueryResultCachedPhoto]:
-            return [
-                InlineQueryResultCachedPhoto(
-                    id=result_id,
-                    photo_file_id=file_ids[result_id],
-                    title=t(f"inline.{result_id}", lang),
-                    description=(f"{auto_hint} · {stripped_prompt[:70]}" if auto_hint else stripped_prompt[:100]),
-                    caption=(
-                        t("inline.img_caption", lang, prompt=_html.escape(stripped_prompt[:200]))
-                        + (f"\n<i>{_html.escape(auto_hint)}</i>" if auto_hint else "")
-                        + "\n"
-                        + t("inline.loading", lang)
-                    ),
-                    parse_mode="HTML",
-                    reply_markup=_get_loading_keyboard(lang),
+            results = []
+            prompt_caption = t("inline.img_caption", lang, prompt=_html.escape(stripped_prompt[:200]))
+            for cover in covers:
+                auto = cover == _IMAGE_AUTO_COVER
+                preset = suggested if auto else cover
+                file_id = file_ids.get(cover) or (file_ids.get(suggested) if auto else None)
+                if file_id is None:
+                    continue
+                title = t(f"inline.{preset}", lang)
+                description = t(f"inline.{preset}_description", lang)
+                caption = prompt_caption
+                if auto:
+                    description = f"{title} · {description}"
+                    auto_caption = t("inline.img_auto_caption", lang, mode=title)
+                    caption += f"\n<i>{_html.escape(auto_caption)}</i>"
+                    if preset == "img_edit":
+                        caption += f"\n<i>{_html.escape(t('inline.img_edit_hint', lang))}</i>"
+                    elif preset == "img_meme" and parsed["has_quoted_text"]:
+                        caption += f"\n<i>{_html.escape(t('inline.img_meme_hint', lang))}</i>"
+                results.append(
+                    InlineQueryResultCachedPhoto(
+                        id=f"{_IMAGE_AUTO_PREFIX}{preset}" if auto else preset,
+                        photo_file_id=file_id,
+                        title=t("inline.img_auto", lang) if auto else title,
+                        description=description,
+                        caption=f"{caption}\n{t('inline.loading', lang)}",
+                        parse_mode="HTML",
+                        reply_markup=_get_loading_keyboard(lang),
+                    )
                 )
-                for result_id in routed_presets
-                if result_id in file_ids
-            ]
+            return results
 
-        snapshot = await operation_snapshot()
-        file_ids = await resolve_photos(context.bot, routed_presets, snapshot)
+        file_ids = await cover_files()
         try:
             await query.answer(photo_results(file_ids), cache_time=0, is_personal=True)
         except BadRequest as error:
@@ -518,7 +447,7 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
                 )
             ):
                 raise
-            fallback = await resolve_photos(context.bot, routed_presets, snapshot, builtin_only=True)
+            fallback = await cover_files(builtin_only=True)
             await query.answer(photo_results(fallback), cache_time=0, is_personal=True)
         return
 
@@ -783,7 +712,8 @@ async def handle_chosen_inline_result(update: Update, context: ContextTypes.DEFA
         return
 
     if result_id.startswith("img_"):
-        preset = result_id if result_id in IMAGE_COVER_PRESETS else "img_turbo"
+        preset_id = result_id.removeprefix(_IMAGE_AUTO_PREFIX)
+        preset = preset_id if preset_id in _IMAGE_PRESET_IDS else "img_turbo"
         parsed = parse_inline_query(user_query)
         prompt = parsed.get("stripped_prompt", user_query)
         get_task_manager().submit(

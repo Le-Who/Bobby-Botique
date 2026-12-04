@@ -8,8 +8,9 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 from hashlib import sha256
+from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageOps
 from telegram import Bot, InputFile
 
 from app.config import settings
@@ -20,21 +21,15 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 _SIZE = (800, 450)
 _FORMAT = ("JPEG", "PNG", "WEBP")
 _FILE_ID = re.compile(r"[A-Za-z0-9_-]{1,512}={0,2}\Z")
-_STYLES = {
-    "img_turbo": ((13, 17, 23), (88, 166, 255), "⚡ Turbo"),
-    "img_smart": ((13, 43, 13), (0, 230, 118), "🤖 Smart"),
-    "img_art": ((26, 13, 46), (204, 119, 255), "🎨 Art"),
-    "img_meme": ((43, 21, 0), (255, 170, 0), "🅰️ Meme"),
-    "img_edit": ((26, 26, 13), (255, 224, 102), "🪄 Edit"),
-}
-PRESETS = tuple(_STYLES)
+_ASSET_DIR = Path(__file__).with_name("assets") / "inline_covers"
+PRESETS = ("img_auto", "img_turbo", "img_smart", "img_art", "img_meme", "img_edit")
 _builtin_ids: dict[tuple[int, str], str] = {}
 _mint_lock = asyncio.Lock()
 logger = logging.getLogger(__name__)
 
 
 def cover_key(preset: str) -> str:
-    if preset not in _STYLES:
+    if preset not in PRESETS:
         raise KeyError(preset)
     return PREFIX + preset
 
@@ -59,26 +54,10 @@ def status(snapshot: SettingsSnapshot) -> dict[str, str | None]:
 
 @lru_cache(maxsize=len(PRESETS))
 def builtin_photo(preset: str) -> bytes:
-    background, foreground, label = _STYLES[preset]
-    width, height = _SIZE
-    image = Image.new("RGB", _SIZE, background)
-    draw = ImageDraw.Draw(image)
-    font_large = ImageFont.load_default(size=56)
-    font_small = ImageFont.load_default(size=28)
-    hint = "⏳ Генерация…"
-    x1, y1, x2, y2 = draw.textbbox((0, 0), label, font=font_large)
-    hx1, hy1, hx2, hy2 = draw.textbbox((0, 0), hint, font=font_small)
-    gap = 18
-    title_y = (height - (y2 - y1) - gap - (hy2 - hy1)) / 2
-    draw.text(((width - (x2 - x1)) / 2, title_y), label, fill=foreground, font=font_large)
-    draw.text(
-        ((width - (hx2 - hx1)) / 2, title_y + (y2 - y1) + gap),
-        hint,
-        fill=tuple(max(0, color - 60) for color in foreground),
-        font=font_small,
-    )
+    cover_key(preset)
     output = io.BytesIO()
-    image.save(output, format="JPEG", quality=75)
+    with Image.open(_ASSET_DIR / f"{preset}.webp", formats=("WEBP",)) as image:
+        image.convert("RGB").save(output, format="JPEG", quality=90)
     return output.getvalue()
 
 

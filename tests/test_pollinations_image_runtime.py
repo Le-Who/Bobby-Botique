@@ -52,22 +52,28 @@ async def test_controls_validate_save_conflict_and_restore_pollinations_images(m
 
     assert (await save({"img_smart": "unlisted"}, 0)).status_code == 400
     assert (await save({"requests_per_hour": True}, 0)).status_code == 400
+    assert (await save({"inline_manual_selection": "false"}, 0)).status_code == 400
+    assert (await save({"inline_manual_selection": 0}, 0)).status_code == 400
     assert (await save({"draw_models": ["zimage", "tongyi-mai/z-image-turbo"]}, 0)).status_code == 400
     assert (
         await save({"models": ["zimage", "gptimage"]}, 0, section="process", identity="image.pollinations")
     ).status_code == 200
-    assert (await save({"img_smart": "gptimage", "requests_per_hour": 2}, 1)).status_code == 200
+    assert (
+        await save({"img_smart": "gptimage", "requests_per_hour": 2, "inline_manual_selection": False}, 1)
+    ).status_code == 200
     assert (await save({"requests_per_hour": 1}, 1)).status_code == 409
 
     catalog.side_effect = httpx.ConnectError("catalog offline")
     assert (await save({"img_smart": "zimage"}, 2)).status_code == 503
-    saved = {"img_smart": "openai/gpt-image-1-mini", "requests_per_hour": 0}
+    saved = {"img_smart": "openai/gpt-image-1-mini", "requests_per_hour": 0, "inline_manual_selection": False}
     assert (await save(saved, 2)).status_code == 200
     response = await client.get("/api/admin/controls")
     assert response.status_code == 200
     state = (await response.get_json())["pollinations_images"]
     assert state["legacy_models"] == ["tongyi-mai/z-image-turbo", "openai/gpt-image-1-mini"]
     assert state["effective"]["img_turbo"] == "tongyi-mai/z-image-turbo"
+    assert state["baseline"]["inline_manual_selection"] is True
+    assert state["effective"]["inline_manual_selection"] is False
     assert state["overrides"] == saved
 
     restored = await client.post(
@@ -76,6 +82,7 @@ async def test_controls_validate_save_conflict_and_restore_pollinations_images(m
     assert restored.status_code == 200
     persistent = await backend.get_snapshot(force=True)
     assert pollinations_images.KEY not in persistent.values
+    assert pollinations_images.status(persistent)["effective"]["inline_manual_selection"] is True
     assert pollinations_images.image_model_plan("img_smart", persistent) == (
         "tongyi-mai/z-image-turbo",
         "openai/gpt-image-1-mini",
@@ -97,6 +104,16 @@ async def test_controls_validate_save_conflict_and_restore_pollinations_images(m
     assert restored.status_code == 200
     restored_state = await backend.get_snapshot(force=True)
     assert pollinations_images.image_model_plan("img_smart", restored_state) == ("openai/gpt-image-1-mini",)
+    assert pollinations_images.status(restored_state)["effective"]["inline_manual_selection"] is False
+
+    reset = await client.post(
+        "/api/admin/controls",
+        json={"section": "image", "id": "pollinations", "reset": True, "expected_revision": 6},
+        headers=headers,
+    )
+    assert reset.status_code == 200
+    reset_state = await backend.get_snapshot(force=True)
+    assert pollinations_images.status(reset_state)["effective"]["inline_manual_selection"] is True
 
 
 @pytest.mark.asyncio

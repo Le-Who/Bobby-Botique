@@ -21,7 +21,7 @@ INLINE_IMAGE_DEFAULTS = {
     "img_edit": "klein",
 }
 _MODEL_FIELDS = {"draw_default", *INLINE_IMAGE_DEFAULTS}
-_FIELDS = _MODEL_FIELDS | {"draw_models", "timeout_seconds", "requests_per_hour"}
+_FIELDS = _MODEL_FIELDS | {"draw_models", "timeout_seconds", "requests_per_hour", "inline_manual_selection"}
 _RESERVE_REQUEST = """
 if tonumber(redis.call('GET', KEYS[1]) or '0') >= tonumber(ARGV[1]) then return 0 end
 redis.call('INCR', KEYS[1])
@@ -77,6 +77,8 @@ def validate_overrides(value: Any) -> dict[str, Any]:
     quota = clean.get("requests_per_hour")
     if quota is not None and (type(quota) is not int or not 0 <= quota <= 10_000):
         raise ValueError("Лимит Pollinations должен быть целым числом от 0 до 10000 или null")
+    if "inline_manual_selection" in clean and type(clean["inline_manual_selection"]) is not bool:
+        raise ValueError("Ручной выбор inline должен быть true или false")
     return clean
 
 
@@ -87,6 +89,7 @@ def _baseline() -> dict[str, Any]:
         **INLINE_IMAGE_DEFAULTS,
         "timeout_seconds": settings.IMAGE_GEN_TIMEOUT,
         "requests_per_hour": None,
+        "inline_manual_selection": True,
     }
 
 
