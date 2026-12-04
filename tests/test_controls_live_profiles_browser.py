@@ -32,7 +32,10 @@ def test_live_profile_switch_conflict_drafts_and_mobile(tmp_path):
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("admin-api.js", "controls.js", "controls-navigation.js")
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "playwright_module": (browser_root / "node_modules/playwright").as_posix(),
         "screenshot": (tmp_path / "live-profile-mobile.png").as_posix(),
         "desktop_screenshot": (tmp_path / "live-profile-desktop.png").as_posix(),
@@ -72,7 +75,7 @@ process.stdin.on('end', async () => {
    const path=new URL(route.request().url()).pathname;
    if(path==='/controls'){documentLoads++;return route.fulfill({contentType:'text/html',body:data.html});}
    if(data.scripts[path])return route.fulfill({contentType:'application/javascript',body:data.scripts[path]});
-   if(path.endsWith('.css'))return route.fulfill({contentType:'text/css',body:data.css});
+   if(data.css[path])return route.fulfill({contentType:'text/css',body:data.css[path]});
    if(path==='/api/admin/controls'){
     if(route.request().method()==='POST') {
      assert.equal(route.request().headers()['x-csrf-token'],'test-profile-csrf');

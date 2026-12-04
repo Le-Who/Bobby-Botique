@@ -58,7 +58,10 @@ async def test_command_search_navigation_and_refresh_in_browser(tmp_path):
                 encoding="utf-8"
             ),
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "commands": command_inventory(application),
         "replacement": command_inventory(replacement),
         "playwright_module": (browser_root / "node_modules/playwright").as_posix(),
@@ -86,7 +89,7 @@ process.stdin.on('end', async () => {
       if (path === '/api/admin/controls') return route.fulfill({ json: {
         revision: 1, degraded: false, processes: [], prompts: [], catalogs: [], limits: [], history: [],
       }});
-      if (path === '/static/css/controls.css') return route.fulfill({ contentType: 'text/css', body: data.css });
+      if (data.css[path]) return route.fulfill({ contentType: 'text/css', body: data.css[path] });
       if (data.scripts[path]) return route.fulfill({ contentType: 'text/javascript', body: data.scripts[path] });
       if (path === '/controls') return route.fulfill({ contentType: 'text/html', body: data.html });
       return route.abort();
@@ -168,7 +171,10 @@ async def test_alias_editor_save_conflict_refresh_reset_and_mobile(tmp_path):
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("admin-api.js", "controls.js", "controls-navigation.js")
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "commands": command_alias_inventory(application, SettingsSnapshot(1, {})),
         "playwright_module": (browser_root / "node_modules/playwright").as_posix(),
         "screenshot": (tmp_path / "alias-editor-mobile.png").as_posix(),
@@ -225,7 +231,7 @@ process.stdin.on('end', async () => {
         return route.fulfill({ json: { revision, degraded: false, processes: [], prompts: [], catalogs: [],
           limits: [], history: [], commands: catalog() } });
       }
-      if (path === '/static/css/controls.css') return route.fulfill({ contentType: 'text/css', body: data.css });
+      if (data.css[path]) return route.fulfill({ contentType: 'text/css', body: data.css[path] });
       if (data.scripts[path]) return route.fulfill({ contentType: 'text/javascript', body: data.scripts[path] });
       if (path === '/controls') return route.fulfill({ contentType: 'text/html', body: data.html });
       return route.abort();

@@ -3,9 +3,14 @@
 
   const sections = [...document.querySelectorAll('.control-section')];
   const links = [...document.querySelectorAll('.sidebar nav a')];
+  const imageLinks = [...document.querySelectorAll('.image-nav a')];
   const picker = document.getElementById('section-select');
   const revision = document.getElementById('revision');
   const visibleRevision = document.getElementById('view-revision');
+  const context = document.getElementById('view-context');
+  const toolbar = context.closest('.view-toolbar');
+  const images = document.getElementById('images');
+  let contextFrame = 0;
   const filters = [
     ['process-search', 'process'],
     ['process-group', 'group'],
@@ -16,22 +21,55 @@
     ['diagnostics-filter', 'model_status'],
   ];
 
-  function showSection({ focus = false } = {}) {
+  function updateImageContext() {
+    contextFrame = 0;
+    if (images.hidden) return;
+    const toolbarBottom = toolbar.getBoundingClientRect().bottom;
+    const groups = [...images.querySelectorAll('[data-image-group]')].filter(group => group.children.length);
+    const current = groups.findLast(group => group.getBoundingClientRect().top <= toolbarBottom + 24) || groups[0];
+    const label = current?.dataset.imageGroup || '';
+    if (context.textContent !== label) context.textContent = label;
+  }
+
+  function queueImageContext() {
+    if (!images.hidden && !contextFrame) contextFrame = requestAnimationFrame(updateImageContext);
+  }
+
+  function syncStickyOffset() {
+    const toolbarTop = parseFloat(getComputedStyle(toolbar).top) || 0;
+    const rootPadding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    const edge = toolbarTop + toolbar.offsetHeight;
+    images.style.setProperty('--image-focus-margin', `${Math.max(0, edge - rootPadding + 8)}px`);
+    queueImageContext();
+  }
+
+  function showSection({ focus = false, alignImageTarget = false } = {}) {
     const selected = location.hash.slice(1);
-    const id = sections.some(section => section.id === selected) ? selected : 'processes';
+    const imageTarget = imageLinks.some(link => link.hash === `#${selected}`) ? document.getElementById(selected) : null;
+    const id = imageTarget ? 'images' : sections.some(section => section.id === selected) ? selected : 'processes';
     for (const section of sections) section.hidden = section.id !== id;
     for (const link of links) {
       if (link.hash === `#${id}`) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
     }
-    picker.value = id;
-    document.dispatchEvent(new CustomEvent('controls:sectionchange', { detail: id }));
-    if (focus) {
-      const heading = document.getElementById(id).querySelector('h2');
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-      heading.scrollIntoView({ block: 'start' });
+    for (const link of imageLinks) {
+      if (link.hash === location.hash) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
     }
+    picker.value = id;
+    context.toggleAttribute('data-image-context', id === 'images');
+    context.hidden = false;
+    if (id === 'images') updateImageContext();
+    else context.textContent = document.getElementById(id).querySelector('h2')?.textContent || '';
+    document.dispatchEvent(new CustomEvent('controls:sectionchange', { detail: id }));
+    if (!focus && !alignImageTarget) return;
+    const target = imageTarget || (focus ? document.getElementById(id).querySelector('h2') : null);
+    if (!target) return;
+    if (focus) {
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+    target.scrollIntoView({ block: 'start' });
   }
 
   function navigate(id) {
@@ -73,9 +111,16 @@
 
   new MutationObserver(restoreFilters).observe(document.getElementById('process-group'), { childList: true });
   new MutationObserver(() => { visibleRevision.textContent = revision.textContent; }).observe(revision, { childList: true, characterData: true, subtree: true });
+  new ResizeObserver(queueImageContext).observe(images);
+  new ResizeObserver(syncStickyOffset).observe(toolbar);
+  window.addEventListener('scroll', queueImageContext, { passive: true });
+  window.addEventListener('resize', syncStickyOffset);
+  document.addEventListener('controls:snapshot', () => {
+    if (imageLinks.some(link => link.hash === location.hash)) showSection({ alignImageTarget: true });
+  }, { once: true });
   window.addEventListener('hashchange', () => showSection());
   window.addEventListener('popstate', () => { showSection(); restoreFilters(); });
   visibleRevision.textContent = revision.textContent;
   restoreFilters();
-  showSection();
+  showSection({ alignImageTarget: true });
 })();

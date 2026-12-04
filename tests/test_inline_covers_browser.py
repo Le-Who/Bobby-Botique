@@ -35,6 +35,10 @@ def test_inline_cover_upload_preview_conflict_and_reset():
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("controls.js", "controls-navigation.js", "controls-inline-covers.js", "admin-api.js")
         },
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "cover": base64.b64encode(builtin_photo("img_smart")).decode(),
         "playwright": playwright.as_posix(),
     }
@@ -59,6 +63,7 @@ const { chromium } = require(data.playwright);
       const request = route.request(), path = new URL(request.url()).pathname;
       if (path === '/controls') return route.fulfill({contentType:'text/html', body:data.page});
       if (data.scripts[path]) return route.fulfill({contentType:'text/javascript', body:data.scripts[path]});
+      if (data.css[path]) return route.fulfill({contentType:'text/css', body:data.css[path]});
       if (path === '/api/admin/controls/pollinations-image-models') return route.fulfill({json:{models:[{id:'zimage', aliases:[]}]}});
       if (path === '/api/admin/controls' && request.method() === 'POST') {
         const change = request.postDataJSON();

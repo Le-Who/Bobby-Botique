@@ -1,0 +1,74 @@
+:root {
+  color-scheme: dark;
+  --admin-bg: #3f5578;
+  --admin-surface: #4a6387;
+  --admin-field: #3c567b;
+  --admin-raised: #4f678c;
+  --admin-rail: #364e75;
+  --admin-text: #fcf6f1;
+  --admin-muted: #e5edf8;
+  --admin-line: #849abb;
+  --admin-control-line: #b5cae3;
+  --admin-accent: #d7e9ff;
+  --admin-accent-soft: #354e76;
+  --admin-ink: #243858;
+  --admin-mist: #d5e5f4;
+  --admin-mist-ink: #223c5b;
+  --admin-peach: #ffe0c7;
+  --admin-peach-soft: #ebc5b3;
+  --admin-peach-ink: #412838;
+  --admin-peach-hover: #f6ddcf;
+  --admin-focus: #e6f2ff;
+  --admin-focus-dark: #253c60;
+  --admin-success: #caf7e4;
+  --admin-success-soft: #386163;
+  --admin-warning: #ffdfae;
+  --admin-warning-soft: #68523f;
+  --admin-error: #ffdae2;
+  --admin-error-soft: #684558;
+  --admin-font: "Golos Text", "Segoe UI", system-ui, sans-serif;
+  --admin-mono: "JetBrains Mono", Consolas, monospace;
+  --admin-gutter: clamp(16px, 3vw, 40px);
+}
+
+.admin-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.admin-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--admin-peach-ink);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.admin-nav a:hover {
+  background: var(--admin-peach-hover);
+  color: var(--admin-peach-ink);
+}
+
+.admin-nav a[aria-current="page"] {
+  background: var(--admin-ink);
+  color: var(--admin-text);
+}
+
+.admin-nav a:focus-visible {
+  outline: 2px solid var(--admin-focus-dark);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .admin-nav a {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+}

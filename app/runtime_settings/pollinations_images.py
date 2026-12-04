@@ -124,6 +124,7 @@ def status(snapshot: store.SettingsSnapshot) -> dict[str, Any]:
             **overrides,
             **{field: plan[0] for field, plan in plans.items()},
         },
+        "draw_model_plan": list(plans["draw_default"]),
         "inline_model_plans": {field: list(plans[field]) for field in INLINE_IMAGE_DEFAULTS},
         "legacy_models": list(legacy.get("models", ())),
         "legacy_inherit_user_model": legacy.get("inherit_user_model", False),

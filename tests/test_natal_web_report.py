@@ -38,6 +38,7 @@ def _run_browser_regression(payload: dict, scenario: str) -> None:
             static_root / "css/natal-theme.css",
             static_root / "css/natal-report.css",
             static_root / "js/admin-api.js",
+            static_root / "css/admin-theme.css",
             static_root / "css/daily-admin.css",
             *sorted((static_root / "js").glob("daily-*.js")),
         ]

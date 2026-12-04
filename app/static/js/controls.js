@@ -98,7 +98,11 @@
     node.classList.toggle("error", !!error);
   }
 
-  function notice(value, error) { message(byId("notice"), value, error); }
+  function notice(value, error, routine = false) {
+    const node = byId("notice");
+    node.classList.toggle("routine", routine);
+    message(node, value, error);
+  }
 
   async function api(path, body) {
     return window.AdminApi.adminRequest(path, {
@@ -136,7 +140,7 @@
     document.querySelectorAll("button[data-mutation], button[data-draft-action]").forEach((button) => { button.disabled = value || needsRefresh; });
   }
 
-  async function load({snapshot} = {}) {
+  async function load({snapshot, initial = false} = {}) {
     const sequence = ++loadSequence;
     try {
       const data = snapshot || await api(endpoint);
@@ -165,7 +169,7 @@
       notice(data.degraded
         ? "Часть данных недоступна. Проверьте источник и повторите загрузку перед сохранением."
         : `Данные обновлены · ревизия ${data.revision}${drafts.count() ? ` · черновиков: ${drafts.count()}` : ""}`,
-      !!data.degraded);
+      !!data.degraded, initial && !data.degraded);
       return { ok: true, data };
     } catch (error) {
       if (sequence !== loadSequence) return { ok: false, superseded: true };
@@ -365,7 +369,7 @@
       if (availableModels.length) {
         const picker = element("select", "model-picker");
         picker.setAttribute("aria-label", `Выбрать модель ${pickerLabel} ${index + 1}`);
-        picker.append(element("option", "", `Выбрать ${pickerLabel}…`));
+        picker.append(element("option", "", pickerLabel.startsWith("Pollinations") ? "Из каталога…" : `Выбрать ${pickerLabel}…`));
         picker.firstElementChild.value = "";
         availableModels.forEach(model => {
           const option = element("option", "", model);
@@ -394,6 +398,7 @@
           changed();
           const nextIndex = delta === 0 ? Math.min(index, next.length - 1) : index + delta;
           const target = holder.children[nextIndex]?.querySelector("input") ||
+            holder.nextElementSibling?.querySelector("button") ||
             holder.closest("article")?.querySelector(".actions button");
           target?.focus({ preventScroll: true });
         });
@@ -987,6 +992,19 @@
     }
   }
 
+  function imageModelDisclosure(label, context, panel) {
+    const button = action(label, "quiet image-model-disclosure", () => applyExpanded(panel.hidden));
+    const applyExpanded = expanded => {
+      panel.hidden = !expanded;
+      button.setAttribute("aria-expanded", String(expanded));
+    };
+    button.id = `${panel.id}-toggle`;
+    button.setAttribute("aria-controls", panel.id);
+    button.setAttribute("aria-label", `${label} · ${context}`);
+    applyExpanded(byId(panel.id)?.hidden === false);
+    return button;
+  }
+
   function renderPollinationsImages(settings, route) {
     const holder = byId("image-list");
     if (!settings) {
@@ -994,16 +1012,27 @@
       return;
     }
     const section = "image", id = "pollinations";
-    const {baseline, effective, overrides, inline_model_plans: effectivePlans, legacy_models: legacyModels, legacy_inherit_user_model: usePresetFirst,
-      quota_scope: quotaScope} = settings;
+    const {baseline, effective, overrides, draw_model_plan: drawPlan, inline_model_plans: effectivePlans,
+      legacy_models: legacyModels, legacy_inherit_user_model: usePresetFirst, quota_scope: quotaScope} = settings;
     const draft = drafts.getDraft(section, id);
     let value = draft?.value ?? overrides;
     const node = card(section, id);
-    node.append(header({title:"Pollinations", source:Object.keys(overrides).length ? "admin" : "baseline"}, id));
-    node.append(element("p", "control-note", "Изменения применяются к новым операциям. Другие экземпляры перечитают настройки после TTL кэша в 5 секунд."));
-    const fields = element("div", "audio-parameters");
+    const draw = element("section", "image-form-section");
+    const inline = element("section", "image-form-section");
+    const limits = element("section", "image-form-section");
+    draw.dataset.imageGroup = "/draw";
+    inline.dataset.imageGroup = "Telegram inline";
+    limits.dataset.imageGroup = "Лимиты Pollinations";
+    const menu = element("div", "image-model-details");
+    menu.id = "pollinations-draw-menu";
+    const inlineHeading = element("div", "image-inline-heading");
+    const limitFields = element("div", "image-limit-fields");
+    draw.append(element("h4", "image-form-title image-draw-title", "Команда /draw"));
+    inlineHeading.append(element("h4", "image-form-title image-inline-title", "Режимы Telegram inline"));
+    inline.append(inlineHeading);
+    limits.append(element("h4", "image-form-title", "Тайм-аут и лимит Pollinations"), limitFields);
     const numericFields = [];
-    node.append(fields);
+    node.append(draw, inline, limits);
     const status = feedback(node);
     const change = (key, next) => {
       value = {...value};
@@ -1022,17 +1051,22 @@
     manualHelp.id = "pollinations-inline-manual-current";
     manualSelection.setAttribute("aria-describedby", manualHelp.id);
     manualSelection.addEventListener("change", () => change("inline_manual_selection", manualSelection.checked));
-    node.insertBefore(manualField, fields);
-    node.insertBefore(manualHelp, fields);
+    const manual = element("div", "image-inline-manual");
+    manual.append(manualField, manualHelp);
+    inlineHeading.append(manual);
     const choices = new Map(pollinationsModels.map(model => [String(model.id), model]));
     const labels = {
-      draw_default:"Модель /draw по умолчанию", img_turbo:"Inline · Быстрый эскиз", img_smart:"Inline · Детальная сцена",
-      img_art:"Inline · Иллюстрация", img_meme:"Inline · Мем с текстом", img_edit:"Inline · Правка словами",
+      draw_default:"Модель /draw по умолчанию", img_turbo:"Быстрый эскиз", img_smart:"Детальная сцена",
+      img_art:"Иллюстрация", img_meme:"Мем с текстом", img_edit:"Правка словами",
     };
     for (const [key, label] of Object.entries(labels)) {
-      const field = element("label", "field", label);
-      const select = element("select");
-      select.setAttribute("aria-label", label);
+      const isDraw = key === "draw_default";
+      const accessibleLabel = isDraw ? label : `Inline · ${label}`;
+      const field = element("label", "image-model-label", isDraw ? "По умолчанию" : label);
+      const select = element("select", "image-model-field");
+      select.id = `pollinations-${key}-model`;
+      field.htmlFor = select.id;
+      select.setAttribute("aria-label", accessibleLabel);
       const usesChain = legacyModels.length > 0;
       const inheritedModel = usesChain && !usePresetFirst ? legacyModels[0] : baseline[key];
       const inherited = element("option", "", `Наследовать · ${inheritedModel}`);
@@ -1054,22 +1088,46 @@
       }
       addSavedOption(selected);
       select.value = selected ?? "";
-      field.append(select);
       const source = Object.hasOwn(overrides, key) ? "отдельное назначение"
         : usesChain ? (usePresetFirst ? "базовая модель с общей резервной цепочкой" : "общая цепочка") : "базовая модель";
-      const liveReserves = effectivePlans?.[key]?.slice(1) ?? [];
-      const note = element("small", "muted", `Действует ${effective[key]} · ${source}.${liveReserves.length ? ` Резервы: ${liveReserves.join(" → ")}.` : ""}`);
+      const liveReserves = (isDraw ? drawPlan : effectivePlans?.[key])?.slice(1) ?? [];
+      const note = element("p", "muted image-current-model");
+      note.append("Действует ", element("code", "", effective[key]), ` · ${source}.`);
       note.id = `pollinations-${key}-current`;
       select.setAttribute("aria-describedby", note.id);
-      const group = element("div");
-      group.append(field, note);
-      if (key === "draw_default") {
-        select.addEventListener("change", () => change(key, select.value || undefined));
+      const group = element("div", "image-model-row");
+      const details = isDraw ? menu : element("div", "image-model-details");
+      if (!isDraw) details.id = `pollinations-${key}-editor`;
+      details.append(note);
+      if (liveReserves.length) {
+        const reserves = element("p", "muted image-live-reserves", `Резервы: ${liveReserves.join(" → ")}.`);
+        details.append(reserves);
+      }
+      const pendingModel = element("p", "muted image-model-pending");
+      pendingModel.id = `pollinations-${key}-pending`;
+      const pending = element("small", "image-draft-mark", "Черновик");
+      field.append(pending);
+      details.append(pendingModel);
+      const showPending = () => {
+        pending.hidden = JSON.stringify(value[key]) === JSON.stringify(overrides[key]);
+        pendingModel.hidden = pending.hidden;
+        select.setAttribute("aria-describedby", pending.hidden ? note.id : `${note.id} ${pendingModel.id}`);
+        const model = select.value || inheritedModel;
+        select.title = model;
+        pendingModel.replaceChildren("Модель в черновике ", element("code", "", model));
+      };
+      const setModel = next => {
+        change(key, next);
+        showPending();
+      };
+      showPending();
+      const detailsLabel = isDraw ? `Маршрут и меню · ${effective.draw_models.length}` : `Резервы · ${liveReserves.length}`;
+      group.append(field, select, imageModelDisclosure(detailsLabel, accessibleLabel, details), details);
+      if (isDraw) {
+        select.addEventListener("change", () => setModel(select.value || undefined));
+        draw.append(group);
       } else {
-        const details = element("details", "baseline");
-        details.open = plan.length > 1;
-        details.append(element("summary", "", `Резервные попытки · ${label}`));
-        details.append(element("p", "muted", "Резервы идут по порядку. Повтор модели создаёт ещё одну попытку. Выбор «Наследовать» сбрасывает цепочку этого режима."));
+        details.append(element("p", "muted image-chain-help", "Повтор ID создаёт ещё одну попытку. «Наследовать» сбрасывает цепочку этого режима."));
         const reserveRows = element("div", "model-chain");
         const readReserves = () => [...reserveRows.querySelectorAll(".model-input")].map(input => input.value.trim());
         const savePlan = () => {
@@ -1077,9 +1135,9 @@
           const primary = select.value || inheritedModel;
           addSavedOption(primary);
           select.value = primary;
-          change(key, reserves.length ? [primary, ...reserves] : primary);
+          setModel(reserves.length ? [primary, ...reserves] : primary);
         };
-        const showReserves = models => modelRows(reserveRows, models, savePlan, [...choices.keys()], `Pollinations ${label}`);
+        const showReserves = models => modelRows(reserveRows, models, savePlan, [...choices.keys()], `Pollinations ${accessibleLabel}`);
         showReserves(plan.slice(1));
         details.append(reserveRows);
         actionRow(details).append(action("Добавить резерв", "secondary", () => {
@@ -1093,12 +1151,11 @@
           if (select.value) savePlan();
           else {
             showReserves([]);
-            change(key, undefined);
+            setModel(undefined);
           }
         });
-        group.append(details);
+        inline.append(group);
       }
-      fields.append(group);
     }
     for (const [key, label, min, max, explanation] of [
       ["timeout_seconds", "Общий тайм-аут генерации, с", 1, 300, `На всю цепочку. Пустое поле использует базовый тайм-аут ${baseline.timeout_seconds} с.`],
@@ -1112,7 +1169,9 @@
       input.step = "1";
       input.value = Number.isNaN(value[key]) ? "" : (value[key] ?? "");
       input.placeholder = key === "timeout_seconds" ? String(baseline[key]) : "Без локального предела";
-      const note = element("small", "muted", explanation);
+      const actual = key === "timeout_seconds" ? `Действует ${effective[key]} с.`
+        : effective[key] == null ? "Локальный предел не задан." : `Действует предел ${effective[key]} попыток.`;
+      const note = element("p", "muted", `${actual} ${explanation}`);
       note.id = `pollinations-${key}-help`;
       input.setAttribute("aria-describedby", note.id);
       input.addEventListener("input", () => change(key, input.validity.badInput ? NaN :
@@ -1121,18 +1180,17 @@
       field.append(input);
       const group = element("div");
       group.append(field, note);
-      fields.append(group);
+      limitFields.append(group);
     }
     const quotaScopeText = quotaScope === "process" ? "Счётчик ведётся отдельно на каждом экземпляре."
       : "Redis делит счётчик между экземплярами.";
     const quotaNote = element("p", "control-note", `Лимит учитывает и неудачные отправки Pollinations из /draw, inline и Daily Croc, включая ручные. ${quotaScopeText} Бюджет Pollen действует отдельно.`);
-    const menu = element("div", "limit-setting");
-    menu.append(element("h4", "", "Модели Pollinations в меню /draw"));
-    menu.append(element("p", "muted", "Порядок строк задаёт порядок в меню. Здесь можно выбрать от 1 до 12 моделей. Выбор модели по умолчанию доступен отдельной кнопкой."));
+    menu.append(element("p", "muted image-chain-help", "Порядок строк задаёт порядок моделей в меню /draw. Для модели по умолчанию есть отдельная кнопка."));
     const knownIds = new Set(pollinationsModels.flatMap(model => [model.id, ...(model.aliases || [])]));
     const unavailable = choices.size ? effective.draw_models.filter(model => !knownIds.has(model)) : [];
     if (unavailable.length) {
-      menu.append(element("p", "control-note", `В каталоге отсутствуют ID: ${unavailable.join(", ")}. Их можно оставить в списке при изменении настроек.`));
+      draw.append(element("p", "image-catalog-warning", `Моделей вне каталога · ${unavailable.length}`));
+      menu.append(element("p", "image-catalog-warning", `В каталоге отсутствуют ID: ${unavailable.join(", ")}. Их можно оставить в списке при изменении настроек.`));
     }
     const chain = element("div", "model-chain");
     const readRows = () => [...chain.querySelectorAll(".model-input")].map(input => input.value.trim());
@@ -1152,8 +1210,8 @@
       showRows(baseline.draw_models);
       change("draw_models", undefined);
     }));
-    node.insertBefore(quotaNote, status);
-    node.insertBefore(menu, status);
+    limits.append(quotaNote);
+    node.insertBefore(element("p", "image-apply-note muted", "Настройки действуют для новых операций. Другие экземпляры получают их в течение 5 секунд."), status);
     const actions = actionRow(node);
     actions.append(mutationButton("Сбросить настройки Pollinations", "quiet", () => save(section, id, status, true)));
     actions.append(mutationButton("Сохранить настройки Pollinations", "save", () => {
@@ -1164,6 +1222,7 @@
       }
       const models = value.draw_models;
       if (models && (!models.length || models.some(model => !model) || new Set(models).size !== models.length)) {
+        if (menu.hidden) byId(`${menu.id}-toggle`).click();
         message(status, "Добавьте от 1 до 12 разных ID моделей в меню /draw.", true);
         return;
       }
@@ -1179,7 +1238,11 @@
     staleDraftControl(node, section, id, overrides, status);
     if (draft) message(status, `Черновик · исходная ревизия ${draft.expected_revision}`);
     holder.replaceChildren(node);
-    if (route) holder.append(renderProcess({...route, title:"Общая цепочка Pollinations"}));
+    if (route) {
+      const chainEditor = renderProcess({...route, title:"Общая цепочка Pollinations"});
+      chainEditor.dataset.imageGroup = "Общая цепочка";
+      holder.append(chainEditor);
+    }
   }
 
   function addCustom(section, holder, snapshotItems, idField, renderItem) {
@@ -1447,7 +1510,8 @@
   function render() {
     const focused = document.activeElement;
     const focusedCard = focused?.closest("article[data-id]");
-    const focusIndex = focusedCard ? [...focusedCard.querySelectorAll("input, textarea, select, button")].indexOf(focused) : -1;
+    const focusable = "input, textarea, select, button, summary";
+    const focusIndex = focusedCard ? [...focusedCard.querySelectorAll(focusable)].indexOf(focused) : -1;
     const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
     const data = drafts.getSnapshot();
     byId("revision").textContent = `Ревизия ${data.revision}`;
@@ -1504,8 +1568,9 @@
     if (focusedCard && focusIndex >= 0) {
       const replacement = [...document.querySelectorAll("article[data-id]")].find(node =>
         node.dataset.id === focusedCard.dataset.id && node.dataset.section === focusedCard.dataset.section);
-      const field = replacement?.querySelectorAll("input, textarea, select, button")[focusIndex];
-      if (field && !field.disabled && !replacement.hidden) {
+      const sameField = focused.id && byId(focused.id);
+      const field = sameField && replacement?.contains(sameField) ? sameField : replacement?.querySelectorAll(focusable)[focusIndex];
+      if (field && !field.disabled && !field.closest("[hidden]")) {
         field.focus({ preventScroll: true });
         if (selection && typeof field.setSelectionRange === "function" && field.type !== "number") field.setSelectionRange(...selection);
       }
@@ -1543,5 +1608,5 @@
     event.preventDefault();
     event.returnValue = "";
   });
-  load();
+  load({initial:true});
 })();

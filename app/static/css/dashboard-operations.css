@@ -1,6 +1,188 @@
-.operations-section{min-width:0}.operations-note{color:var(--text-dim,#a0aec0);font-size:12px;max-width:85ch;line-height:1.6}
-.operations-section>a{display:inline-block;color:#67d4e8;font-size:13px;min-height:44px;padding:10px 0}
-.operations-table-scroll{max-width:100%;overflow-x:auto;margin:16px 0;border:1px solid var(--border,#304158);border-radius:8px}
-.operations-table{border-collapse:collapse;width:100%;min-width:690px;text-align:left;font-size:12px}.operations-table th,.operations-table td{padding:12px;border-bottom:1px solid var(--border,#304158);vertical-align:top}.operations-table th{color:#a0aec0;font-weight:500}.operations-table td{overflow-wrap:anywhere;max-width:180px}.operations-table .low-sample{color:#efc18f}
+.operations-section{min-width:0}.operations-note{color:var(--text-dim);font-size:12px;max-width:85ch;line-height:1.6}
+.operations-section>a{display:inline-block;color:var(--accent);font-size:13px;min-height:44px;padding:10px 0}
+.operations-table-scroll{max-width:100%;overflow-x:auto;margin:16px 0;border:1px solid var(--border);border-radius:8px}
+.operations-table{border-collapse:collapse;width:100%;min-width:690px;text-align:left;font-size:12px}.operations-table th,.operations-table td{padding:12px;border-bottom:1px solid var(--border);vertical-align:top}.operations-table th{color:var(--text-muted);font-weight:500}.operations-table td{overflow-wrap:anywhere;max-width:180px}.operations-table .low-sample{color:var(--amber)}
 .operations-load{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin:16px 0}
-.operations-load article{padding:16px;border:1px solid var(--border,#304158);border-radius:8px;background:#111827;min-width:0}.operations-load h3{font-size:14px;margin:0 0 10px}.operations-load p{font-size:12px;margin:8px 0;overflow-wrap:anywhere}.operations-load .unavailable{color:#efc18f}
+.operations-load article{padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface);min-width:0}.operations-load h3{font-size:14px;margin:0 0 10px}.operations-load p{font-size:12px;margin:8px 0;overflow-wrap:anywhere}.operations-load .unavailable{color:var(--amber)}
+
+.admin-dashboard {
+  --bg: var(--admin-bg);
+  --bg-surface: var(--admin-surface);
+  --surface: var(--admin-surface);
+  --surface-hover: var(--admin-raised);
+  --border: var(--admin-line);
+  --border-hover: var(--admin-control-line);
+  --text: var(--admin-text);
+  --text-muted: var(--admin-muted);
+  --text-dim: var(--admin-muted);
+  --accent: var(--admin-accent);
+  --accent-glow: var(--admin-accent-soft);
+  --violet: var(--admin-accent);
+  --green: var(--admin-success);
+  --amber: var(--admin-warning);
+  --rose: var(--admin-error);
+  background-image: none;
+  font-family: var(--admin-font);
+}
+
+.admin-dashboard .topbar {
+  min-height: 57px;
+  gap: clamp(10px, 2vw, 24px);
+  padding: 8px var(--admin-gutter);
+  background: var(--admin-peach-soft);
+}
+
+.admin-dashboard .topbar-logo {
+  font: 700 23px/1 var(--admin-font);
+  letter-spacing: -.045em;
+  color: var(--admin-peach-ink);
+}
+
+.admin-dashboard .topbar-right {
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.admin-dashboard .topbar-clock {
+  color: var(--admin-peach-ink);
+}
+
+.admin-dashboard .topbar-live {
+  color: #235854;
+}
+
+.admin-dashboard .topbar-live:is([data-state="stale"], [data-state="unavailable"]) {
+  color: #6b4127;
+}
+
+.admin-dashboard #live-dot {
+  background: currentColor;
+  color: #235854;
+  box-shadow: none;
+}
+
+.admin-dashboard #live-dot:is([data-state="stale"], [data-state="unavailable"]) {
+  background: currentColor;
+  color: #6b4127;
+}
+
+.admin-dashboard .tab-bar {
+  top: 57px;
+  padding-inline: var(--admin-gutter);
+  background: var(--admin-rail);
+}
+
+.admin-dashboard .tab {
+  min-height: 44px;
+  border-radius: 6px 6px 0 0;
+  font-family: var(--admin-font);
+}
+
+.admin-dashboard .tab.active {
+  color: var(--admin-mist-ink);
+  border-bottom-color: var(--admin-mist-ink);
+  background: var(--admin-mist);
+}
+
+.admin-dashboard :is(.tab, a, select, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--admin-focus);
+  outline-offset: -2px;
+}
+
+.admin-dashboard :is(.topbar a, .tab.active):focus-visible {
+  outline-color: var(--admin-focus-dark);
+}
+
+.admin-dashboard .topbar a[aria-current]:focus-visible {
+  outline-color: var(--admin-focus);
+}
+
+.admin-dashboard :is(input, textarea)::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.admin-dashboard .tab-badge {
+  color: var(--admin-ink);
+}
+
+.admin-dashboard .overview-intro {
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--admin-mist);
+}
+
+.admin-dashboard .overview-intro h1 {
+  color: var(--admin-mist-ink);
+  font-family: var(--admin-font);
+  letter-spacing: -.04em;
+}
+
+.admin-dashboard .overview-intro p,
+.admin-dashboard .overview-cadence {
+  color: var(--admin-mist-ink);
+}
+
+.admin-dashboard .cadence-mark {
+  background: var(--admin-mist-ink);
+  box-shadow: none;
+}
+
+.admin-dashboard .section-title,
+.admin-dashboard #panel-overview > .section-title,
+.admin-dashboard #panel-overview > .dash-section > .section-title {
+  color: var(--admin-peach);
+  font-size: .95rem;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.admin-dashboard #panel-overview .card {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.admin-dashboard #panel-overview .card-label {
+  color: var(--text-muted);
+}
+
+.admin-dashboard #card-services {
+  border-top-color: var(--border) !important;
+}
+
+.admin-dashboard .provider-intro a {
+  color: var(--accent);
+}
+
+.admin-dashboard .tag-neutral {
+  background: var(--admin-field);
+  color: var(--admin-muted);
+}
+
+.admin-dashboard .traffic-note[data-coverage="partial"] {
+  color: var(--amber);
+}
+
+@media (max-width: 1000px) {
+  .admin-dashboard .topbar {
+    position: relative;
+    flex-wrap: wrap;
+  }
+
+  .admin-dashboard .tab-bar {
+    top: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .admin-dashboard .topbar .admin-nav {
+    order: 2;
+    flex-basis: 100%;
+  }
+
+  .admin-dashboard .topbar-right {
+    width: auto;
+    gap: 6px;
+  }
+}

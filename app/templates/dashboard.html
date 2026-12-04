@@ -4,36 +4,37 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GemAI Bot v2 | Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-operations.css', v='operations-20261028-1') }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-theme.css', v='admin-theme-20261204-fuji') }}" />
     <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/dashboard-operations.js', v='operations-20261028-1') }}" defer></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Work+Sans:wght@300;400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <link
       rel="stylesheet"
       href="{{ url_for('static', filename='css/style.css', v='dashboard-20261023-4') }}"
     />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-operations.css', v='operations-20261204-fuji') }}" />
   </head>
-  <body>
+  <body class="admin-dashboard">
     <div class="topbar">
       <div class="topbar-left">
-        <span class="topbar-logo">GEMAIBOT</span>
-        <span class="topbar-version">v2</span>
+        <span class="topbar-logo">GemAI</span>
       </div>
+      <nav class="admin-nav" lang="ru" aria-label="Разделы панели">
+        <a href="/" aria-current="page">Мониторинг</a>
+        <a href="/controls">Управление</a>
+        <a href="/controls#diagnostics">Диагностика моделей</a>
+        <a href="/controls#commands">Команды</a>
+        <a href="/admin_daily">Daily Admin</a>
+        <a href="{{ url_for('logout') }}">Выйти ↗</a>
+      </nav>
       <div class="topbar-right">
         <span class="topbar-clock" id="clock"></span>
         <span class="topbar-dot" id="live-dot" data-state="unavailable"></span>
         <span class="topbar-live" id="live-status" data-state="unavailable" role="status">CONNECTING</span>
-        <a href="/controls" class="topbar-nav" title="Управление моделями и промптами">Управление</a>
-        <a href="/controls#diagnostics" class="topbar-nav">Диагностика моделей</a>
-        <a href="/controls#commands" class="topbar-nav" title="Команды и текстовые алиасы бота">Команды</a>
-        <a href="/admin_daily" class="topbar-nav" title="Daily Admin Center">Daily Admin</a>
-        <a href="{{ url_for('logout') }}" class="topbar-logout" title="Sign out"
-          >↗ Logout</a
-        >
       </div>
     </div>
 
@@ -48,7 +49,6 @@
       <div class="tab-panel active" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
       <div class="overview-intro">
         <div>
-          <p class="overview-kicker">GEMAIBOT / OPERATIONS</p>
           <h1>System overview</h1>
           <p>Service health, response quality, and workload in one view.</p>
         </div>

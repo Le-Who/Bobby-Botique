@@ -17,7 +17,11 @@ async def _page(path):
     static = Path(__file__).resolve().parents[1] / "app/static"
     assets = {
         f"/static/{path.relative_to(static).as_posix()}": path.read_text(encoding="utf-8")
-        for path in [*static.glob("js/controls*.js"), static / "css/controls.css", static / "css/daily-admin.css"]
+        for path in [
+            *static.glob("js/controls*.js"),
+            static / "css/controls.css",
+            static / "css/controls-images.css",
+        ]
     }
     return {"html": await response.get_data(as_text=True), "headers": dict(response.headers), "assets": assets}
 

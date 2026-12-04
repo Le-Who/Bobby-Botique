@@ -26,7 +26,9 @@ def test_queue_revision_controls_and_operations_evidence_in_chromium(tmp_path, s
     template = "controls.html" if surface == "queues" else "dashboard.html"
     paths = [
         "js/admin-api.js",
+        "css/admin-theme.css",
         "css/controls.css",
+        "css/controls-images.css",
         "css/style.css",
         "css/dashboard-operations.css",
         "js/controls.js",

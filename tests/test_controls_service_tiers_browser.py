@@ -32,7 +32,10 @@ def test_openai_model_tier_save_conflict_catalog_and_mobile(tmp_path):
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("admin-api.js", "controls.js", "controls-navigation.js")
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "module": module.as_posix(),
         "desktop": (tmp_path / "tiers-desktop.png").as_posix(),
         "mobile": (tmp_path / "tiers-mobile.png").as_posix(),
@@ -64,7 +67,7 @@ process.stdin.on('end',async()=>{
    const path=new URL(route.request().url()).pathname;
    if(path==='/controls'){loads++;return route.fulfill({contentType:'text/html',body:data.html});}
    if(data.scripts[path])return route.fulfill({contentType:'application/javascript',body:data.scripts[path]});
-   if(path.endsWith('.css'))return route.fulfill({contentType:'text/css',body:data.css});
+   if(data.css[path])return route.fulfill({contentType:'text/css',body:data.css[path]});
    if(path==='/api/admin/controls'&&route.request().method()==='GET')return route.fulfill({json:snapshot()});
    if(path==='/api/admin/controls'&&route.request().method()==='POST'){
     const body=route.request().postDataJSON();writes.push(body);assert.equal(route.request().headers()['x-csrf-token'],'tier-csrf');

@@ -37,8 +37,10 @@ def _browser_probe(tmp_path, surface):
                 ROOT / "app/static/js/controls-diagnostics.js",
                 ROOT / "app/static/js/controls-navigation.js",
                 ROOT / "app/static/js/dashboard-operations.js",
+                ROOT / "app/static/css/admin-theme.css",
                 ROOT / "app/static/css/dashboard-operations.css",
                 ROOT / "app/static/css/controls.css",
+                ROOT / "app/static/css/controls-images.css",
                 ROOT / "app/static/css/style.css",
             )
         },

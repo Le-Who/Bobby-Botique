@@ -71,6 +71,7 @@ async def test_controls_validate_save_conflict_and_restore_pollinations_images(m
     assert response.status_code == 200
     state = (await response.get_json())["pollinations_images"]
     assert state["legacy_models"] == ["tongyi-mai/z-image-turbo", "openai/gpt-image-1-mini"]
+    assert state["draw_model_plan"] == state["legacy_models"]
     assert state["effective"]["img_turbo"] == "tongyi-mai/z-image-turbo"
     assert state["baseline"]["inline_manual_selection"] is True
     assert state["effective"]["inline_manual_selection"] is False
@@ -114,6 +115,36 @@ async def test_controls_validate_save_conflict_and_restore_pollinations_images(m
     assert reset.status_code == 200
     reset_state = await backend.get_snapshot(force=True)
     assert pollinations_images.status(reset_state)["effective"]["inline_manual_selection"] is True
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({}, ["provider/baseline"]),
+        (
+            {"process:image.pollinations": {"models": ["provider/legacy", "provider/reserve"]}},
+            ["provider/legacy", "provider/reserve"],
+        ),
+        (
+            {"process:image.pollinations": {"models": ["provider/legacy"], "inherit_user_model": True}},
+            ["provider/baseline", "provider/legacy"],
+        ),
+        (
+            {
+                "process:image.pollinations": {"models": ["provider/legacy", "provider/reserve"]},
+                pollinations_images.KEY: {"draw_default": "provider/explicit", "requests_per_hour": 2},
+            },
+            ["provider/explicit"],
+        ),
+    ],
+)
+def test_pollinations_status_lists_active_draw_chain(monkeypatch, values, expected):
+    monkeypatch.setattr(pollinations_images.settings, "POLLINATIONS_DEFAULT_IMAGE_MODEL", "provider/baseline")
+    snapshot = store.SettingsSnapshot(3, values)
+
+    state = pollinations_images.status(snapshot)
+    assert state["draw_model_plan"] == expected
+    assert state["effective"]["draw_default"] == expected[0]
 
 
 @pytest.mark.asyncio

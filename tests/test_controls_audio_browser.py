@@ -37,7 +37,10 @@ async def test_audio_catalog_edit_order_default_save_conflict_reset_and_mobile(t
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("admin-api.js", "controls.js", "controls-navigation.js")
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "baseline": {"gemini": GEMINI, "elevenlabs": ELEVENLABS},
         "playwright_module": (browser_root / "node_modules/playwright").as_posix(),
         "screenshot": (tmp_path / "tts-editor-mobile.png").as_posix(),
@@ -84,7 +87,7 @@ process.stdin.on('end', async () => {
           })),
         }});
       }
-      if (path === '/static/css/controls.css') return route.fulfill({ contentType: 'text/css', body: data.css });
+      if (data.css[path]) return route.fulfill({ contentType: 'text/css', body: data.css[path] });
       if (data.scripts[path]) return route.fulfill({ contentType: 'text/javascript', body: data.scripts[path] });
       if (path === '/controls') return route.fulfill({ contentType: 'text/html', body: data.html });
       return route.abort();

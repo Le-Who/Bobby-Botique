@@ -37,7 +37,10 @@ async def test_rpd_rpm_save_disable_reset_and_discard_are_independent(tmp_path):
             f"/static/js/{name}": (ROOT / "app/static/js" / name).read_text(encoding="utf-8")
             for name in ("admin-api.js", "controls.js", "controls-navigation.js")
         },
-        "css": (ROOT / "app/static/css/controls.css").read_text(encoding="utf-8"),
+        "css": {
+            f"/static/css/{name}": (ROOT / "app/static/css" / name).read_text(encoding="utf-8")
+            for name in ("admin-theme.css", "controls.css", "controls-images.css")
+        },
         "baseline": {"gemini": GEMINI, "elevenlabs": ELEVENLABS},
         "playwright_module": (browser_root / "node_modules/playwright").as_posix(),
         "screenshot": (tmp_path / "tts-editor-mobile.png").as_posix(),
@@ -70,7 +73,7 @@ process.stdin.on('end', async () => {
     return route.fulfill({json:{revision,degraded:false,processes:[],prompts:[],catalogs:[],audio:[],history:[],limits:[{model:'gemini-test',limit,source:'admin',rpm_limit,rpm_source:'admin'},{model:'gemini-test-image',limit:null,rpm_limit:null,rpd_supported:false}],commands:{available:false,commands:[]}}});
    }
    if(data.scripts[path]) return route.fulfill({contentType:'text/javascript',body:data.scripts[path]});
-   if(path === '/static/css/controls.css') return route.fulfill({contentType:'text/css',body:data.css});
+   if(data.css[path]) return route.fulfill({contentType:'text/css',body:data.css[path]});
    if(path === '/controls') return route.fulfill({contentType:'text/html',body:data.html});
    return route.abort();
   });
