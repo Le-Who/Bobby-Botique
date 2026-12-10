@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from app.observability.events import emit
-from app.providers import opencode, openrouter
+from app.providers import openrouter
 from app.providers.base import get_provider_for_model
 from app.providers.stream_types import (
     GenerationRequest,
@@ -41,8 +41,7 @@ async def test_credential_stays_on_transport_not_error_boundary(monkeypatch, cap
         actual_auth.append(request.headers.get("authorization") or request.headers.get("x-api-key"))
         return httpx.Response(503, headers={"x-request-id": header_value}, text=body_marker + key)
 
-    owner = opencode if model.endswith("minimax-m2.7") else openrouter
-    target = openrouter.api_logger if legacy else owner
+    target = openrouter.api_logger if legacy else openrouter
     name = "log_error" if legacy else "record_provider_exception"
     observed = Mock(wraps=getattr(target, name))
     monkeypatch.setattr(target, name, observed)

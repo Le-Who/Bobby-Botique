@@ -9,12 +9,13 @@ import httpx
 from google.genai.errors import APIError
 from PIL import Image
 
-from app.errors import ErrorCode, classify_error_from_exception, classify_error_from_status_code, tag_error
+from app.errors import ErrorCode, classify_error_from_exception, tag_error
 from app.metrics import metrics_collector
 from app.observability.provider_events import record_provider_exception, record_provider_validation_failure
 from app.observability.redaction import register_provider_credential, sanitize_event
 from app.observability.schema import ExceptionEvidence, fingerprint
 from app.providers.base import AIResponse, BaseAIProvider
+from app.providers.http_stream_policy import status_failure, stream_failure
 from app.providers.sse import json_sse_events
 from app.providers.stream_types import (
     FailurePhase,
@@ -26,12 +27,11 @@ from app.providers.stream_types import (
     RetryDisposition,
     RouteUsed,
     StreamCompleted,
-    StreamFailed,
     ThinkingLevel,
     TokenUsage,
     VisibleTextBuffer,
 )
-from app.providers.typed_payloads import openai_messages
+from app.providers.typed_payloads import anthropic_messages_payload, openai_messages
 from app.request_context import get_request_id
 from app.utils.api_logger import api_logger
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
@@ -80,188 +80,172 @@ class OpenRouterProvider(BaseAIProvider):
             return ProviderKind.FREETHEAI
         return ProviderKind.OPENROUTER
 
+    def _messages_stream_limit(self, model_name: str) -> int | None:
+        return None
+
+    def _get_url_for_model(self, model_name: str) -> str:
+        return self._get_url()
+
+    def _get_headers_for_model(self, model_name: str) -> dict[str, str]:
+        return self._get_headers()
+
     async def stream(self, request: GenerationRequest, *, model_name: str):
-        """Emit typed events from an OpenAI-compatible chat-completions stream."""
-        route = RouteUsed(
-            provider=self._provider_kind(),
-            requested_model=request.models[0],
-            actual_model=model_name,
-        )
-        messages = await openai_messages(request)
+        route = RouteUsed(self._provider_kind(), request.models[0], model_name)
+        limit = self._messages_stream_limit(model_name)
+        is_messages = limit is not None
+        payload: dict[str, Any]
+        if limit is None:
+            messages = await openai_messages(request)
+        else:
+            payload = await anthropic_messages_payload(
+                request, api_model=self._strip_model_prefix(model_name), max_tokens=limit
+            )
+            messages = payload["messages"]
         if not messages:
             record_provider_validation_failure(
                 provider=self.provider_name,
-                requested_model=request.models[0],
+                requested_model=route.requested_model,
                 actual_model=model_name,
                 key_reference=self._key_reference,
                 validation_code="empty_messages",
             )
-            yield StreamFailed(
-                code=ErrorCode.INVALID_REQUEST,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.DO_NOT_RETRY,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="OpenAI-compatible message conversion produced no messages",
-                route=route,
+            diagnostic = "Opencode message" if is_messages else "OpenAI-compatible message"
+            yield stream_failure(
+                route,
+                False,
+                ErrorCode.INVALID_REQUEST,
+                f"{diagnostic} conversion produced no messages",
+                RetryDisposition.DO_NOT_RETRY,
+                KeyDisposition.UNCHANGED,
             )
             return
-
         client = _openrouter_http_client
         if client is None:
-            yield StreamFailed(
-                code=ErrorCode.NETWORK,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.RETRY_LATER,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="OpenRouter HTTP client is not initialized",
-                route=route,
+            source = "Opencode" if is_messages else "OpenRouter"
+            yield stream_failure(
+                route,
+                False,
+                ErrorCode.NETWORK,
+                f"{source} HTTP client is not initialized",
+                RetryDisposition.RETRY_LATER,
+                KeyDisposition.UNCHANGED,
             )
             return
-
-        thinking_level = None
-        if request.thinking_level is not None and request.thinking_level is not ThinkingLevel.AUTO:
-            thinking_level = request.thinking_level.value
-        payload: dict[str, Any] = {
-            "model": self._strip_model_prefix(model_name),
-            "messages": messages,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        payload.update(self._extra_payload_params(model_name, thinking_level))
-
+        if is_messages:
+            payload["stream"] = True
+        else:
+            level = request.thinking_level
+            thinking = level.value if level is not None and level is not ThinkingLevel.AUTO else None
+            payload = {
+                "model": self._strip_model_prefix(model_name),
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            payload.update(self._extra_payload_params(model_name, thinking))
         text_emitted = False
         finish_reason = FinishReason.from_raw(None)
         usage = TokenUsage()
         text_buffer = VisibleTextBuffer()
-
         try:
             await metrics_collector.record_api_call(self.provider_name, model_name)
             async with client.stream(
                 "POST",
-                self._get_url(),
+                self._get_url_for_model(model_name) if is_messages else self._get_url(),
                 json=payload,
-                headers=self._get_headers(),
+                headers=self._get_headers_for_model(model_name) if is_messages else self._get_headers(),
                 timeout=request.provider_timeout_seconds,
             ) as response:
                 response.raise_for_status()
-                async for _, data in json_sse_events(response.aiter_bytes(), chat_completions=True):
-                    if "error" in data:
-                        error = data["error"]
-                        status = error.get("code") if isinstance(error, dict) else None
-                        status = status if isinstance(status, int) and not isinstance(status, bool) else 0
-                        code = classify_error_from_status_code(status)
-                        retry = RetryDisposition.TRY_NEXT_KEY
-                        key = KeyDisposition.TRANSIENT_FAILURE
-                        if status == 429:
-                            key = KeyDisposition.RATE_LIMITED
-                        elif self._is_model_access_denied(status, str(error)):
-                            code = ErrorCode.INVALID_REQUEST
-                            key = KeyDisposition.UNCHANGED
-                            retry = RetryDisposition.TRY_NEXT_MODEL
-                        elif status in {401, 403}:
-                            key = KeyDisposition.INVALID
-                        elif status == 402:
-                            key = KeyDisposition.EXHAUSTED
-                        elif status == 400:
-                            key = KeyDisposition.UNCHANGED
-                            retry = RetryDisposition.DO_NOT_RETRY
-                        yield StreamFailed(
-                            code=code,
-                            phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                            retry=RetryDisposition.DO_NOT_RETRY if text_emitted else retry,
-                            key=KeyDisposition.UNCHANGED if text_emitted else key,
-                            diagnostic=f"OpenAI-compatible SSE error; status={status or 'unknown'}",
-                            route=route,
-                        )
-                        return
+                if is_messages:
+                    prompt_tokens: int | None = None
+                    completion_tokens: int | None = None
+                    cached_tokens: int | None = None
+                    async for current_event, data in json_sse_events(response.aiter_bytes(), chat_completions=False):
+                        event_type = current_event or data.get("type")
+                        native_usage = data.get("usage")
+                        if not isinstance(native_usage, dict):
+                            message = data.get("message")
+                            native_usage = message.get("usage") if isinstance(message, dict) else None
+                        if isinstance(native_usage, dict):
+                            value = native_usage.get("input_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                prompt_tokens = value
+                            value = native_usage.get("output_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                completion_tokens = value
+                            value = native_usage.get("cache_read_input_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                cached_tokens = value
 
-                    native_usage = data.get("usage")
-                    if isinstance(native_usage, dict):
-                        usage = TokenUsage(
-                            prompt=_optional_int_item(native_usage, "prompt_tokens"),
-                            completion=_optional_int_item(native_usage, "completion_tokens"),
-                            total=_optional_int_item(native_usage, "total_tokens"),
-                            cached=_optional_int_item(native_usage, "cached_tokens"),
-                        )
+                        if event_type == "content_block_delta":
+                            delta = data.get("delta", {})
+                            if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                                text = delta.get("text")
+                                if isinstance(text, str) and (visible := text_buffer.push(text)) is not None:
+                                    text_emitted = True
+                                    yield visible
+                        elif event_type == "message_delta":
+                            delta = data.get("delta", {})
+                            if isinstance(delta, dict) and delta.get("stop_reason"):
+                                finish_reason = FinishReason.from_raw(str(delta["stop_reason"]))
+                        elif event_type == "error":
+                            error = data.get("error", {})
+                            message = str(error.get("message", "")) if isinstance(error, dict) else str(error)
+                            error_type = str(error.get("type", "")) if isinstance(error, dict) else ""
+                            lowered = f"{error_type} {message}".lower()
+                            if "rate" in lowered or "limit" in lowered:
+                                code = ErrorCode.RATE_LIMIT
+                                key = KeyDisposition.RATE_LIMITED
+                            elif "overload" in lowered:
+                                code = ErrorCode.OVERLOADED
+                                key = KeyDisposition.TRANSIENT_FAILURE
+                            else:
+                                code = ErrorCode.GENERIC
+                                key = KeyDisposition.TRANSIENT_FAILURE
+                            yield stream_failure(
+                                route, text_emitted, code, f"Opencode SSE error; reason={code.value}", key=key
+                            )
+                            return
+                else:
+                    async for _, data in json_sse_events(response.aiter_bytes(), chat_completions=True):
+                        if "error" in data:
+                            error = data["error"]
+                            status = error.get("code") if isinstance(error, dict) else None
+                            status = status if isinstance(status, int) and not isinstance(status, bool) else 0
+                            yield status_failure(
+                                route,
+                                text_emitted,
+                                status,
+                                str(error),
+                                f"OpenAI-compatible SSE error; status={status or 'unknown'}",
+                                messages=False,
+                                model_denied=self._is_model_access_denied,
+                                embedded=True,
+                            )
+                            return
 
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    choice = choices[0]
-                    raw_finish = choice.get("finish_reason")
-                    if raw_finish:
-                        finish_reason = FinishReason.from_raw(str(raw_finish))
-                    text = choice.get("delta", {}).get("content", "")
-                    delta = text_buffer.push(text) if isinstance(text, str) else None
-                    if delta is not None:
-                        text_emitted = True
-                        yield delta
+                        native_usage = data.get("usage")
+                        if isinstance(native_usage, dict):
+                            usage = TokenUsage(
+                                prompt=_optional_int_item(native_usage, "prompt_tokens"),
+                                completion=_optional_int_item(native_usage, "completion_tokens"),
+                                total=_optional_int_item(native_usage, "total_tokens"),
+                                cached=_optional_int_item(native_usage, "cached_tokens"),
+                            )
 
-        except asyncio.CancelledError:
-            raise
-        except httpx.HTTPStatusError as exc:
-            error_id = record_provider_exception(
-                ExceptionEvidence.capture(exc),
-                provider=self.provider_name,
-                model=model_name,
-                key_reference=self._key_reference,
-                failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
-            )
-            body_error_type: str | None
-            response_text = ""
-            try:
-                await exc.response.aread()
-                response_text = exc.response.text
-                response_chars = len(response_text)
-            except Exception as body_error:
-                response_chars = None
-                body_error_type = type(body_error).__name__
-            else:
-                body_error_type = None
-            status = exc.response.status_code
-            if status == 429:
-                code = ErrorCode.RATE_LIMIT
-                key = KeyDisposition.RATE_LIMITED
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif self._is_model_access_denied(status, response_text):
-                code = ErrorCode.INVALID_REQUEST
-                key = KeyDisposition.UNCHANGED
-                retry = RetryDisposition.TRY_NEXT_MODEL
-            elif status in {401, 403}:
-                code = ErrorCode.INVALID_KEY
-                key = KeyDisposition.INVALID
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status == 402:
-                code = ErrorCode.QUOTA_EXCEEDED
-                key = KeyDisposition.EXHAUSTED
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status in {502, 503, 504}:
-                code = classify_error_from_status_code(status)
-                key = KeyDisposition.TRANSIENT_FAILURE
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status == 400:
-                code = ErrorCode.INVALID_REQUEST
-                key = KeyDisposition.UNCHANGED
-                retry = RetryDisposition.DO_NOT_RETRY
-            else:
-                code = ErrorCode.GENERIC
-                key = KeyDisposition.TRANSIENT_FAILURE
-                retry = RetryDisposition.TRY_NEXT_KEY
-            if text_emitted:
-                retry = RetryDisposition.DO_NOT_RETRY
-                key = KeyDisposition.UNCHANGED
-            yield StreamFailed(
-                code=code,
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=retry,
-                key=key,
-                diagnostic=(
-                    f"HTTP {status}; response_chars={response_chars}; body_error_type={body_error_type or 'none'}"
-                ),
-                route=route,
-                error_id=error_id,
-            )
-            return
+                        choices = data.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        raw_finish = choice.get("finish_reason")
+                        if raw_finish:
+                            finish_reason = FinishReason.from_raw(str(raw_finish))
+                        text = choice.get("delta", {}).get("content", "")
+                        delta = text_buffer.push(text) if isinstance(text, str) else None
+                        if delta is not None:
+                            text_emitted = True
+                            yield delta
         except Exception as exc:
             error_id = record_provider_exception(
                 ExceptionEvidence.capture(exc),
@@ -270,35 +254,54 @@ class OpenRouterProvider(BaseAIProvider):
                 key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
-            diagnostic = self._safe_diagnostic(f"{type(exc).__name__}: {exc}")
-            yield StreamFailed(
-                code=classify_error_from_exception(exc),
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
-                key=(KeyDisposition.UNCHANGED if text_emitted else KeyDisposition.TRANSIENT_FAILURE),
-                diagnostic=diagnostic,
-                route=route,
-                error_id=error_id,
-            )
+            if isinstance(exc, httpx.HTTPStatusError):
+                body = ""
+                response_chars = None
+                body_error_type = "none"
+                try:
+                    await exc.response.aread()
+                    body = exc.response.text
+                    response_chars = len(body)
+                except Exception as body_error:
+                    body_error_type = type(body_error).__name__
+                status = exc.response.status_code
+                prefix = "Opencode " if is_messages else ""
+                diagnostic = (
+                    f"{prefix}HTTP {status}; response_chars={response_chars}; body_error_type={body_error_type}"
+                )
+                yield status_failure(
+                    route,
+                    text_emitted,
+                    status,
+                    body,
+                    diagnostic,
+                    messages=is_messages,
+                    model_denied=self._is_model_access_denied,
+                    error_id=error_id,
+                )
+            else:
+                yield stream_failure(
+                    route,
+                    text_emitted,
+                    classify_error_from_exception(exc),
+                    self._safe_diagnostic(f"{type(exc).__name__}: {exc}"),
+                    error_id=error_id,
+                )
             return
-
         if not text_emitted:
-            yield StreamFailed(
-                code=ErrorCode.EMPTY_RESPONSE,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.TRY_NEXT_KEY,
-                key=KeyDisposition.TRANSIENT_FAILURE,
-                diagnostic="OpenAI-compatible stream completed without visible text",
-                route=route,
+            source = "Opencode messages" if is_messages else "OpenAI-compatible"
+            yield stream_failure(
+                route, False, ErrorCode.EMPTY_RESPONSE, f"{source} stream completed without visible text"
             )
             return
-
-        yield StreamCompleted(
-            finish_reason=finish_reason,
-            usage=usage,
-            grounding=GroundingReport(),
-            route=route,
-        )
+        if is_messages:
+            total = (
+                prompt_tokens + completion_tokens
+                if prompt_tokens is not None and completion_tokens is not None
+                else None
+            )
+            usage = TokenUsage(prompt=prompt_tokens, completion=completion_tokens, total=total, cached=cached_tokens)
+        yield StreamCompleted(finish_reason, usage, GroundingReport(), route)
 
     def _is_model_access_denied(self, status: int, response_text: str) -> bool:
         """Allow compatible endpoints to distinguish model access from bad auth."""

@@ -240,12 +240,12 @@ class TestOpencodeGoProvider:
 
         with (
             patch(
-                "app.providers.opencode.anthropic_messages_payload",
+                "app.providers.openrouter.anthropic_messages_payload",
                 new_callable=AsyncMock,
                 return_value={"messages": [], "model": "minimax-m2.7", "max_tokens": 8192},
             ),
             patch("app.providers.openrouter._openrouter_http_client", client),
-            patch("app.providers.opencode.record_provider_validation_failure") as validation_terminal,
+            patch("app.providers.openrouter.record_provider_validation_failure") as validation_terminal,
         ):
             events = [
                 event
