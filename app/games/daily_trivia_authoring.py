@@ -10,7 +10,7 @@ from datetime import date
 from pydantic import BaseModel, Field
 
 from app.errors import is_error_message
-from app.games.trivia_similarity import FactIdentity, SemanticJudge, SimilarityMatch, compare_facts
+from app.games.trivia_similarity import FactIdentity, SemanticJudge, SimilarityMatch, check_fact_pair
 from app.process_policies import resolve_process
 from app.prompt_registry import get_prompt_text, register_controlled_text
 from app.providers.router import get_provider_router
@@ -287,14 +287,14 @@ async def validate_authored_day(
             _validate_question(question)
             assert question.identity is not None
             for existing in accepted:
-                match = await compare_facts(
+                match = await check_fact_pair(
                     question.identity,
                     existing.identity,
                     first_question=question.question,
                     second_question=existing.question,
                     semantic_judge=semantic_judge,
                 )
-                if match.is_duplicate:
+                if match is not None and match.is_duplicate:
                     raise DuplicateQuestionError(DuplicateConflict(question, existing, match))
             accepted.append(BankFact(question.identity, question.question, lane=lane, position=position))
 

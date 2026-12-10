@@ -43,9 +43,11 @@ def normalize_fact_text(value: str) -> str:
     return " ".join(_WORD_RE.sub(" ", text).split())
 
 
-def _text_similarity(left: str, right: str) -> float:
-    left_norm = normalize_fact_text(left)
-    right_norm = normalize_fact_text(right)
+def _same_tokens(left: str, right: str) -> bool:
+    return bool(left and right) and (left == right or set(left.split()) == set(right.split()))
+
+
+def _text_similarity(left_norm: str, right_norm: str) -> float:
     if not left_norm or not right_norm:
         return 0.0
     if left_norm == right_norm:
@@ -53,8 +55,7 @@ def _text_similarity(left: str, right: str) -> float:
     left_tokens = set(left_norm.split())
     right_tokens = set(right_norm.split())
     token_score = len(left_tokens & right_tokens) / max(1, len(left_tokens | right_tokens))
-    sequence_score = SequenceMatcher(None, left_norm, right_norm).ratio()
-    return max(token_score, sequence_score)
+    return 1.0 if token_score == 1.0 else max(token_score, SequenceMatcher(None, left_norm, right_norm).ratio())
 
 
 def _damerau_levenshtein(left: str, right: str) -> int:
@@ -100,14 +101,17 @@ def _allowed_edits(length: int) -> int:
     return 2
 
 
-def _is_typo_equivalent(left: str, right: str) -> bool:
-    left_norm = normalize_fact_text(left)
-    right_norm = normalize_fact_text(right)
+def _is_typo_equivalent(left_norm: str, right_norm: str) -> bool:
     if not left_norm or not right_norm:
+        return False
+    if left_norm == right_norm:
+        return True
+    limit = _allowed_edits(max(len(left_norm), len(right_norm)))
+    if not limit or abs(len(left_norm) - len(right_norm)) > limit:
         return False
     if re.findall(r"\d+", left_norm) != re.findall(r"\d+", right_norm):
         return False
-    return _damerau_levenshtein(left_norm, right_norm) <= _allowed_edits(max(len(left_norm), len(right_norm)))
+    return _damerau_levenshtein(left_norm, right_norm) <= limit
 
 
 @dataclass(frozen=True)
@@ -151,31 +155,58 @@ async def compare_facts(
     second_question: str = "",
     semantic_judge: SemanticJudge | None = None,
 ) -> SimilarityMatch:
-    """Compare two identities, deferring ambiguous semantics to the judge."""
+    """Compare two identities, including the exact lexical score for distinct facts."""
+    result = await check_fact_pair(
+        first,
+        second,
+        first_question=first_question,
+        second_question=second_question,
+        semantic_judge=semantic_judge,
+        score_distinct=True,
+    )
+    assert result is not None
+    return result
+
+
+async def check_fact_pair(
+    first: FactIdentity,
+    second: FactIdentity,
+    *,
+    first_question: str = "",
+    second_question: str = "",
+    semantic_judge: SemanticJudge | None = None,
+    score_distinct: bool = False,
+) -> SimilarityMatch | None:
+    """Run identical duplicate gates; publication does not need scores for discarded misses."""
     if first.identity_hash == second.identity_hash:
         return SimilarityMatch(True, 1.0, "identity_hash", "Совпадает canonical identity")
 
-    subject_score = _text_similarity(first.subject, second.subject)
-    relation_score = _text_similarity(first.relation, second.relation)
-    answer_score = _text_similarity(first.answer, second.answer)
-    question_score = _text_similarity(first_question, second_question)
+    subject = normalize_fact_text(first.subject), normalize_fact_text(second.subject)
+    answer = normalize_fact_text(first.answer), normalize_fact_text(second.answer)
+    relation = normalize_fact_text(first.relation), normalize_fact_text(second.relation)
 
-    if subject_score == 1.0 and answer_score == 1.0:
-        score = max(0.95, (subject_score + relation_score + answer_score + question_score) / 4)
+    def question_score():
+        return _text_similarity(normalize_fact_text(first_question), normalize_fact_text(second_question))
+
+    if _same_tokens(*subject) and _same_tokens(*answer):
+        score = max(0.95, (1.0 + _text_similarity(*relation) + 1.0 + question_score()) / 4)
         return SimilarityMatch(True, score, "subject_answer", "Совпадают предмет и canonical answer")
 
-    if (
-        _is_typo_equivalent(first.subject, second.subject)
-        and _is_typo_equivalent(first.relation, second.relation)
-        and _is_typo_equivalent(first.answer, second.answer)
-    ):
+    if _is_typo_equivalent(*subject) and _is_typo_equivalent(*relation) and _is_typo_equivalent(*answer):
         return SimilarityMatch(True, 0.96, "typo_identity", "Идентичность отличается только опечатками")
 
-    score = 0.30 * subject_score + 0.30 * answer_score + 0.25 * relation_score + 0.15 * question_score
+    if not score_distinct and semantic_judge is None:
+        return None
+    subject_score = _text_similarity(*subject)
+    answer_score = _text_similarity(*answer)
+    ambiguous = subject_score >= 0.60 or answer_score >= 0.60
+    q_score = None if ambiguous and semantic_judge is not None else question_score()
+    if semantic_judge is not None and (ambiguous or (q_score is not None and q_score >= 0.70)):
+        duplicate, confidence, reason = await semantic_judge(first.canonical_claim, second.canonical_claim)
+        return SimilarityMatch(duplicate, confidence, "semantic_judge", reason)
 
-    ambiguous = subject_score >= 0.60 or answer_score >= 0.60 or question_score >= 0.70
-    if ambiguous and semantic_judge is not None:
-        duplicate, semantic_score, reason = await semantic_judge(first.canonical_claim, second.canonical_claim)
-        return SimilarityMatch(duplicate, semantic_score, "semantic_judge", reason)
-
+    if not score_distinct:
+        return None
+    assert q_score is not None
+    score = 0.30 * subject_score + 0.30 * answer_score + 0.25 * _text_similarity(*relation) + 0.15 * q_score
     return SimilarityMatch(False, score, "lexical", "Недостаточно признаков одного факта")
