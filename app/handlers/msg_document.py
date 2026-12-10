@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 from app.document_processor import document_processor, process_uploaded_document
 from app.i18n import t
 from app.metrics import metrics_collector
-from app.repos.chats import get_user_chat
+from app.repos.chats import get_ordinary_preferences_row
 from app.utils.formatting import TelegramFormatter
 
 _DUPLICATE_UPLOAD_KEY = "document_duplicate_upload"
@@ -116,12 +116,15 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
 
         from app.handlers.agent import _handle_document_question
 
-        chat_state = await get_user_chat(user_id)
+        prefs = await get_ordinary_preferences_row(user_id)
+        if prefs is None:
+            return
         await _handle_document_question(
             message,
             user_id,
             user_message or "",
-            chat_state,
+            expected_epoch=prefs.epoch,
+            thinking_level=None if prefs.legacy else prefs.thinking_level,
             document_id=document_id,
         )
 

@@ -93,8 +93,12 @@ def boundary(monkeypatch):
     monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", AsyncMock())
     for module in (ai_document, ai_photo):
         monkeypatch.setattr(module, "ensure_chat_generation", AsyncMock(return_value=0))
-    for module in (msg_document, ai_photo):
-        monkeypatch.setattr(module, "get_user_chat", AsyncMock(return_value=state))
+    monkeypatch.setattr(ai_photo, "get_user_chat", AsyncMock(return_value=state))
+    monkeypatch.setattr(
+        msg_document,
+        "get_ordinary_preferences_row",
+        AsyncMock(return_value=SimpleNamespace(epoch=0, legacy=False, thinking_level=state.thinking_level)),
+    )
     document_reads = []
 
     def selected_field(name, value):

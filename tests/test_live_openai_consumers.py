@@ -433,7 +433,7 @@ async def test_actual_answer_handlers_send_only_profile_model_for_saved_gemini_u
         if process_id == "search":
             await ai_search._handle_qna_search_leased_impl(placeholder, "A question", state, user_id=42)
         elif process_id == "document":
-            await ai_document._handle_document_question_leased(placeholder, 42, "A question", state)
+            await ai_document._handle_document_question_leased(placeholder, 42, "A question", state.thinking_level)
         else:
             await ai_photo._process_ai_vision(placeholder, ["A question", b"\x89PNG\r\n\x1a\nimage"], state, 42, 42)
     finally:

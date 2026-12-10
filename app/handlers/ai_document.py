@@ -9,7 +9,6 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import RetryAfter
 
 from app.config import settings
-from app.database import ChatState
 from app.i18n import t
 from app.metrics import metrics_collector
 from app.prompt_registry import register_controlled_text, render_prompt_text
@@ -74,21 +73,15 @@ async def _handle_document_question(
     source_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
     *,
+    expected_epoch: int | None,
+    thinking_level: str | None,
     document_id: int | None = None,
 ):
     """Keep private document content inside one exact-generation lease."""
-    known_epoch = (
-        None
-        if getattr(chat_state, "_has_persisted_chat", True) is False
-        else int(getattr(chat_state, "memory_epoch", 0))
-    )
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
+    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=expected_epoch)
     if expected_epoch is None:
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
 
     from app.repos.memory_consent import private_data_lease
 
@@ -105,7 +98,7 @@ async def _handle_document_question(
             source_message,
             user_id,
             user_message,
-            chat_state,
+            thinking_level,
             document_id=document_id,
         )
 
@@ -114,7 +107,7 @@ async def _handle_document_question_leased(
     source_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    thinking_level: str | None,
     *,
     document_id: int | None = None,
 ):
@@ -206,7 +199,7 @@ async def _handle_document_question_leased(
             history=history,
             user_id=user_id,
             chat_id=source_message.chat_id,
-            thinking_level=chat_state.thinking_level,
+            thinking_level=thinking_level,
             workload=Workload.INTERACTIVE,
             allow_deferred=False,
         )

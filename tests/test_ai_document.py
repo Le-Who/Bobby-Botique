@@ -101,21 +101,6 @@ def make_placeholder():
     return msg
 
 
-def make_chat_state():
-    return SimpleNamespace(
-        model="gemini-3.1-flash-lite",
-        system_prompt=None,
-        history=[],
-        token_count=0,
-        is_deep_dive=False,
-        search_enabled=False,
-        thinking_level=None,
-        memory_epoch=0,
-        private_data_blocked=False,
-        _has_persisted_chat=True,
-    )
-
-
 @pytest.mark.parametrize("available", [True, False])
 async def test_explicit_document_selection_never_answers_from_newest_file(available):
     placeholder = make_placeholder()
@@ -144,7 +129,9 @@ async def test_explicit_document_selection_never_answers_from_newest_file(availa
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Question", make_chat_state(), document_id=7)
+        await _handle_document_question(
+            placeholder, 123, "Question", expected_epoch=0, thinking_level=None, document_id=7
+        )
     if available:
         content.assert_awaited_once_with(7, 123)
         assert delivery.stream.await_args.kwargs["presentation"].long_read_title == "selected.txt"
@@ -205,7 +192,10 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
     monkeypatch.setattr("app.document_processor.get_document_content", read_body)
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
     monkeypatch.setattr("app.handlers.ai_document.ensure_chat_generation", generation)
-    monkeypatch.setattr("app.handlers.msg_document.get_user_chat", AsyncMock(return_value=make_chat_state()))
+    monkeypatch.setattr(
+        "app.handlers.msg_document.get_ordinary_preferences_row",
+        AsyncMock(return_value=SimpleNamespace(epoch=0, legacy=False, thinking_level=None)),
+    )
     monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", request)
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
     monkeypatch.setattr("app.state.clear_document_state", cleared)
@@ -247,8 +237,6 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
 async def test_document_question_holds_exact_epoch_lease_through_private_delivery():
     """Private document text cannot outlive its exact conversation generation."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
-    chat_state.memory_epoch = 37
     ensure_generation = AsyncMock(return_value=37)
     boundary = {
         "lease_active": False,
@@ -318,7 +306,7 @@ async def test_document_question_holds_exact_epoch_lease_through_private_deliver
 
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Private question", chat_state)
+        await _handle_document_question(placeholder, 123, "Private question", expected_epoch=37, thinking_level=None)
 
     ensure_generation.assert_awaited_once_with(123, expected_epoch=37)
     assert lease_calls == [(123, 37, "conversation:document", False)]
@@ -335,8 +323,6 @@ async def test_document_question_holds_exact_epoch_lease_through_private_deliver
 async def test_document_question_denied_lease_never_reaches_provider_or_delivery():
     """An invalidated generation fails closed before private document egress."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
-    chat_state.memory_epoch = 11
     provider_request = AsyncMock()
     delivery = MagicMock()
     delivery.stream = AsyncMock()
@@ -374,7 +360,7 @@ async def test_document_question_denied_lease_never_reaches_provider_or_delivery
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Private question", chat_state)
+        await _handle_document_question(placeholder, 123, "Private question", expected_epoch=11, thinking_level=None)
 
     provider_request.assert_not_awaited()
     delivery.stream.assert_not_awaited()
@@ -385,7 +371,6 @@ async def test_document_question_denied_lease_never_reaches_provider_or_delivery
 async def test_document_question_success():
     """Successfully answers through the typed response-delivery boundary."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
     collector = MetricsCollector()
     await collector.record_api_call("gemini", "gemini-3.1-flash-lite")
     delivery = MagicMock()
@@ -418,7 +403,7 @@ async def test_document_question_success():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "What is Python?", chat_state)
+        await _handle_document_question(placeholder, 123, "What is Python?", expected_epoch=0, thinking_level=None)
 
     request = delivery.stream.await_args.args[1]
     assert request.models == ("gemini-3.1-flash-lite",)
@@ -442,7 +427,6 @@ async def test_document_question_success():
 async def test_document_question_no_documents():
     """Shows error when user has no uploaded documents."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
 
     with (
         patch(
@@ -453,7 +437,7 @@ async def test_document_question_no_documents():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "What is this?", chat_state)
+        await _handle_document_question(placeholder, 123, "What is this?", expected_epoch=0, thinking_level=None)
 
     placeholder.reply_text.assert_awaited_once()
     text = placeholder.reply_text.call_args[0][0]
@@ -464,7 +448,6 @@ async def test_document_question_no_documents():
 async def test_document_question_content_missing():
     """Handles case when document content cannot be retrieved."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
 
     with (
         patch(
@@ -480,7 +463,7 @@ async def test_document_question_content_missing():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Question", chat_state)
+        await _handle_document_question(placeholder, 123, "Question", expected_epoch=0, thinking_level=None)
 
     placeholder.reply_text.assert_awaited_once()
     text = placeholder.reply_text.call_args[0][0]
@@ -491,7 +474,6 @@ async def test_document_question_content_missing():
 async def test_document_question_empty_ai_response():
     """Does not render a second error after typed delivery handled it."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
 
     delivery = MagicMock()
     delivery.stream = AsyncMock(
@@ -520,7 +502,7 @@ async def test_document_question_empty_ai_response():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Question", chat_state)
+        await _handle_document_question(placeholder, 123, "Question", expected_epoch=0, thinking_level=None)
 
     delivery.stream.assert_awaited_once()
     placeholder.edit_text.assert_not_awaited()
@@ -530,7 +512,6 @@ async def test_document_question_empty_ai_response():
 async def test_document_question_records_actual_routed_model():
     """Metrics use the exact model reported by the typed route terminal."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
     collector = MetricsCollector()
     await collector.record_api_call("opencode", "opencode-go/qwen3.5-plus")
 
@@ -564,7 +545,7 @@ async def test_document_question_records_actual_routed_model():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Question", chat_state)
+        await _handle_document_question(placeholder, 123, "Question", expected_epoch=0, thinking_level=None)
 
     drain_events(collector)
     assert collector.metrics.api_calls == {"opencode": 1}
@@ -576,7 +557,6 @@ async def test_document_question_records_actual_routed_model():
 async def test_document_question_exception():
     """Handles general exception during document processing."""
     placeholder = make_placeholder()
-    chat_state = make_chat_state()
 
     with (
         patch(
@@ -587,7 +567,7 @@ async def test_document_question_exception():
     ):
         from app.handlers.ai_document import _handle_document_question
 
-        await _handle_document_question(placeholder, 123, "Question", chat_state)
+        await _handle_document_question(placeholder, 123, "Question", expected_epoch=0, thinking_level=None)
 
     placeholder.reply_text.assert_awaited()
     text = placeholder.reply_text.call_args[0][0]
