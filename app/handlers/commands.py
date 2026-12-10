@@ -29,7 +29,7 @@ from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
-from app.repos.chats import get_user_chat, update_user_chat
+from app.repos.chats import append_chat_exchange, get_user_chat, update_user_chat
 from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
@@ -50,14 +50,6 @@ register_controlled_text(
 async def ignore_edited_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Stop edited command updates before CommandHandler sees effective_message."""
     raise ApplicationHandlerStop
-
-
-async def _append_deep_link_exchange(user_id: int, question: str, answer: str) -> bool:
-    chat_state = await get_user_chat(user_id)
-    if chat_state is None:
-        return False
-    chat_state.history.extend(({"role": "user", "parts": [question]}, {"role": "model", "parts": [answer]}))
-    return await update_user_chat(user_id, chat_state)
 
 
 @authorized_only
@@ -91,7 +83,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        if not await _append_deep_link_exchange(user_id, ctx["q"], ctx["a"]):
+        if not await append_chat_exchange(user_id, ctx["q"], ctx["a"]):
             await update.message.reply_text("Не удалось добавить контекст. Попробуй открыть ссылку повторно.")
             return
 
@@ -173,7 +165,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        await _append_deep_link_exchange(user_id, ai_prompt, ai_response)
+        await append_chat_exchange(user_id, ai_prompt, ai_response)
 
         await thinking_msg.delete()
         header = f"🧠 <b>{_html.escape(q.question)}</b>\n<i>Правильный ответ: {_html.escape(correct_answer)}</i>\n\n"

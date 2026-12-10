@@ -1,9 +1,12 @@
 """Dispatch real Telegram /start commands without sending network messages."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
+import asyncpg
 import pytest
 from telegram import Update
 from telegram.ext import Application, CommandHandler
@@ -144,3 +147,152 @@ async def test_rejected_history_append_does_not_confirm_inline_context_or_hide_t
         assert "Контекст загружен" not in wire.sent[-1] and "повтор" in wire.sent[-1].lower()
     else:
         assert answer in wire.sent[-1]
+
+
+@pytest.mark.parametrize("kind", ["inline", "trivia"])
+@pytest.mark.parametrize("change", ["settings", "generation", "block", "first", "first_blocked"])
+async def test_interleaved_chat_writer_does_not_lose_settings_or_cross_generation(
+    db_conn, contract_pool, start_app, kind, change
+):
+    follow, wire, _, _, answer = start_app
+    uid = 761020
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", uid)
+    if not change.startswith("first"):
+        await db_conn.execute("INSERT INTO chats(user_id,model) VALUES($1,'old')", uid)
+    sql = {
+        "settings": "model='new', token_count=21, system_prompt='role-b', context_summary='new summary', search_enabled=true",
+        "generation": "memory_epoch=nextval('memory_consent_epoch_seq')",
+        "block": "private_data_blocked=true",
+    }.get(change)
+    async with contract_pool.acquire() as writer:
+        async with writer.transaction():
+            pid = await writer.fetchval("SELECT pg_backend_pid()")
+            if sql is not None:
+                await writer.execute(f"UPDATE chats SET {sql} WHERE user_id=$1", uid)
+            else:
+                await writer.execute(
+                    "INSERT INTO chats(user_id,model,search_enabled,private_data_blocked) VALUES($1,'chosen',true,$2)",
+                    uid,
+                    change == "first_blocked",
+                )
+            pending = asyncio.create_task(follow(uid, kind))
+            async with asyncio.timeout(10):
+                while not pending.done():
+                    if await db_conn.fetchval(
+                        """SELECT EXISTS(SELECT FROM pg_stat_activity
+                           WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid)))""",
+                        pid,
+                    ):
+                        break
+                    await asyncio.sleep(0.005)
+        await asyncio.wait_for(pending, 10)
+    count = await db_conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", uid)
+    saved = change in ("settings", "first")
+    assert count == (2 if saved else 0)
+    if change.startswith("first"):
+        assert tuple(await db_conn.fetchrow("SELECT model,search_enabled FROM chats WHERE user_id=$1", uid)) == (
+            "chosen",
+            True,
+        )
+    if change == "settings":
+        meta = await db_conn.fetchrow(
+            "SELECT model,token_count,system_prompt,context_summary,search_enabled FROM chats WHERE user_id=$1", uid
+        )
+        assert tuple(meta) == ("new", 21, "role-b", "new summary", True)
+    if kind == "inline":
+        assert ("Контекст загружен" in wire.sent[-1]) is saved
+        if not saved:
+            assert "повтор" in wire.sent[-1].lower()
+    else:
+        assert answer in wire.sent[-1]
+
+
+async def test_first_use_and_legacy_zero_initialize_only_the_missing_fields(db_conn):
+    from app.repos.chats import _default_model, append_chat_exchange
+
+    uid, legacy, missing = 761021, 761022, 761023
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1),($2,1)", uid, legacy)
+    await db_conn.execute(
+        """INSERT INTO chats(user_id,token_count,model,memory_epoch,system_prompt,search_enabled,ltm_enabled)
+           VALUES($1,NULL,'chosen',0,'keep role',true,true)""",
+        legacy,
+    )
+    assert not await append_chat_exchange(missing, "not stored", "not stored")
+    assert await append_chat_exchange(uid, "first", "reply")
+    assert await append_chat_exchange(legacy, "same", "same")
+    assert tuple(await db_conn.fetchrow("SELECT token_count,model FROM chats WHERE user_id=$1", uid)) == (
+        0,
+        _default_model(),
+    )
+    assert tuple(
+        await db_conn.fetchrow(
+            "SELECT token_count,model,memory_epoch,system_prompt,search_enabled FROM chats WHERE user_id=$1", legacy
+        )
+    ) == (0, "chosen", 0, "keep role", True)
+
+
+async def test_failed_second_message_rolls_back_first_chat_and_pair(db_conn):
+    from app.repos.chats import append_chat_exchange
+
+    uid = 761024
+    await db_conn.execute("INSERT INTO users(user_id) VALUES($1)", uid)
+    await db_conn.execute("ALTER TABLE active_chat_messages ADD CHECK(role <> 'model')")
+    with pytest.raises(asyncpg.CheckViolationError):
+        await append_chat_exchange(uid, "first", "rejected")
+    for table in ("active_chat_messages", "chats"):
+        assert not await db_conn.fetchval(f"SELECT EXISTS(SELECT FROM {table} WHERE user_id=$1)", uid)
+
+
+async def test_append_needs_no_read_permission_on_historical_messages(contract_database_url, db_conn, monkeypatch):
+    from app.database import db_manager
+    from app.repos.chats import append_chat_exchange
+
+    uid = 761025
+    await db_conn.execute("INSERT INTO users(user_id) VALUES($1)", uid)
+    await db_conn.execute(
+        """INSERT INTO active_chat_messages(user_id,role,content)
+           SELECT $1,'user','old' FROM generate_series(1,1000)""",
+        uid,
+    )
+    role = "append_only_" + uuid4().hex
+    await db_conn.execute(f'CREATE ROLE "{role}" NOSUPERUSER NOBYPASSRLS NOLOGIN')
+    try:
+        await db_conn.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
+        await db_conn.execute(f'GRANT SELECT,UPDATE,INSERT ON chats,users TO "{role}"')
+        await db_conn.execute(f'GRANT INSERT ON active_chat_messages TO "{role}"')
+        await db_conn.execute(
+            f'GRANT USAGE ON SEQUENCE active_chat_messages_id_seq,memory_consent_epoch_seq TO "{role}"'
+        )
+
+        async def assume_role(conn):
+            await conn.execute(f'SET ROLE "{role}"')
+
+        async with asyncpg.create_pool(contract_database_url, min_size=1, max_size=1, setup=assume_role) as pool:
+            assert not await pool.fetchval("SELECT has_table_privilege('active_chat_messages','SELECT')")
+            monkeypatch.setattr(db_manager, "pool", pool)
+            assert await append_chat_exchange(uid, "new", "reply")
+        assert await db_conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", uid) == 1002
+    finally:
+        await db_conn.execute(f'DROP OWNED BY "{role}"')
+        await db_conn.execute(f'DROP ROLE "{role}"')
+
+
+@pytest.mark.parametrize("fault", ["cancel", "sql"])
+async def test_failure_before_commit_never_leaves_a_partial_exchange(db_conn, monkeypatch, fault):
+    from app.repos import chats
+
+    uid = 761026
+    await db_conn.execute("INSERT INTO users(user_id) VALUES($1)", uid)
+
+    async def fail_cleanup(*, conn, raise_on_error):
+        assert raise_on_error is True
+        assert await conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", uid) == 2
+        if fault == "cancel":
+            raise asyncio.CancelledError
+        await conn.execute("SELECT 1 / 0")
+
+    monkeypatch.setattr(chats, "clear_user_context", fail_cleanup)
+    with pytest.raises(asyncio.CancelledError if fault == "cancel" else asyncpg.DivisionByZeroError):
+        await chats.append_chat_exchange(uid, "first", "second")
+    assert not await db_conn.fetchval("SELECT EXISTS(SELECT FROM active_chat_messages WHERE user_id=$1)", uid)
+    assert not await db_conn.fetchval("SELECT EXISTS(SELECT FROM chats WHERE user_id=$1)", uid)

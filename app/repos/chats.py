@@ -165,6 +165,69 @@ async def get_user_chat(user_id: int) -> ChatState | None:
             await clear_user_context(conn=conn)
 
 
+@timed_operation("append_chat_exchange")
+async def append_chat_exchange(user_id: int, question: str, answer: str) -> bool:
+    """Append one exchange to the owner's current generation without saving a chat snapshot."""
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        written = await _insert_exchange(conn, user_id, question, answer)
+        await clear_user_context(conn=conn, raise_on_error=True)
+    return written
+
+
+async def _insert_exchange(conn, user_id: int, question: str, answer: str) -> bool:
+    await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+    chat = await conn.fetchrow(
+        """SELECT c.memory_epoch, c.private_data_blocked, c.token_count IS NULL AS legacy
+           FROM public.users u LEFT JOIN public.chats c USING (user_id)
+           WHERE u.user_id = $1 FOR KEY SHARE OF u""",
+        user_id,
+    )
+    if chat is None or chat["private_data_blocked"]:
+        return False
+    if chat["memory_epoch"] is None:
+        await conn.execute(
+            "INSERT INTO public.chats (user_id, model) VALUES ($1,$2) ON CONFLICT (user_id) DO NOTHING",
+            user_id,
+            _default_model(),
+        )
+        chat = await conn.fetchrow(
+            """SELECT memory_epoch, token_count IS NULL AS legacy FROM public.chats
+               WHERE user_id = $1 AND NOT private_data_blocked FOR UPDATE""",
+            user_id,
+        )
+        if chat is None:
+            return False
+    epoch = chat["memory_epoch"]
+    if chat["legacy"]:
+        await conn.execute(
+            """UPDATE public.chats SET token_count = 0, model = COALESCE(NULLIF(model, ''), $3)
+               WHERE user_id = $1 AND memory_epoch = $2 AND NOT private_data_blocked AND token_count IS NULL""",
+            user_id,
+            epoch,
+            _default_model(),
+        )
+    inserted = await conn.fetch(
+        """WITH owner AS (
+               SELECT user_id FROM public.chats
+               WHERE user_id = $1 AND memory_epoch = $2 AND NOT private_data_blocked FOR UPDATE
+           )
+           INSERT INTO public.active_chat_messages (user_id, role, content)
+           SELECT user_id, role, content FROM owner
+           CROSS JOIN (VALUES (1,'user',$3::text), (2,'model',$4::text)) AS pair(n,role,content)
+           ORDER BY n RETURNING 1""",
+        user_id,
+        epoch,
+        question,
+        answer,
+    )
+    if len(inserted) == 1:
+        raise RuntimeError("Incomplete chat exchange")
+    return len(inserted) == 2
+
+
 @timed_operation("get_chat_settings")
 async def get_chat_settings(user_id: int, *, live_only: bool = False) -> ChatStateRow:
     """Read the ordinary or Live Mini App settings without loading history."""
