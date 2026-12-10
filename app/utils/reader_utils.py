@@ -153,7 +153,6 @@ def _bionic_text(text: str) -> str:
     return "".join(result_parts)
 
 
-_FENCE_SLOT_RE = re.compile(r"\x00CODE([0-9]+)\x00")
 _FENCE_RE = re.compile(r"^```(\w*)\n?(.*?)^```", re.MULTILINE | re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
@@ -167,58 +166,45 @@ _HEADING_HTML_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 
 
 def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
-    """Convert Markdown to full-featured HTML for the Reader Mini App.
+    """Render raw Markdown and fenced listings without reparsing the generated HTML."""
+    out: list[str] = []
+    start = 0
+    for fence in _FENCE_RE.finditer(markdown):
+        if start < fence.start():
+            _append_reader_prose(markdown[start : fence.start()], out)
+        end = markdown.find("\n", fence.end())
+        if end < 0:
+            end = len(markdown)
+        suffix = markdown[fence.end() : end].rstrip()
+        out.append(_fence_html(fence) + html.escape(suffix, quote=False))
+        start = end + 1
+    if start < len(markdown):
+        _append_reader_prose(markdown[start:], out)
+    return "\n".join(out)
 
-    This is a richer renderer than ``text_format.markdown_to_html()`` which
-    targets Telegram's restricted tag set.  For the standalone Mini App we
-    can emit ``<h1>``–``<h3>`` tags, ``<hr>``, ``<table>`` stubs, and inject
-    anchor ``id`` attributes matching the TOC entries so jump-links work.
 
-    Flow:
-        1. Extract fenced code blocks (``​```lang … ```​``) first so later
-           passes never touch code content.
-        2. Process block-level elements (headings with anchors, blockquotes,
-           HR, unordered/ordered lists).
-        3. Process inline markup on remaining text runs.
-        4. Reassemble with code block placeholders substituted back.
+def _fence_html(m: re.Match[str]) -> str:
+    lang = m.group(1).strip() or "plaintext"
+    code = html.escape(m.group(2))
+    lang_display = html.escape(lang)
+    return (
+        f'<div class="code-block" data-lang="{lang_display}">'
+        f'<div class="code-header">'
+        f'<span class="code-lang">{lang_display}</span>'
+        f'<div class="code-actions">'
+        f'<button class="code-action" onclick="expandCode(this)" title="Развернуть">⛶</button>'
+        f'<button class="code-action" onclick="downloadCode(this)" data-lang="{lang_display}">↓</button>'
+        f'<button class="code-action" onclick="copyCode(this)">Копия</button>'
+        f"</div></div>"
+        f'<pre><code class="language-{lang_display}" data-code="{code}">'
+        f"{code}"
+        f"</code></pre>"
+        f"</div>"
+    )
 
-    Args:
-        markdown: Raw Markdown text from the AI.
-        toc: TOC entries produced by :func:`extract_toc` (used to attach
-             ``id`` attributes to heading tags for in-page navigation).
 
-    Returns:
-        Rendered HTML string safe for injection via ``innerHTML``.
-    """
-
-    placeholders: list[str] = []
-
-    def _replace_fence(m: re.Match) -> str:  # type: ignore[type-arg]
-        lang = m.group(1).strip() or "plaintext"
-        code = html.escape(m.group(2))
-        lang_display = html.escape(lang)
-        rendered = (
-            f'<div class="code-block" data-lang="{lang_display}">'
-            f'<div class="code-header">'
-            f'<span class="code-lang">{lang_display}</span>'
-            f'<div class="code-actions">'
-            f'<button class="code-action" onclick="expandCode(this)" title="Развернуть">⛶</button>'
-            f'<button class="code-action" onclick="downloadCode(this)" data-lang="{lang_display}">↓</button>'
-            f'<button class="code-action" onclick="copyCode(this)">Копия</button>'
-            f"</div></div>"
-            f'<pre><code class="language-{lang_display}" data-code="{code}">'
-            f"{code}"
-            f"</code></pre>"
-            f"</div>"
-        )
-        idx = len(placeholders)
-        placeholders.append(rendered)
-        return f"\x00CODE{idx}\x00"
-
-    text = _FENCE_RE.sub(_replace_fence, markdown)
-
+def _append_reader_prose(text: str, out_lines: list[str]) -> None:
     lines = text.split("\n")
-    out_lines: list[str] = []
     i = 0
     para_buf: list[str] = []
 
@@ -291,25 +277,10 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
             i += 1
             continue
 
-        if "\x00CODE" in stripped:
-            _flush_para()
-            out_lines.append(stripped)
-            i += 1
-            continue
-
-        if stripped:
-            para_buf.append(stripped)
+        para_buf.append(stripped)
         i += 1
 
     _flush_para()
-
-    result = "\n".join(out_lines)
-    if len(placeholders) > 1 and "\x00" not in markdown:
-        return _FENCE_SLOT_RE.sub(lambda m: placeholders[int(m[1])], result)
-    for idx, rendered in enumerate(placeholders):
-        result = result.replace(f"\x00CODE{idx}\x00", rendered)
-
-    return result
 
 
 def _inline_markup(text: str) -> str:

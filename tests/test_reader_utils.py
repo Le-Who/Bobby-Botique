@@ -83,12 +83,25 @@ def test_many_fenced_snippets_keep_the_same_html_as_independent_blocks():
     )
 
 
-def test_literal_reader_marker_in_old_articles_still_uses_the_legacy_expansion():
+def test_literal_reader_marker_in_old_articles_is_ordinary_text():
     fence = "`" * 3
-    pieces = [f"{fence}text\nпервая\x00строка\n{fence}", "метка \x00CODE901\x00", f"{fence}text\nвторая\n{fence}"]
-    assert markdown_to_reader_html("\n\n".join(pieces), []) == "\n".join(
-        markdown_to_reader_html(part, []) for part in pieces
-    )
+    literal = "метка \x00CODE901\x00"
+    pieces = [f"{fence}text\nпервая\x00строка\n{fence}", literal, f"{fence}text\nвторая\n{fence}"]
+    result = markdown_to_reader_html("\n\n".join(pieces), [])
+    assert result == "\n".join(markdown_to_reader_html(part, []) for part in pieces)
+    assert f"<p>{literal}</p>" in result
+    code = "строка \x00CODE1\x00"
+    listings = markdown_to_reader_html(f"{fence}text\n{code}\n{fence}\n{fence}text\nдругая строка\n{fence}", [])
+    assert listings.count('class="code-block"') == 2
+    assert f'data-code="{code}\n"' in listings
+
+
+def test_reader_keeps_closing_fence_suffix_literal_on_the_same_line():
+    fence = "`" * 3
+    listing = f"{fence}text\n6 % 4\n{fence}"
+    suffix = '  *итог* 2 < 4 & "да"'
+    result = markdown_to_reader_html(listing + suffix + "  \r\nпосле", [])
+    assert result == markdown_to_reader_html(listing, []) + '  *итог* 2 &lt; 4 &amp; "да"\n<p>после</p>'
 
 
 def test_markdown_to_reader_html_escapes_html_in_code():
