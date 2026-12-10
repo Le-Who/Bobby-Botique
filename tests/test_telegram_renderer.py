@@ -335,3 +335,50 @@ async def test_message_transport_sends_directly_when_reply_target_was_deleted():
 
     assert ref == TelegramMessageRef(chat_id=10, message_id=2, message_thread_id=77)
     bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ("Однажды, ", "научно-популярно: ", "«пять» & три < четырёх. ", 'It\'s "fine" 🙂\n'),
+        ("пролог\n-", "-", "-", "\nготово"),
+        ("Первая ", "*", "*звезда", "**", " и _буквы_", " конца."),
+        ("О до", "кументе:\n#", "# Заголовок\n", "> цитата", "\n[ссылка](https://example.test)"),
+        ("не ", "`", "`", "`py\nx > 0", "\n```", "\\! ~~правка~~"),
+        ("  \n", "[tool_", "code]\n", "import google_search\n", "Ответ.", " > 1"),
+    ],
+)
+async def test_streamed_edits_match_canonical_formatting_at_every_delta(chunks):
+    from app.response_delivery.normalization import strip_hallucinated_tool_trace
+    from app.response_delivery.renderer import _formatted_html
+
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, min_chunk_size=1, debounce_seconds=0).open()
+    raw = ""
+    expected = []
+    for piece in chunks:
+        raw += piece
+        await session.append(piece)
+        visible = strip_hallucinated_tool_trace(raw)
+        if visible.strip():
+            expected.append(_formatted_html(visible) + " ▌")
+        assert [edit["text"] for edit in transport.edits] == expected
+
+
+@pytest.mark.asyncio
+async def test_literal_deltas_do_not_reparse_markdown_but_escaped_length_still_freezes_immediately():
+    from app.response_delivery import renderer as module
+
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, message_limit=12, min_chunk_size=1000).open()
+    with patch.object(module, "_formatted_html", wraps=module._formatted_html) as formatted:
+        for piece in ("я", " ", "&", "-", "-", "да"):
+            await session.append(piece)
+        assert formatted.call_count == 0
+        assert transport.edits == []
+        await session.append('"')
+        assert len(transport.edits) == 1
+        assert "формирую статью" in transport.edits[0]["text"]
+        await session.append("позже")
+        assert len(transport.edits) == 1

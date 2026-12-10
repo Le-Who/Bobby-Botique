@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import random
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
@@ -21,6 +23,8 @@ from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
 from app.utils.text_format import fits_telegram_html, sanitize_html_tags, split_text_safe
 from app.utils.ux_improvements import wrap_in_expandable_blockquote
+
+_DRAFT_MARKDOWN = re.compile(r"[#*`_~>\\\[]|---")
 
 
 class DeliveryKind(StrEnum):
@@ -562,10 +566,16 @@ class TelegramRenderer:
 
 
 class TelegramRenderSession:
+    """Without Markdown or trace markers the formatter is exactly HTML escaping.
+
+    A three-dash rule can start up to two characters before a new provider delta.
+    """
+
     def __init__(self, renderer: TelegramRenderer):
         self._renderer = renderer
         self._state = "open"
         self._draft_text = ""
+        self._literal_draft = True
         self._pending_chars = 0
         self._last_edit = 0.0
         self._long_read_pending = False
@@ -580,10 +590,13 @@ class TelegramRenderSession:
         if self._long_read_pending:
             return
 
-        visible_draft = strip_hallucinated_tool_trace(self._draft_text)
+        if self._literal_draft:
+            start = max(0, len(self._draft_text) - len(text) - 2)
+            self._literal_draft = _DRAFT_MARKDOWN.search(self._draft_text, start) is None
+        visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
         if not visible_draft.strip():
             return
-        formatted = _formatted_html(visible_draft)
+        formatted = html.escape(visible_draft) if self._literal_draft else _formatted_html(visible_draft)
         if not fits_telegram_html(formatted, self._renderer._message_limit):
             self._long_read_pending = True
             frozen = self._renderer._summary(visible_draft)
