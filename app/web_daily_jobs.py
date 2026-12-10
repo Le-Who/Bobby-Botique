@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+from collections.abc import Awaitable
 from datetime import date
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from quart import Blueprint, jsonify, request, session
 
 from app.games import admin_jobs
 from app.queue import task_queue
-from app.queue_contracts import AdmissionState, QueueConflict, QueueUnavailable
+from app.queue_contracts import AdmissionState, JobSnapshot, QueueConflict, QueueStatusReconciling, QueueUnavailable
 
 MAX_BODY_BYTES = 256 * 1024
 
@@ -79,6 +80,16 @@ def admission_response(admission):
     return jsonify(payload), status
 
 
+async def _daily_job(read: Awaitable[JobSnapshot | None]) -> JobSnapshot | None:
+    try:
+        job = await read
+    except QueueStatusReconciling as error:
+        if error.kind in admin_jobs.KINDS:
+            raise
+        return None
+    return job if job is not None and job.kind in admin_jobs.KINDS else None
+
+
 def register_daily_routes(app, require_auth, rate_limit_api):
     bp = Blueprint("daily_jobs", __name__)
 
@@ -124,7 +135,7 @@ def register_daily_routes(app, require_auth, rate_limit_api):
     async def by_operation(operation_id):
         if not 8 <= len(operation_id) <= 128:
             raise ValueError("invalid_operation_id")
-        return job_response(await task_queue.read_job_by_operation(0, f"daily:{operation_id}"))
+        return job_response(await _daily_job(task_queue.read_job_by_operation(0, f"daily:{operation_id}")))
 
     @bp.get("/api/admin/daily/jobs")
     @require_auth
@@ -134,7 +145,7 @@ def register_daily_routes(app, require_auth, rate_limit_api):
         if not 1 <= len(operations) <= 32 or any(not 8 <= len(value) <= 128 for value in operations):
             raise ValueError("invalid_operations")
         jobs = await asyncio.gather(
-            *(task_queue.read_job_by_operation(0, f"daily:{operation}") for operation in operations),
+            *(_daily_job(task_queue.read_job_by_operation(0, f"daily:{operation}")) for operation in operations),
             return_exceptions=True,
         )
         return jsonify(
@@ -142,9 +153,7 @@ def register_daily_routes(app, require_auth, rate_limit_api):
                 {
                     "operation_id": operation,
                     "available": not isinstance(job, BaseException),
-                    "job": job.as_dict()
-                    if not isinstance(job, BaseException) and job is not None and job.kind in admin_jobs.KINDS
-                    else None,
+                    "job": job.as_dict() if not isinstance(job, BaseException) and job is not None else None,
                 }
                 for operation, job in zip(operations, jobs, strict=True)
             ]
@@ -155,11 +164,10 @@ def register_daily_routes(app, require_auth, rate_limit_api):
     @rate_limit_api
     async def status(job_id):
         UUID(job_id)
-        job = await task_queue.read_job(job_id)
-        return job_response(job)
+        return job_response(await _daily_job(task_queue.read_job(job_id)))
 
     def job_response(job):
-        if job is None or job.kind not in admin_jobs.KINDS:
+        if job is None:
             return jsonify(error="job_not_found"), 404
         return jsonify(job.as_dict())
 

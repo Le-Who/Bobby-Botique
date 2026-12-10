@@ -494,3 +494,56 @@ async def test_first_status_after_a_full_expired_payload_page_is_honest(v2_store
     )
     assert not reconciled.retry_payload_available
     assert await redis.zcard(f"{prefix}:expiry:payload") == 0
+
+
+@pytest.mark.asyncio
+async def test_daily_status_scopes_active_jobs_before_reporting_uncertainty(v2_store, monkeypatch):
+    from app import queue, web_daily_jobs
+    from app.queue_runtime import TaskQueue
+    from app.web import quart_app
+
+    store, redis, prefix = v2_store
+    current = TaskQueue(store=store)
+    monkeypatch.setattr(queue, "task_queue", current)
+    monkeypatch.setattr(web_daily_jobs, "task_queue", current)
+    ids = {}
+    for operation, kind in (("daily-view", "croc.prepare_day"), ("other-view", "cleanup_metrics")):
+        job_id = str(uuid.uuid4())
+        row = JobEnvelope(job_id, kind, "daily", 0, "{}", f"daily:{operation}", effectful=False)
+        assert (await store.admit(row, QueuePolicy())).state is AdmissionState.ACCEPTED
+        ids[operation] = job_id
+
+    client = quart_app.test_client()
+    daily = "/api/admin/daily/jobs/"
+    assert (await client.get(daily + ids["daily-view"])).status_code in {302, 401, 403}
+    async with client.session_transaction() as session:
+        session["authenticated"] = True
+
+    async def get(path):
+        response = await client.get(path)
+        return response.status_code, await response.get_json()
+
+    absent = (404, {"error": "job_not_found"})
+    assert await get(daily + str(uuid.uuid4())) == absent
+    assert await get(daily + ids["other-view"]) == absent
+    assert (await get(daily + ids["daily-view"]))[0] == 200
+    before = await redis.mget([f"{prefix}:job:{key}" for key in ids.values()])
+    assert await redis.delete(*(f"{prefix}:payload:{key}" for key in ids.values())) == 2
+    for operation, key in ids.items():
+        expected = (503, {"error": "status_reconciling"}) if operation == "daily-view" else absent
+        assert await get(daily + key) == await get(daily + "by-operation/" + operation) == expected
+        assert await get("/api/controls/jobs/" + key) == (
+            503,
+            {"available": False, "reason_code": "status_reconciling"},
+        )
+    assert await get(f"{daily[:-1]}?operations=daily-view,other-view,not-seen") == (
+        200,
+        {
+            "items": [
+                {"operation_id": "daily-view", "available": False, "job": None},
+                {"operation_id": "other-view", "available": True, "job": None},
+                {"operation_id": "not-seen", "available": True, "job": None},
+            ]
+        },
+    )
+    assert await redis.mget([f"{prefix}:job:{key}" for key in ids.values()]) == before

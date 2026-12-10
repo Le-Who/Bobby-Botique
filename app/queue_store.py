@@ -29,6 +29,7 @@ from app.queue_contracts import (
     QueueAdmission,
     QueueConflict,
     QueuePolicy,
+    QueueStatusReconciling,
     QueueUnavailable,
     public_summary,
 )
@@ -852,7 +853,8 @@ class RedisQueueStore:
         except Exception as error:
             raise QueueUnavailable("status_unavailable") from error
         if record and record.get("status_reconciling"):
-            raise QueueUnavailable("status_reconciling")
+            kind = record.get("kind")
+            raise QueueStatusReconciling(kind if isinstance(kind, str) else None)
         return _snapshot(record, "redis") if record else None
 
     async def read_job(self, task_id: str) -> JobSnapshot | None:

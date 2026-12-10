@@ -194,7 +194,7 @@ end
 local function visible(id)
  local m=get(id)
  if m and (active[m.state] or m.retry_payload_available) and redis.call('EXISTS',k('payload',id))==0 then
-  if active[m.state] then return {status_reconciling=true} end
+  if active[m.state] then return {status_reconciling=true,kind=m.kind} end
   m.retry_eligible=false; m.retry_payload_available=false
  end
  return m
