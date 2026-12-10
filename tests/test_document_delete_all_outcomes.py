@@ -1,7 +1,7 @@
 """Bulk deletion distinguishes driver failures from empty and successful results.
 
 Keep the manager/query, repository, processor facade, callback, menu and state
-real. Only the external driver, reconnect, Telegram and persistence edges are
+real. Only the external driver, reconnect, retry wait, Telegram and persistence edges are
 synthetic. Cancellation is tested before fake mutation, not after a real commit.
 """
 
@@ -137,6 +137,24 @@ def documents(monkeypatch):
     assert state_snapshot(states[202]) == harness.other_state
 
 
+@pytest.fixture
+def retry_waits(documents, monkeypatch):
+    """Record the awaited DB delay after each failed driver attempt, keeping a real scheduling point."""
+    waits = []
+
+    async def record(seconds):
+        pool = documents.pool
+        assert pool.acquired == pool.released
+        assert pool.transactions_entered == pool.transactions_exited
+        waits.append((len(pool.delete_calls), seconds))
+        await asyncio.sleep(0)
+
+    db_asyncio = SimpleNamespace(**vars(asyncio))
+    db_asyncio.sleep = record
+    monkeypatch.setattr(database, "asyncio", db_asyncio)
+    return waits
+
+
 def assert_attempts(documents, attempts, reconnects=0):
     assert documents.pool.delete_calls == [(DELETE_SQL, (101,))] * attempts
     assert documents.reconnect.await_count == reconnects
@@ -150,7 +168,7 @@ def assert_original_selection(documents):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [asyncpg.PostgresError, asyncpg.InterfaceError])
-async def test_exhausted_driver_error_reaches_facade_unchanged(documents, caplog, error_type):
+async def test_exhausted_driver_error_reaches_facade_unchanged(documents, caplog, error_type, retry_waits):
     """Returning zero or replacing the original exhausted error breaks callers."""
     error = error_type("synthetic deletion failure")
     documents.pool.error = error
@@ -168,12 +186,13 @@ async def test_exhausted_driver_error_reaches_facade_unchanged(documents, caplog
     assert documents.pool.rows == before
     assert_original_selection(documents)
     assert_attempts(documents, 4, 3 if error_type is asyncpg.InterfaceError else 0)
+    assert retry_waits == [(1, 1), (2, 2), (3, 4)]
     assert documents.pool.list_calls == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [asyncpg.PostgresError, asyncpg.InterfaceError])
-async def test_exhausted_driver_error_uses_controlled_callback_feedback(documents, error_type):
+async def test_exhausted_driver_error_uses_controlled_callback_feedback(documents, error_type, retry_waits):
     """Swallowing driver failure produces false empty feedback and menu refresh."""
     documents.pool.error = error_type("synthetic deletion failure")
     documents.pool.failures_remaining = 4
@@ -187,6 +206,7 @@ async def test_exhausted_driver_error_uses_controlled_callback_feedback(document
     assert documents.pool.rows == before
     assert_original_selection(documents)
     assert_attempts(documents, 4, 3 if error_type is asyncpg.InterfaceError else 0)
+    assert retry_waits == [(1, 1), (2, 2), (3, 4)]
 
 
 @pytest.mark.asyncio
@@ -255,7 +275,7 @@ async def test_genuine_empty_callback_keeps_stale_selection_and_refreshes_real_m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [asyncpg.PostgresError, asyncpg.InterfaceError])
-async def test_transient_driver_failure_recovers_before_successful_callback(documents, error_type):
+async def test_transient_driver_failure_recovers_before_successful_callback(documents, error_type, retry_waits):
     """Propagation must not bypass the manager's existing retry/reconnect policy."""
     documents.pool.error = error_type("synthetic transient failure")
     documents.pool.failures_remaining = 1
@@ -267,6 +287,7 @@ async def test_transient_driver_failure_recovers_before_successful_callback(docu
     assert documents.pool.rows == {(202, 22): documents.other_row}
     documents.query.edit_message_text.assert_awaited_once()
     assert_attempts(documents, 2, 1 if error_type is asyncpg.InterfaceError else 0)
+    assert retry_waits == [(1, 1)]
 
 
 @pytest.mark.asyncio
