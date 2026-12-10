@@ -1819,6 +1819,8 @@ def _serialize_trivia_conflict(exc):
 
 
 def _serialize_daily_trivia_puzzle(puzzle):
+    from app.repos.daily_trivia import editor_question_payload
+
     if not puzzle:
         return None
     main_count = len(puzzle.questions)
@@ -1834,48 +1836,8 @@ def _serialize_daily_trivia_puzzle(puzzle):
             "super": {"count": super_count, "required": 3, "ready": super_count == 3},
             "publishable": main_count == 5 and super_count == 3,
         },
-        "questions": [
-            {
-                "id": q.id,
-                "topic": q.topic,
-                "question": q.question,
-                "options": q.options,
-                "correct_index": q.correct_index,
-                "explanation": q.explanation,
-                "identity": (
-                    {
-                        "subject": q.identity.subject,
-                        "relation": q.identity.relation,
-                        "answer": q.identity.answer,
-                        "identity_hash": q.identity.identity_hash,
-                    }
-                    if q.identity
-                    else None
-                ),
-            }
-            for q in puzzle.questions
-        ],
-        "super_questions": [
-            {
-                "id": q.id,
-                "topic": q.topic,
-                "question": q.question,
-                "options": q.options,
-                "correct_index": q.correct_index,
-                "explanation": q.explanation,
-                "identity": (
-                    {
-                        "subject": q.identity.subject,
-                        "relation": q.identity.relation,
-                        "answer": q.identity.answer,
-                        "identity_hash": q.identity.identity_hash,
-                    }
-                    if q.identity
-                    else None
-                ),
-            }
-            for q in puzzle.super_questions
-        ],
+        "questions": [editor_question_payload(q) for q in puzzle.questions],
+        "super_questions": [editor_question_payload(q) for q in puzzle.super_questions],
     }
 
 

@@ -1840,6 +1840,7 @@ async def api_miniapp_trivia_today():
         get_result_if_exists,
         get_result_puzzle,
         get_super_result_if_exists,
+        player_question_payload,
     )
 
     today = today_puzzle_date()
@@ -1887,28 +1888,8 @@ async def api_miniapp_trivia_today():
         {
             "date": puzzle.puzzle_date.isoformat(),
             "revision_id": puzzle.published_revision_id,
-            "questions": [
-                {
-                    "id": q.id,
-                    "topic": q.topic,
-                    "question": q.question,
-                    "options": q.options,
-                    "correct_index": q.correct_index,
-                    "explanation": q.explanation,
-                }
-                for q in puzzle.questions
-            ],
-            "super_questions": [
-                {
-                    "id": q.id,
-                    "topic": q.topic,
-                    "question": q.question,
-                    "options": q.options,
-                    "correct_index": q.correct_index,
-                    "explanation": q.explanation,
-                }
-                for q in puzzle.super_questions
-            ],
+            "questions": [player_question_payload(q) for q in puzzle.questions],
+            "super_questions": [player_question_payload(q) for q in puzzle.super_questions],
             "user_result": user_result,
             "user_super_result": user_super_result,
         }

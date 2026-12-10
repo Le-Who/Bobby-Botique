@@ -341,28 +341,30 @@ def normalize_questions(raw: Any) -> list[TriviaQuestion]:
     return result
 
 
+def player_question_payload(q: TriviaQuestion) -> dict[str, Any]:
+    return {
+        "id": q.id,
+        "topic": q.topic,
+        "question": q.question,
+        "options": q.options,
+        "correct_index": q.correct_index,
+        "explanation": q.explanation,
+    }
+
+
+def editor_question_payload(q: TriviaQuestion) -> dict[str, Any]:
+    row = player_question_payload(q)
+    fact = q.identity
+    row["identity"] = (
+        {"subject": fact.subject, "relation": fact.relation, "answer": fact.answer, "identity_hash": fact.identity_hash}
+        if fact
+        else None
+    )
+    return row
+
+
 def questions_to_dict_list(questions: list[TriviaQuestion]) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": q.id,
-            "topic": q.topic,
-            "question": q.question,
-            "options": q.options,
-            "correct_index": q.correct_index,
-            "explanation": q.explanation,
-            "identity": (
-                {
-                    "subject": q.identity.subject,
-                    "relation": q.identity.relation,
-                    "answer": q.identity.answer,
-                    "identity_hash": q.identity.identity_hash,
-                }
-                if q.identity
-                else None
-            ),
-        }
-        for q in questions
-    ]
+    return [editor_question_payload(q) for q in questions]
 
 
 def _row_to_puzzle(row: Any) -> DailyTriviaPuzzle:
