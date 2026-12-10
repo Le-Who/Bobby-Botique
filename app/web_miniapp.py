@@ -1361,9 +1361,9 @@ async def api_get_voices(user_id: int):
 async def api_get_live_settings(user_id: int):
     """Return per-user Gemini Live Audio settings and available presets."""
     try:
-        from app.repos.chats import get_user_chat
+        from app.repos.chats import get_chat_settings
 
-        chat_state = await get_user_chat(user_id)
+        chat_state = await get_chat_settings(user_id, live_only=True)
         lang = "ru"
         policy = await resolve_process("live", (GEMINI_LIVE_MODEL,))
         model_name = policy.models[0] if policy.explicit else GEMINI_LIVE_MODEL

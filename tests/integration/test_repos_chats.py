@@ -126,6 +126,8 @@ class TestChatSettingsProjection:
         "tts_temperature",
     )
 
+    live_fields = ("live_voice_name", "live_thinking_level", "live_connection_mode")
+
     @pytest.mark.parametrize("kind", ["missing_user", "missing_chat", "null_count", "legacy_null", "custom"])
     async def test_matches_full_chat_without_touching_history(self, kind, db_conn_with_user, test_user_id, monkeypatch):
         conn = db_conn_with_user
@@ -134,13 +136,15 @@ class TestChatSettingsProjection:
             await conn.execute(
                 """
                 INSERT INTO chats(user_id, model, system_prompt, thinking_level, search_enabled,
-                                  ltm_enabled, temperature, voice_id, tts_temperature, token_count)
-                VALUES($1, $2, 'Привет 🌿', 'high', $3, false, 0.7, 'Kore', 0.3, $4)
+                                  ltm_enabled, temperature, voice_id, tts_temperature, token_count,
+                                  live_voice_name, live_thinking_level, live_connection_mode)
+                VALUES($1, $2, 'Привет 🌿', 'high', $3, false, 0.7, 'Kore', 0.3, $4, $5, 'medium', 'vertex_internet')
                 """,
                 user_id,
                 None if kind == "legacy_null" else "custom-model",
                 None if kind == "legacy_null" else True,
                 None if kind == "null_count" else 42,
+                None if kind == "legacy_null" else "Aoede",
             )
             await conn.execute(
                 "INSERT INTO active_chat_messages(user_id, role, content) VALUES ($1, 'user', 'synthetic')",
@@ -149,9 +153,12 @@ class TestChatSettingsProjection:
         original = await chats.get_user_chat(user_id)
         assert original is not None
         relations = set()
+        columns = []
         original_query = chats.db_query
 
         async def inspect_query(sql, params, *, conn):
+            stmt = await conn.prepare(sql)
+            columns.append(tuple(attr.name for attr in stmt.get_attributes()))
             plan = json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + sql, *params))
             pending = [plan[0]["Plan"]]
             while pending:
@@ -166,11 +173,47 @@ class TestChatSettingsProjection:
         assert {name: getattr(settings, name) for name in self.fields} == {
             name: getattr(original, name) for name in self.fields
         }
-        assert not hasattr(settings, "history")
+        live = await chats.get_chat_settings(user_id, live_only=True)
+        assert [getattr(live, name) for name in self.live_fields] == [
+            getattr(original, name) for name in self.live_fields
+        ]
+        assert not hasattr(settings, "history") and not hasattr(live, "history")
+        assert columns == [self.fields, self.live_fields]
         assert relations == {"users", "chats"}
         count = int(kind not in {"missing_user", "missing_chat"})
         assert await conn.fetchval("SELECT COUNT(*) FROM chats WHERE user_id = $1", user_id) == count
         assert await conn.fetchval("SELECT COUNT(*) FROM active_chat_messages WHERE user_id = $1", user_id) == count
+
+    async def test_live_get_rereads_preferences_and_runtime_mode(self, db_conn_with_user, test_user_id, monkeypatch):
+        from app import web_miniapp
+        from app.web import quart_app
+        from tests.factories import make_valid_init_data
+
+        await db_conn_with_user.execute(
+            """INSERT INTO chats(user_id, token_count, live_voice_name, live_connection_mode)
+               VALUES ($1, 0, 'Kore', 'vertex_internet')""",
+            test_user_id,
+        )
+        client = quart_app.test_client()
+        init_data = make_valid_init_data(web_miniapp.settings.TELEGRAM_BOT_TOKEN, user_id=test_user_id)
+        headers = {"Authorization": f"tma {init_data}"}
+
+        async def get_live():
+            response = await client.get("/webapp/api/live-settings", headers=headers)
+            assert response.status_code == 200
+            return await response.get_json()
+
+        monkeypatch.setattr(web_miniapp.settings, "VERTEX_LIVE_ENABLED", False)
+        first = await get_live()
+        assert first["live_settings"]["live_voice_name"] == "Kore"
+        assert first["live_settings"]["live_connection_mode"] == "standard"
+        assert [mode["id"] for mode in first["connection_modes"]] == ["standard"]
+        await db_conn_with_user.execute("UPDATE chats SET live_voice_name = 'Aoede' WHERE user_id = $1", test_user_id)
+        monkeypatch.setattr(web_miniapp.settings, "VERTEX_LIVE_ENABLED", True)
+        second = await get_live()
+        assert second["live_settings"]["live_voice_name"] == "Aoede"
+        assert second["live_settings"]["live_connection_mode"] == "vertex_internet"
+        assert [mode["id"] for mode in second["connection_modes"]] == ["standard", "vertex_internet"]
 
 
 class TestActiveChatMessages:

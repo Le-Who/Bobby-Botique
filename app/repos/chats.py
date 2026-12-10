@@ -166,18 +166,23 @@ async def get_user_chat(user_id: int) -> ChatState | None:
 
 
 @timed_operation("get_chat_settings")
-async def get_chat_settings(user_id: int) -> ChatStateRow:
-    """Read the Mini App settings without loading the conversation history."""
+async def get_chat_settings(user_id: int, *, live_only: bool = False) -> ChatStateRow:
+    """Read the ordinary or Live Mini App settings without loading history."""
     if not db_manager.is_connected:
         await reconnect_database()
 
+    columns = (
+        "c.live_voice_name, c.live_thinking_level, c.live_connection_mode"
+        if live_only
+        else "c.model, c.system_prompt, c.thinking_level, c.search_enabled, "
+        "c.ltm_enabled, c.temperature, c.voice_id, c.tts_temperature"
+    )
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(user_id, False, conn=conn)
         try:
             rows = await db_query(
-                """
-                SELECT c.model, c.system_prompt, c.thinking_level, c.search_enabled,
-                       c.ltm_enabled, c.temperature, c.voice_id, c.tts_temperature
+                f"""
+                SELECT {columns}
                 FROM public.users u
                 JOIN public.chats c ON c.user_id = u.user_id
                 WHERE u.user_id = $1 AND c.token_count IS NOT NULL

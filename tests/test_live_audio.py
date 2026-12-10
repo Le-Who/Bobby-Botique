@@ -271,7 +271,8 @@ class TestLiveAudioSettingsApi:
         )
         update_chat = AsyncMock()
         with (
-            patch("app.repos.chats.get_user_chat", new=AsyncMock(return_value=chat_state)),
+            patch("app.repos.chats.get_user_chat", new=AsyncMock(return_value=chat_state)) as full_chat,
+            patch("app.repos.chats.get_chat_settings", new=AsyncMock(return_value=chat_state)) as projected,
             patch("app.repos.chats.update_user_chat", update_chat),
         ):
             response = await test_client.get("/webapp/api/live-settings", headers=auth_headers)
@@ -285,9 +286,11 @@ class TestLiveAudioSettingsApi:
         assert payload["live_settings"]["live_connection_mode"] == "standard"
         assert (await patch_response.get_json())["live_settings"]["live_connection_mode"] == "standard"
         update_chat.assert_not_awaited()
+        projected.assert_awaited_once_with(777, live_only=True)
+        full_chat.assert_awaited_once_with(777)
 
     async def test_get_live_settings_returns_defaults(self, test_client, auth_headers):
-        with patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None):
+        with patch("app.repos.chats.get_chat_settings", new_callable=AsyncMock, return_value=None):
             resp = await test_client.get("/webapp/api/live-settings", headers=auth_headers)
 
         assert resp.status_code == 200

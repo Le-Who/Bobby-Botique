@@ -248,15 +248,21 @@ async def test_rasalgethi_is_first_and_can_be_saved_without_changing_tts(monkeyp
     state = ChatState(history=[], model="synthetic", token_count=0, search_enabled=False, system_prompt=None)
     with (
         patch("app.repos.users.is_authorized", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=state)),
-        patch("app.repos.chats.update_user_chat", AsyncMock()),
+        patch("app.repos.chats.get_chat_settings", AsyncMock(return_value=state)) as projected,
+        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=state)) as full_chat,
+        patch("app.repos.chats.update_user_chat", AsyncMock(return_value=True)) as save,
     ):
         client = quart_app.test_client()
-        result = await (await client.get("/webapp/api/live-settings", headers=headers)).get_json()
-        assert result["voices"][0]["id"] == "Rasalgethi"
+        response = await client.get("/webapp/api/live-settings", headers=headers)
+        assert response.status_code == 200
+        assert (await response.get_json())["voices"][0]["id"] == "Rasalgethi"
+        projected.assert_awaited_once_with(777, live_only=True)
+        full_chat.assert_not_awaited()
         response = await client.patch(
             "/webapp/api/live-settings", headers=headers, json={"live_voice_name": "Rasalgethi"}
         )
         assert response.status_code == 200
         assert state.live_voice_name == "Rasalgethi"
         assert state.voice_id is None
+        full_chat.assert_awaited_once_with(777)
+        save.assert_awaited_once_with(777, state)
