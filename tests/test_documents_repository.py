@@ -76,18 +76,18 @@ class TestSaveDocumentContent:
 
 class TestDeleteDocument:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("returned", "expected"), [([{"id": 42}], True), ([], False)])
     @patch("app.documents.repository.database")
-    async def test_returns_true_on_success(self, mock_db):
-        mock_db.db_query = AsyncMock(return_value=None)
-        result = await delete_document(42, 1)
-        assert result is True
+    async def test_confirms_only_a_deleted_row(self, mock_db, returned, expected):
+        mock_db.db_query_for_owner = AsyncMock(return_value=returned)
+        assert await delete_document(42, 1) is expected
 
     @pytest.mark.asyncio
     @patch("app.documents.repository.database")
     async def test_returns_false_on_error(self, mock_db):
         import asyncpg
 
-        mock_db.db_query = AsyncMock(side_effect=asyncpg.PostgresError("oops"))
+        mock_db.db_query_for_owner = AsyncMock(side_effect=asyncpg.PostgresError("oops"))
         result = await delete_document(42, 1)
         assert result is False
 

@@ -103,7 +103,8 @@ async def save_document_content(
 async def get_document_by_id(document_id: int, user_id: int) -> dict[str, Any] | None:
     """Retrieve document metadata by ID."""
     try:
-        result = await database.db_query(
+        result = await database.db_query_for_owner(
+            user_id,
             "SELECT id, filename, pages, created_at, file_size, file_hash FROM user_documents WHERE id = $1 AND user_id = $2",
             (document_id, user_id),
         )
@@ -194,11 +195,12 @@ async def has_document_content(document_id: int, user_id: int) -> bool:
 async def delete_document(document_id: int, user_id: int) -> bool:
     """Delete a single document."""
     try:
-        await database.db_query(
-            "DELETE FROM user_documents WHERE id = $1 AND user_id = $2",
+        rows = await database.db_query_for_owner(
+            user_id,
+            "DELETE FROM user_documents WHERE id = $1 AND user_id = $2 RETURNING id",
             (document_id, user_id),
         )
-        return True
+        return bool(rows)
 
     except (asyncpg.PostgresError, asyncpg.InterfaceError) as e:
         logger.error("Error deleting document: %s", e, exc_info=True)

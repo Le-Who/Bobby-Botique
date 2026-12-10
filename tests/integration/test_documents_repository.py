@@ -5,6 +5,10 @@ transactions use savepoints here; concurrent ownership has separate offline
 barrier tests, and these cases do not claim commit-acknowledgment coverage.
 """
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
 import asyncpg
 import pytest
 
@@ -110,3 +114,91 @@ async def test_availability_matches_own_text_not_the_reported_file_size(db_conn_
         assert await repository.get_document_content(document_id, test_user_id + 1) is None
         await conn.execute("DELETE FROM user_documents WHERE id = $1", document_id)
         assert not await repository.has_document_content(document_id, test_user_id)
+
+
+@pytest.fixture
+async def documents_as_nonowner(db_conn_with_user, test_user_id):
+    conn = db_conn_with_user
+    other = test_user_id + 1
+    await conn.execute("INSERT INTO users(user_id) VALUES($1)", other)
+
+    async def save(owner, filename):
+        return await conn.fetchval(
+            "INSERT INTO user_documents (user_id, filename, content) VALUES ($1,$2,'test text') RETURNING id",
+            owner,
+            filename,
+        )
+
+    first, retained, unrelated = (
+        await save(test_user_id, "answer.pdf"),
+        await save(test_user_id, "retained.pdf"),
+        await save(other, "other.pdf"),
+    )
+    role = "document_reader_test_" + uuid4().hex
+    await conn.execute(f'CREATE ROLE "{role}" NOSUPERUSER NOBYPASSRLS NOLOGIN')
+    await conn.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
+    await conn.execute(f'GRANT SELECT, DELETE ON public.user_documents TO "{role}"')
+    await conn.execute(f'SET LOCAL ROLE "{role}"')
+    assert await conn.fetchval("SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user")
+    return conn, first, retained, unrelated
+
+
+async def test_owned_document_metadata_preserves_tenant_and_projection(documents_as_nonowner, test_user_id):
+    conn, own, _, unrelated = documents_as_nonowner
+    metadata = await repository.get_document_by_id(own, test_user_id)
+    assert metadata["filename"] == "answer.pdf"
+    assert set(metadata) == {"id", "filename", "file_size", "file_hash", "pages", "created_at"}
+    assert await repository.get_document_by_id(unrelated, test_user_id) is None
+    assert await repository.get_document_by_id(own, test_user_id + 1) is None
+    assert not await conn.fetchval("SELECT current_setting('app.user_id', true)")
+    assert await conn.fetchval("SELECT current_setting('app.is_admin', true)") in (None, "", "false")
+
+
+@pytest.mark.parametrize("case", ["owned", "foreign", "removed"])
+async def test_delete_callback_confirms_only_its_own_returned_row(
+    documents_as_nonowner, test_user_id, monkeypatch, case
+):
+    from app import database
+    from app.handlers import cb_documents
+    from app.i18n import t
+
+    conn, own, retained, unrelated = documents_as_nonowner
+    document = unrelated if case == "foreign" else own
+    get_metadata = cb_documents.get_document_by_id
+
+    async def metadata_before_delete(doc_id, uid):
+        metadata = await get_metadata(doc_id, uid)
+        if case == "removed":
+            async with conn.transaction():
+                await database.set_user_context(uid, False, conn=conn)
+                await conn.execute("DELETE FROM user_documents WHERE id=$1 AND user_id=$2", doc_id, uid)
+                await database.clear_user_context(conn=conn)
+        return metadata
+
+    cleared = Mock()
+    monkeypatch.setattr(cb_documents, "ensure_state_loaded", AsyncMock())
+    monkeypatch.setattr(cb_documents.state, "cancel_interaction", AsyncMock())
+    monkeypatch.setattr(cb_documents, "clear_document_state", cleared)
+    monkeypatch.setattr(cb_documents, "get_document_by_id", metadata_before_delete)
+    monkeypatch.setattr(cb_documents, "get_selected_document_id", lambda _uid: own)
+    query = SimpleNamespace(
+        data=f"doc:delete_document:{document}",
+        from_user=SimpleNamespace(id=test_user_id),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    await cb_documents.document_callback(SimpleNamespace(callback_query=query), SimpleNamespace(user_data={}))
+    expected = {
+        "owned": "🗑️ Документ 'answer.pdf' удален.",
+        "foreign": t("doc.not_found"),
+        "removed": t("doc.delete_error"),
+    }
+    assert query.answer.await_args.args == (expected[case],)
+    assert cleared.call_count == query.edit_message_text.await_count == int(case == "owned")
+    assert await repository.has_document_content(own, test_user_id) is (case == "foreign")
+    assert await repository.has_document_content(retained, test_user_id)
+    assert await repository.has_document_content(unrelated, test_user_id + 1)
+    assert not await repository.delete_document(unrelated, test_user_id)
+    if case != "foreign":
+        assert not await repository.delete_document(own, test_user_id)
+    assert not await conn.fetchval("SELECT current_setting('app.user_id', true)")

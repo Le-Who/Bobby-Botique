@@ -415,6 +415,20 @@ async def db_query(
     return await db_manager.query(query, params, retries, conn, operation)
 
 
+async def db_query_for_owner(user_id: int, query: str, params: tuple):
+    """Run a retryable owner-only statement with transaction-local row security."""
+
+    async def fetch_owned(conn):
+        async with conn.transaction():
+            await set_user_context(user_id, False, conn=conn)
+            try:
+                return await db_query(query, params, conn=conn)
+            finally:
+                await clear_user_context(conn=conn)
+
+    return await db_manager._execute_with_retry("database.query", fetch_owned, query)
+
+
 async def db_execute_many(query: str, params_list: list[tuple], retries: int = 3, conn=None):
     return await db_manager.execute_many(query, params_list, retries, conn)
 
