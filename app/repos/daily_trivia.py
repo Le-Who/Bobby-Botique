@@ -863,6 +863,29 @@ _SUPER_RESULT = """
         WHERE user_id = $1 AND puzzle_date = $2
         """
 
+_PLAYER_RESULTS = f"""
+    SELECT false AS is_super, main.*, NULL::integer AS delta_score FROM ({_MAIN_RESULT}) AS main
+    UNION ALL
+    SELECT true, user_id, puzzle_date, status, NULL, correct_count, NULL, elapsed_ms, answers,
+           started_at, finished_at, NULL, NULL, puzzle_revision_id, delta_score
+    FROM ({_SUPER_RESULT}) AS bonus
+    """
+
+
+async def get_player_results(
+    user_id: int, puzzle_date: date
+) -> tuple[DailyTriviaResult | None, DailySuperResult | None]:
+    """Read both player lanes from the same PostgreSQL statement snapshot."""
+    main = bonus = None
+    rows = await db.db_query(_PLAYER_RESULTS, (user_id, puzzle_date))
+    for row in rows:
+        if row["is_super"]:
+            bonus = _row_to_super_result(row)
+        else:
+            main = _row_to_result(row)
+    return main, bonus
+
+
 _INSERT_MAIN_RESULT = """
         INSERT INTO public.daily_trivia_results (user_id, puzzle_date, puzzle_revision_id)
         SELECT $1, $2, COALESCE(requested.revision_id, p.published_revision_id)

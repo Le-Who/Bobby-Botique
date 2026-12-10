@@ -301,7 +301,7 @@ async def test_graph_api_fails_closed_before_graph_reads_without_durable_consent
             "get",
             "/webapp/api/miniapp/trivia/today",
             None,
-            "app.repos.daily_trivia.get_result_if_exists",
+            "app.repos.daily_trivia.get_player_results",
         ),
         (
             "post",

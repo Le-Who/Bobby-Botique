@@ -1839,9 +1839,8 @@ async def api_miniapp_trivia_today():
     from app.games.daily_trivia import prepare_daily_puzzle
     from app.repos.crocodile_daily import today_puzzle_date
     from app.repos.daily_trivia import (
-        get_result_if_exists,
+        get_player_results,
         get_result_puzzle,
-        get_super_result_if_exists,
         player_question_payload,
     )
 
@@ -1855,7 +1854,7 @@ async def api_miniapp_trivia_today():
     if auth_error is not None:
         return auth_error
     if uid > 0:
-        result = await get_result_if_exists(uid, today)
+        result, super_res = await get_player_results(uid, today)
         if result is not None:
             user_result = {
                 "status": result.status,
@@ -1867,7 +1866,6 @@ async def api_miniapp_trivia_today():
                 "super_delta": result.super_delta,
                 "super_correct": result.super_correct,
             }
-        super_res = await get_super_result_if_exists(uid, today)
         if super_res is not None:
             user_super_result = {
                 "status": super_res.status,
