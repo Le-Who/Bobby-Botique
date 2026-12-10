@@ -53,8 +53,8 @@ async def test_user_b_settings_callback_not_blocked_by_user_a_long_request(monke
 
     mock_get = AsyncMock(return_value=chat_state)
     mock_update = AsyncMock()
-    monkeypatch.setattr(cb_models, "get_user_chat", mock_get)
-    monkeypatch.setattr(cb_models, "update_user_chat", mock_update)
+    monkeypatch.setattr(cb_models, "get_ordinary_preferences_row", mock_get)
+    monkeypatch.setattr(cb_models, "update_ordinary_preferences", mock_update)
     monkeypatch.setattr(users, "load_user_state", AsyncMock(return_value=None))
     monkeypatch.setattr(
         cb_models.menus,

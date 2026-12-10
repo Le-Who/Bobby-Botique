@@ -32,8 +32,8 @@ class TestModelButtonCallback:
 
         with (
             patch("app.handlers.cb_models._is_user_busy", return_value=False),
-            patch("app.handlers.cb_models.get_user_chat", new_callable=AsyncMock),
-            patch("app.handlers.cb_models.update_user_chat", new_callable=AsyncMock),
+            patch("app.handlers.cb_models.get_ordinary_preferences_row", new_callable=AsyncMock),
+            patch("app.handlers.cb_models.update_ordinary_preferences", new_callable=AsyncMock),
         ):
             await model_button_callback(update, MagicMock())
 
@@ -67,11 +67,11 @@ class TestModelButtonCallback:
         with (
             patch("app.handlers.cb_models._is_user_busy", return_value=False),
             patch(
-                "app.handlers.cb_models.get_user_chat",
+                "app.handlers.cb_models.get_ordinary_preferences_row",
                 new_callable=AsyncMock,
                 return_value=mock_chat_state,
             ),
-            patch("app.handlers.cb_models.update_user_chat", new_callable=AsyncMock) as mock_update,
+            patch("app.handlers.cb_models.update_ordinary_preferences", new_callable=AsyncMock) as mock_update,
             patch("app.handlers.cb_models.menus") as mock_menus,
         ):
             mock_menus.get_admin_selected_chat_model.return_value = None
@@ -85,7 +85,7 @@ class TestModelButtonCallback:
             await model_button_callback(update, MagicMock())
 
         assert mock_chat_state.model == "gemini-3.1-flash-lite"
-        mock_update.assert_awaited_once()
+        mock_update.assert_awaited_once_with(mock_chat_state, {"model": "gemini-3.1-flash-lite"})
 
     @pytest.mark.asyncio
     async def test_callback_uses_the_exact_model_order_saved_by_the_menu(self):
@@ -100,8 +100,10 @@ class TestModelButtonCallback:
 
         with (
             patch("app.handlers.cb_models._is_user_busy", return_value=False),
-            patch("app.handlers.cb_models.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.handlers.cb_models.update_user_chat", new_callable=AsyncMock),
+            patch(
+                "app.handlers.cb_models.get_ordinary_preferences_row", new_callable=AsyncMock, return_value=chat_state
+            ),
+            patch("app.handlers.cb_models.update_ordinary_preferences", new_callable=AsyncMock),
             patch("app.handlers.cb_models.menus") as mock_menus,
         ):
             mock_menus.get_admin_selected_chat_model.return_value = None
@@ -139,8 +141,8 @@ class TestSwitchModelCallback:
 
         with (
             patch("app.handlers.cb_models._is_user_busy", return_value=True),
-            patch("app.handlers.cb_models.get_user_chat", new_callable=AsyncMock) as get_chat,
-            patch("app.handlers.cb_models.update_user_chat", new_callable=AsyncMock) as update_chat,
+            patch("app.handlers.cb_models.get_ordinary_preferences_row", new_callable=AsyncMock) as get_chat,
+            patch("app.handlers.cb_models.update_ordinary_preferences", new_callable=AsyncMock) as update_chat,
             patch("app.handlers.cb_models.menus") as menus,
         ):
             await switch_model_callback(update, MagicMock())
@@ -183,16 +185,16 @@ class TestSwitchModelCallback:
             patch("app.handlers.cb_models._is_user_busy", return_value=False),
             patch("app.handlers.cb_models.menus.get_visible_model_list", return_value=["gemini-3.1-flash-lite"]),
             patch(
-                "app.handlers.cb_models.get_user_chat",
+                "app.handlers.cb_models.get_ordinary_preferences_row",
                 new_callable=AsyncMock,
                 return_value=mock_chat_state,
             ),
-            patch("app.handlers.cb_models.update_user_chat", new_callable=AsyncMock) as mock_update,
+            patch("app.handlers.cb_models.update_ordinary_preferences", new_callable=AsyncMock) as mock_update,
         ):
             await switch_model_callback(update, MagicMock())
 
         assert mock_chat_state.model == "gemini-3.1-flash-lite"
-        mock_update.assert_awaited_once()
+        mock_update.assert_awaited_once_with(mock_chat_state, {"model": "gemini-3.1-flash-lite"})
 
 
 class TestExports:

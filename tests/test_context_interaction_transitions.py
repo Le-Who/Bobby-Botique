@@ -63,8 +63,8 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
         query.data = "switch_model:synthetic-model"
         monkeypatch.setattr(cb_models.menus, "get_admin_selected_chat_model", lambda: None)
         monkeypatch.setattr(cb_models.menus, "get_visible_model_list", lambda *args: ["synthetic-model"])
-        monkeypatch.setattr(cb_models, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(cb_models, "update_user_chat", persist)
+        monkeypatch.setattr(cb_models, "get_ordinary_preferences_row", AsyncMock(return_value=chat))
+        monkeypatch.setattr(cb_models, "update_ordinary_preferences", persist)
         monkeypatch.setattr(cb_models, "leave_tarot_for_chat", leave)
         run = cb_models.switch_model_callback(update, context)
     elif action == "conversation":

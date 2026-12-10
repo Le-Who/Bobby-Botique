@@ -443,8 +443,13 @@ async def test_busy_state_mutating_callbacks_have_no_effects(module_name, handle
     await lock.acquire()
     with ExitStack() as stack:
         lock_reader = stack.enter_context(patch("app.handlers.callbacks.state.get_user_lock", return_value=lock))
-        get_chat = stack.enter_context(patch.object(module, "get_user_chat", new_callable=AsyncMock))
-        update_chat = stack.enter_context(patch.object(module, "update_user_chat", new_callable=AsyncMock))
+        getter, setter = (
+            ("get_ordinary_preferences_row", "update_ordinary_preferences")
+            if module_name == "cb_models"
+            else ("get_user_chat", "update_user_chat")
+        )
+        get_chat = stack.enter_context(patch.object(module, getter, new_callable=AsyncMock))
+        update_chat = stack.enter_context(patch.object(module, setter, new_callable=AsyncMock))
         menus = stack.enter_context(patch.object(module, "menus"))
         submit = stack.enter_context(patch("app.utils.background_tasks.submit_task"))
         try:

@@ -306,7 +306,7 @@ async def test_stale_user_model_callback_cannot_change_admin_profile(monkeypatch
     monkeypatch.setattr(menus, "get_admin_selected_chat_model", lambda: MODEL)
     monkeypatch.setattr(cb_models, "_is_user_busy", lambda user_id: False)
     save = AsyncMock()
-    monkeypatch.setattr(cb_models, "update_user_chat", save)
+    monkeypatch.setattr(cb_models, "update_ordinary_preferences", save)
     query = SimpleNamespace(data="model:0:stale", answer=AsyncMock(), from_user=SimpleNamespace(id=42))
     await getattr(cb_models, callback)(SimpleNamespace(callback_query=query), SimpleNamespace())
     save.assert_not_awaited()
