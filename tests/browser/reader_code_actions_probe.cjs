@@ -15,7 +15,7 @@ const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
       : route.fulfill({contentType:'text/plain', body:''}));
     await page.goto('http://localhost/reader');
     for (const [index, [lang, snippet]] of fixture.snippets.entries()) {
-      const expected = snippet.replace(/\r\n?/g, '\n'); // HTML tokenization normalizes source line breaks.
+      const expected = snippet.replace(/\r\n?/g, '\n');
       const block = page.locator('#md-body .code-block').nth(index);
       const click = action => block.locator('[onclick="' + action + '(this)"]').press('Enter');
       assert.equal(await block.locator('code').textContent(), expected);

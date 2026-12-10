@@ -690,12 +690,11 @@ def test_overdue_confirmations_settle_on_the_next_animation_service():
         sockets[0].receive({...point, event:'move_result', seq:index+2, pending_id:move.pending_id,
           moved:true, status:'active', recordable:true, moves:index+1});
       }
-      // Hold just the first real slides. The remaining confirmations already exist but cannot be presented.
       const held = [...tiles.children].flatMap(node => node.getAnimations());
       if (!held.length) throw new Error('the first accepted move must animate');
       held.forEach(animation => animation.pause());
       const start = document.timeline.currentTime;
-      while ((await frame()) - start < 450) { /* wait for an actual presentation opportunity */ }
+      while ((await frame()) - start < 450) {}
       held.forEach(animation => animation.finish());
       await frame();
       const cells = [...document.querySelectorAll('.grid .cell')].map(cell => cell.getBoundingClientRect());

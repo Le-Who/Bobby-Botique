@@ -1244,7 +1244,6 @@
       const now = document.timeline.currentTime;
       const receipt = visualQueue[0];
       let startAt = now, elapsed = false;
-      // Carry time between confirmed slides. An unconfirmed prediction has no receipt behind it.
       if (burstCursor !== null && receipt?.confirmedAt != null) {
         startAt = Math.min(now, Math.max(burstCursor, receipt.confirmedAt));
         burstCursor = startAt + SLIDE_MS / motionRate;
