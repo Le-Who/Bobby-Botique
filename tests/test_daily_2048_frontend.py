@@ -741,7 +741,6 @@ def test_queued_three_cell_slides_keep_their_timing_path_and_position_at_handoff
       const cells = [...document.querySelectorAll('.grid .cell')].map(center);
       const input = key => board.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
       const point = () => center(tile.querySelector('span'));
-      // Known 110 ms slide with easing cubic-bezier(.2,0,.3,1), sampled by its Bézier parameter.
       function probe(animation, from, to) {
         animation.pause();
         const duration = animation.effect.getTiming().duration;
@@ -767,9 +766,7 @@ def test_queued_three_cell_slides_keep_their_timing_path_and_position_at_handoff
       const catchupRate = first.playbackRate;
       const horizontal = probe(first, cells[12], cells[15]);
       const junction = point();
-      // The game commits each segment in Promise.all(animations.finished).then(...).
       first.finish(); await first.finished; await Promise.resolve();
-      // The original tile must carry its first destination into the next segment without a snap.
       const second = tile.getAnimations().find(animation => animation !== first);
       if (!second) throw new Error('queued move must animate the same original tile');
       const spawned = [...document.querySelectorAll('#tiles .tile')].find(el => el.textContent === '2');
@@ -844,8 +841,6 @@ def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports(
             }
             if (animation && before.animation === animation && progress != null && before.progress != null
                 && before.progress < 1 && progress >= before.progress) {
-              // A queued slide may cross >2.1 cells; its glyph must still lie on the segment
-              // at the progress actually presented by Chromium, even after a long frame.
               const cell = cells[4*Number(tile.style.getPropertyValue('--y')) + Number(tile.style.getPropertyValue('--x'))];
               const f = (progress-before.progress)/(1-before.progress);
               const dx = position.x - before.x - f*(cell.x + cell.width/2 - before.x);
@@ -894,7 +889,6 @@ def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports(
       tile_steps_ge_2_1_under_25ms:motion.overBudget, peak_frame_gap_ms:motion.maxGapMs, peak_path_error_px:motion.maxPathError}));
 """
     )
-    # Keep the unfiltered peak: a legitimate catch-up step may still look abrupt on a slow device.
     for key, value in json.loads(output).items():
         record_property(f"daily_2048_paced_{key}", value)
 
