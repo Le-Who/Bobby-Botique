@@ -415,6 +415,78 @@ class OpenRouterProvider(BaseAIProvider):
         self._log_failure(start_time, model, diagnostic, user_id, chat_id)
         return self._legacy_failure(model, diagnostic, text)
 
+    async def _run_unary(self, model, user_id, chat_id, prepare, decode, *, messages=False) -> AIResponse:
+        label, metric = ("Opencode Messages", "opencode") if messages else ("OpenRouter", "openrouter")
+        trace_name = "opencode" if messages else self.provider_name
+        handled_errors = Exception if messages else (APIError, httpx.HTTPError)
+        start = None
+        try:
+            start = api_logger.log_request(
+                trace_name,
+                model=model,
+                key_reference=self._key_reference,
+                transport="messages" if messages else "chat_completions",
+            )
+            request = await prepare()
+            if request is None:
+                msg = f"Failed to create valid messages for {label} API"
+                logging.error(msg)
+                await metrics_collector.record_error(f"{metric}_content_creation", msg)
+                return self._legacy_failure(model, msg, f"❌ {msg}")
+            url, headers, payload = request
+            body = await self._post_legacy_json(
+                model, url, headers, payload, start, user_id, chat_id, messages=messages
+            )
+            if isinstance(body, AIResponse):
+                return body
+            reply = decode(body)
+            if reply is None or not reply[0]:
+                kind, code, human = (
+                    ("invalid", ErrorCode.INVALID_RESPONSE, "некорректный")
+                    if reply is None
+                    else ("empty", ErrorCode.EMPTY_RESPONSE, "пустой")
+                )
+                msg = f"{label} API returned {kind} response"
+                if messages:
+                    logging.error(
+                        msg,
+                        extra={
+                            "_event_name": "provider.response_invalid",
+                            "provider": "opencode",
+                            "model": model,
+                            "response_type": type(body).__name__,
+                            "response_field_count": len(body) if isinstance(body, dict) else 0,
+                        },
+                    )
+                else:
+                    logging.error(msg)
+                await metrics_collector.record_error(f"{metric}_{kind}_response", msg)
+                self._log_failure(start, model, msg, user_id, chat_id)
+                return self._legacy_failure(
+                    model, msg, tag_error(code, f"❌ API вернул {human} ответ. Попробуйте еще раз.")
+                )
+            text, tokens, cached = reply
+            if cached:
+                logging.debug(
+                    "%s prompt cache hit: model=%s cached=%d total=%d",
+                    "Opencode" if messages else self.provider_name,
+                    model,
+                    cached,
+                    tokens,
+                )
+            if start is not None:
+                api_logger.log_response(trace_name, start, model=model, response_length=len(text), token_count=tokens)
+            return AIResponse(text=text, token_count=tokens, success=True, provider=self.provider_name, model=model)
+        except handled_errors as exc:
+            self._record_legacy_error(exc, model)
+            msg = self._safe_diagnostic(str(exc))
+            logging.error("%s API generic error: %s", label, msg)
+            await metrics_collector.record_error(f"{metric}_api", msg)
+            self._log_failure(start, model, msg, user_id, chat_id)
+            return self._legacy_failure(
+                model, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
+            )
+
     async def _execute_request(
         self,
         history: list[dict[str, Any]],
@@ -428,115 +500,37 @@ class OpenRouterProvider(BaseAIProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
     ) -> AIResponse:
-        start_time = None
-
-        try:
-            start_time = api_logger.log_request(
-                self.provider_name,
-                model=model_name,
-                key_reference=self._key_reference,
-                transport="chat_completions",
-            )
-
+        async def prepare():
             messages = await self._build_messages(history, system_instruction)
             if not messages:
-                msg = "Failed to create valid messages for OpenRouter API"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_content_creation", msg)
-                return self._legacy_failure(model_name, msg, f"❌ {msg}")
-
-            url = self._get_url()
-            headers = self._get_headers()
+                return None
+            url, headers = self._get_url(), self._get_headers()
             api_model = self._strip_model_prefix(model_name)
-            payload: dict = {"model": api_model, "messages": messages}
+            payload = {"model": api_model, "messages": messages}
             payload.update(self._extra_payload_params(model_name, thinking_level))
             if tools:
                 payload["tools"] = tools
                 if tool_choice:
                     payload["tool_choice"] = tool_choice
             logging.debug(
-                "%s: sending %d messages to %s (api_model=%s)",
-                self.provider_name,
-                len(messages),
-                model_name,
-                api_model,
+                "%s: sending %d messages to %s (api_model=%s)", self.provider_name, len(messages), model_name, api_model
             )
+            return url, headers, payload
 
-            response_data = await self._post_legacy_json(
-                model_name, url, headers, payload, start_time, user_id, chat_id, messages=False
-            )
-            if isinstance(response_data, AIResponse):
-                return response_data
-
-            if not response_data or "choices" not in response_data or not response_data["choices"]:
-                msg = "OpenRouter API returned invalid response"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_invalid_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return self._legacy_failure(
-                    model_name,
-                    msg,
-                    tag_error(
-                        ErrorCode.INVALID_RESPONSE,
-                        "❌ API вернул некорректный ответ. Попробуйте еще раз.",
-                    ),
-                )
-
-            response_text = response_data["choices"][0].get("message", {}).get("content", "")
-            if not response_text:
-                msg = "OpenRouter API returned empty response"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_empty_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return self._legacy_failure(
-                    model_name,
-                    msg,
-                    tag_error(
-                        ErrorCode.EMPTY_RESPONSE,
-                        "❌ API вернул пустой ответ. Попробуйте еще раз.",
-                    ),
-                )
-
-            usage_data = response_data.get("usage") or {}
-            token_count = usage_data.get("total_tokens", 0)
-            cached_tokens = usage_data.get("prompt_tokens_details", {}).get("cached_tokens", 0) or usage_data.get(
+        def decode(data):
+            if not data or "choices" not in data or not data["choices"]:
+                return None
+            text = data["choices"][0].get("message", {}).get("content", "")
+            if not text:
+                return "", 0, 0
+            usage = data.get("usage") or {}
+            tokens = usage.get("total_tokens", 0)
+            cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or usage.get(
                 "cache_read_input_tokens", 0
             )
-            if cached_tokens:
-                logging.debug(
-                    "%s prompt cache hit: model=%s cached=%d total=%d",
-                    self.provider_name,
-                    model_name,
-                    cached_tokens,
-                    token_count,
-                )
+            return text, tokens, cached
 
-            if start_time is not None:
-                api_logger.log_response(
-                    self.provider_name,
-                    start_time,
-                    model=model_name,
-                    response_length=len(response_text),
-                    token_count=token_count,
-                )
-
-            return AIResponse(
-                text=response_text,
-                token_count=token_count,
-                success=True,
-                provider=self.provider_name,
-                model=model_name,
-            )
-
-        except (APIError, httpx.HTTPError) as e:
-            self._record_legacy_error(e, model_name)
-            msg = self._safe_diagnostic(str(e))
-            logging.error("OpenRouter API generic error: %s", msg)
-            await metrics_collector.record_error("openrouter_api", msg)
-            self._log_failure(start_time, model_name, msg, user_id, chat_id)
-            return self._legacy_failure(
-                model_name, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
-            )
+        return await self._run_unary(model_name, user_id, chat_id, prepare, decode)
 
     async def _build_messages(self, history: list, system_instruction: str | None) -> list:
         """Convert Gemini-format history → OpenAI-format messages."""

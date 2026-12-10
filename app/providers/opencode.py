@@ -226,90 +226,22 @@ class OpencodeGoProvider(OpenRouterProvider):
                 tool_choice=tool_choice,
             )
 
-        start_time = None
-        try:
-            start_time = openrouter_provider.api_logger.log_request(
-                "opencode",
-                model=model_name,
-                key_reference=self._key_reference,
-                transport="messages",
-            )
-
+        async def prepare():
             payload = await self._build_messages_payload(history, model_name, system_instruction)
             if not payload["messages"]:
-                msg = "Failed to create valid messages for Opencode Messages API"
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_content_creation", msg)
-                return self._legacy_failure(model_name, msg, f"❌ {msg}")
+                return None
+            return self._get_url_for_model(model_name), self._get_headers_for_model(model_name), payload
 
-            url = self._get_url_for_model(model_name)
-            headers = self._get_headers_for_model(model_name)
+        def decode(data):
+            text = self._extract_messages_text(data)
+            if not text:
+                return "", 0, 0
+            usage = data.get("usage") or {}
+            tokens = self._messages_token_count(usage)
+            cached = usage.get("cache_read_input_tokens", 0)
+            return text, tokens, cached
 
-            response_data = await self._post_legacy_json(
-                model_name, url, headers, payload, start_time, user_id, chat_id, messages=True
-            )
-            if isinstance(response_data, AIResponse):
-                return response_data
-
-            response_text = self._extract_messages_text(response_data)
-            if not response_text:
-                msg = "Opencode Messages API returned empty response"
-                logging.error(
-                    msg,
-                    extra={
-                        "_event_name": "provider.response_invalid",
-                        "provider": "opencode",
-                        "model": model_name,
-                        "response_type": type(response_data).__name__,
-                        "response_field_count": len(response_data) if isinstance(response_data, dict) else 0,
-                    },
-                )
-                await openrouter_provider.metrics_collector.record_error("opencode_empty_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return self._legacy_failure(
-                    model_name,
-                    msg,
-                    tag_error(
-                        ErrorCode.EMPTY_RESPONSE,
-                        "❌ API вернул пустой ответ. Попробуйте еще раз.",
-                    ),
-                )
-
-            usage = response_data.get("usage") or {}
-            token_count = self._messages_token_count(usage)
-            cached_tokens = usage.get("cache_read_input_tokens", 0)
-            if cached_tokens:
-                logging.debug(
-                    "Opencode prompt cache hit: model=%s cached=%d total=%d",
-                    model_name,
-                    cached_tokens,
-                    token_count,
-                )
-            if start_time is not None:
-                openrouter_provider.api_logger.log_response(
-                    "opencode",
-                    start_time,
-                    model=model_name,
-                    response_length=len(response_text),
-                    token_count=token_count,
-                )
-
-            return AIResponse(
-                text=response_text,
-                token_count=token_count,
-                success=True,
-                provider=self.provider_name,
-                model=model_name,
-            )
-        except Exception as e:
-            self._record_legacy_error(e, model_name)
-            msg = self._safe_diagnostic(str(e))
-            logging.error("Opencode Messages API generic error: %s", msg)
-            await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
-            self._log_failure(start_time, model_name, msg, user_id, chat_id)
-            return self._legacy_failure(
-                model_name, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
-            )
+        return await self._run_unary(model_name, user_id, chat_id, prepare, decode, messages=True)
 
     async def _build_messages_payload(
         self,
