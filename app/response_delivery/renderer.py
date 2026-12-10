@@ -20,6 +20,7 @@ from telegram.error import RetryAfter
 
 from app.observability.events import emit, record_exception
 from app.observability.request_metrics import observe_transport, record_first_visible_text
+from app.response_delivery.cooldown import TelegramWriteCooldown
 from app.response_delivery.normalization import strip_hallucinated_tool_trace
 from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
@@ -237,6 +238,7 @@ class TelegramRenderer:
         private_content: bool = False,
         debounce_seconds: float = 0.6,
         min_chunk_size: int = 24,
+        cooldown: TelegramWriteCooldown | None = None,
     ) -> None:
         self._transport = transport
         self._message_limit = message_limit
@@ -256,14 +258,14 @@ class TelegramRenderer:
         self._private_content = private_content
         self._debounce_seconds = debounce_seconds
         self._min_chunk_size = min_chunk_size
-        self._retry_at = 0.0
+        self._cooldown = cooldown or TelegramWriteCooldown()
 
     def open(self) -> TelegramRenderSession:
         return TelegramRenderSession(self)
 
     async def _wait_for_flood(self, budget: _FloodWaitBudget | None) -> None:
-        while self._retry_at > (now := time.monotonic()):
-            delay = self._retry_at - now
+        while self._cooldown.until > (now := time.monotonic()):
+            delay = self._cooldown.until - now
             if budget is None or delay > budget.remaining:
                 raise TelegramFloodWait("Telegram flood wait exceeds the remaining delivery budget")
             try:
@@ -281,8 +283,7 @@ class TelegramRenderer:
                 return await write()
             except Exception as error:
                 if isinstance(error, RetryAfter):
-                    hint = error.retry_after
-                    delay = hint.total_seconds() if isinstance(hint, timedelta) else float(hint)
+                    delay: float | timedelta = error.retry_after
                 else:
                     message = str(error).lower()
                     if not legacy_edit or not any(
@@ -291,7 +292,7 @@ class TelegramRenderer:
                         raise
                     explicit = re.search(r"\bretry_after\s*[:=]\s*(\d+(?:\.\d+)?)", message)
                     delay = float(explicit[1]) if explicit else 0.5 * 2**attempts + random.uniform(0, 0.3)
-                self._retry_at = max(self._retry_at, time.monotonic() + delay)
+                self._cooldown.extend(delay, now=time.monotonic())
                 self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
                 attempts += 1
                 if budget is None or attempts == 3:

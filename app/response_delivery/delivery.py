@@ -12,6 +12,7 @@ from app.observability.delivery_events import delivery_outcome_fields
 from app.observability.events import emit, record_exception
 from app.observability.request_metrics import current_request
 from app.providers.stream_types import GenerationRequest, StreamCompleted
+from app.response_delivery.cooldown import TelegramWriteCooldown
 from app.response_delivery.coordinator import AIStreamCoordinator
 from app.response_delivery.outcomes import (
     CompleteDelivery,
@@ -33,6 +34,7 @@ class TelegramTarget:
     bot: Any | None = None
     chat_id: int | None = None
     private_content: bool = False
+    cooldown: TelegramWriteCooldown | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,10 +73,10 @@ class TelegramResponseDelivery:
         )
 
     def _renderer(self, target: TelegramTarget) -> TelegramRenderer:
-        return self._renderer_factory(
-            self._transport(target),
-            private_content=target.private_content,
-        )
+        transport = self._transport(target)
+        if target.cooldown is None:
+            return self._renderer_factory(transport, private_content=target.private_content)
+        return self._renderer_factory(transport, private_content=target.private_content, cooldown=target.cooldown)
 
     @staticmethod
     async def _retire_heartbeat(target: TelegramTarget) -> None:

@@ -12,6 +12,7 @@ from app.i18n import t
 from app.metrics import metrics_collector
 from app.prompt_registry import register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation
+from app.response_delivery.cooldown import TelegramWriteCooldown
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import stop_heartbeat
 from app.utils.metrics_middleware import mark_operation_failed
@@ -89,6 +90,7 @@ async def _handle_document_question_leased(
     document_id: int | None = None,
 ):
     """Обрабатывает вопросы по загруженным документам."""
+    cooldown = TelegramWriteCooldown()
     try:
         from app.document_processor import get_document_by_id, get_document_content, get_user_documents
 
@@ -121,7 +123,7 @@ async def _handle_document_question_leased(
             return
 
         try:
-            await update_stage(placeholder_message, STAGES_DOCUMENT, 0)
+            await update_stage(placeholder_message, STAGES_DOCUMENT, 0, cooldown=cooldown)
         except Exception as edit_error:
             logging.error("Could not edit placeholder message: %s", edit_error)
             placeholder_message = await placeholder_message.reply_text("📄 Анализирую документ...")
@@ -146,6 +148,9 @@ async def _handle_document_question_leased(
             safe_document_content = str(document_content)
         except Exception as e:
             logging.error("Failed to convert document content to string: %s", e, exc_info=True)
+            if cooldown.active:
+                mark_operation_failed()
+                return
             try:
                 await placeholder_message.edit_text("❌ Ошибка обработки содержимого документа.")
             except Exception as edit_error:
@@ -194,6 +199,7 @@ async def _handle_document_question_leased(
                 bot=placeholder_message.get_bot(),
                 chat_id=placeholder_message.chat_id,
                 private_content=True,
+                cooldown=cooldown,
             ),
             request,
             presentation=FixedPresentation(
@@ -212,6 +218,9 @@ async def _handle_document_question_leased(
         mark_operation_failed()
     except Exception as e:
         logging.error("Error processing document question: %s", e, exc_info=True)
+        if cooldown.active:
+            mark_operation_failed()
+            return
         try:
             await placeholder_message.edit_text(t("doc.error_question"))
         except Exception as edit_error:

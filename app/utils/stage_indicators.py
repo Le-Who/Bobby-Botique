@@ -6,7 +6,7 @@ Each stage replaces the placeholder message text as the bot progresses through
 search → analysis → response generation.
 """
 
-import logging
+from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
 
 STAGES_CHAT = [
     ("🤔", "Думаю..."),
@@ -52,6 +52,8 @@ async def update_stage(
     stage_list: list,
     stage_index: int,
     extra_text: str | None = None,
+    *,
+    cooldown: TelegramWriteCooldown | None = None,
 ) -> int:
     """
     Update the placeholder message to show the current processing stage.
@@ -73,9 +75,6 @@ async def update_stage(
     if extra_text:
         full_text += f"\n{extra_text}"
 
-    try:
-        await message.edit_text(full_text)
-    except Exception as e:
-        logging.debug("Stage indicator update skipped: %s", e)
+    await edit_status(message, full_text, cooldown=cooldown)
 
     return min(stage_index + 1, len(stage_list) - 1)

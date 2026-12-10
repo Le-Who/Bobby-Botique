@@ -28,6 +28,7 @@ from app.handlers.ai_search import (
 )
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import stop_heartbeat
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
@@ -169,6 +170,8 @@ async def _process_ai_vision(
     user_id: int | None = None,
     chat_id: int | None = None,
     is_ocr: bool = False,
+    *,
+    cooldown: TelegramWriteCooldown | None = None,
 ):
     """Generate and deliver one vision response, returning its typed outcome."""
     from app.providers.freetheai_image import FTA_IMAGE_MODELS
@@ -213,6 +216,7 @@ async def _process_ai_vision(
             bot=placeholder_message.get_bot(),
             chat_id=chat_id,
             private_content=True,
+            cooldown=cooldown,
         ),
         request,
         presentation=FixedPresentation(
@@ -279,6 +283,7 @@ async def _handle_photo_leased_impl(
     _expected_epoch: int,
 ):
     stop_heartbeat(placeholder_message.message_id)
+    cooldown = TelegramWriteCooldown()
     try:
         photo_file = await original_message.photo[-1].get_file()
         img_raw = await get_file_bytes(original_message.get_bot(), photo_file)
@@ -307,7 +312,7 @@ async def _handle_photo_leased_impl(
         else:
             parts = [formatted_prompt, img_raw] if img_raw else [formatted_prompt]
 
-        await update_stage(placeholder_message, STAGES_PHOTO, 1)
+        await update_stage(placeholder_message, STAGES_PHOTO, 1, cooldown=cooldown)
 
         chat_id = placeholder_message.chat.id if placeholder_message.chat else None
 
@@ -318,6 +323,7 @@ async def _handle_photo_leased_impl(
             user_id=user_id,
             chat_id=chat_id,
             is_ocr=is_ocr,
+            cooldown=cooldown,
         )
 
         from app.response_delivery.outcomes import CompleteDelivery, PartialDelivery
@@ -358,6 +364,8 @@ async def _handle_photo_leased_impl(
     except Exception as e:
         mark_operation_failed()
         logging.error("Error processing photo: %s", e, exc_info=True)
+        if cooldown.active:
+            return
         try:
             await placeholder_message.edit_text("❌ Произошла ошибка при обработке изображения.")
         except Exception as edit_error:
@@ -401,6 +409,8 @@ async def _download_images_concurrently(
     messages: list[Message],
     log_context: str = "",
     placeholder: Message | None = None,
+    *,
+    cooldown: TelegramWriteCooldown | None = None,
 ) -> list[bytes]:
     """Downloads images from a list of messages concurrently.
 
@@ -438,10 +448,7 @@ async def _download_images_concurrently(
             return
         while progress["done"] + progress["failed"] < total:
             await asyncio.sleep(2.0)
-            try:
-                await placeholder.edit_text(f"📸 Загружено {progress['done']}/{total}...")
-            except Exception:
-                pass
+            await edit_status(placeholder, f"📸 Загружено {progress['done']}/{total}...", cooldown=cooldown)
 
     async with asyncio.TaskGroup() as tg:
         progress_task = tg.create_task(_update_progress())
@@ -507,16 +514,18 @@ async def _handle_media_group_photos_leased_impl(
     chat_state: ChatState,
 ):
     """Обрабатывает группу изображений для обычного описания"""
+    cooldown = TelegramWriteCooldown()
     try:
         user_id = _media_group_user_id(messages)
-        images = await _download_images_concurrently(messages, placeholder=placeholder_message)
+        images = await _download_images_concurrently(messages, placeholder=placeholder_message, cooldown=cooldown)
 
         if not images:
             mark_operation_failed()
-            await placeholder_message.edit_text("❌ Не удалось загрузить ни одного изображения из группы.")
+            if not cooldown.active:
+                await placeholder_message.edit_text("❌ Не удалось загрузить ни одного изображения из группы.")
             return
 
-        await update_stage(placeholder_message, STAGES_PHOTO, 1)
+        await update_stage(placeholder_message, STAGES_PHOTO, 1, cooldown=cooldown)
 
         intent = await classify_vision_intent(caption)
         is_ocr = intent == "ocr"
@@ -545,6 +554,7 @@ async def _handle_media_group_photos_leased_impl(
             user_id=user_id,
             chat_id=chat_id,
             is_ocr=is_ocr,
+            cooldown=cooldown,
         )
 
         from app.response_delivery.outcomes import CompleteDelivery, PartialDelivery
@@ -560,6 +570,8 @@ async def _handle_media_group_photos_leased_impl(
     except Exception as e:
         mark_operation_failed()
         logging.error("Error processing media group photos: %s", e, exc_info=True)
+        if cooldown.active:
+            return
         try:
             await placeholder_message.edit_text("❌ Произошла ошибка при обработке группы изображений.")
         except Exception as edit_error:

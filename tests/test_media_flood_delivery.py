@@ -1,6 +1,7 @@
 """A final Telegram refusal must not be retried as a handler error message."""
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from app.utils.metrics_middleware import consume_operation_failure
 from tests.test_ai_photo import make_chat_state, make_original_message
 
 ANSWER = "Synthetic final answer"
+DOWNLOAD_IMAGES = ai_photo._download_images_concurrently
 
 
 @pytest.fixture
@@ -150,4 +152,172 @@ async def test_media_delivery_cooldown_stops_error_ui_and_success_side_effects(k
         assert owner is observation and consume_operation_failure()
         assert b.leases == ["opened", "closed"]
     assert b.state.history == []
+    b.persist.assert_not_awaited()
+
+
+async def _run_staged_media(kind, b):
+    if kind == "document":
+        await msg_document.handle_document_question(SimpleNamespace(effective_user=b.u, message=b.p), None, 7)
+    elif kind == "photo":
+        await ai_photo._handle_photo(b.p, b.photo, b.state)
+    else:
+        await ai_photo.process_media_group_request(
+            b.p, SimpleNamespace(effective_user=b.u), None, [b.photo, b.photo], "describe"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["document", "photo", "album"])
+@pytest.mark.parametrize("mode", ["short", "long", "upstream-error"])
+async def test_real_media_attempt_respects_stage_cooldown(kind, mode, boundary, monkeypatch):
+    b = boundary
+    writes = []
+
+    async def refuse_once(text, **kwargs):
+        writes.append((time.monotonic(), text))
+        if len(writes) == 1:
+            raise RetryAfter(1 if mode == "short" else 90)
+
+    b.p.edit_text = refuse_once
+    generation = AsyncMock(side_effect=OSError("synthetic setup failure") if mode == "upstream-error" else None)
+    monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", generation)
+    observation = RequestObservation()
+    consume_operation_failure()
+    with observation.bind():
+        await _run_staged_media(kind, b)
+    assert writes[0][1] != ANSWER and not b.after
+    assert b.leases == ["opened", "closed"]
+    generation.assert_awaited_once()
+    if mode == "short":
+        assert [text for _, text in writes[1:]] == [ANSWER]
+        assert writes[1][0] >= writes[0][0] + 1
+        assert observation.visible and not consume_operation_failure()
+    else:
+        assert len(writes) == 1 and not b.state.history
+        assert observation.outcome == "failed" and not observation.visible and consume_operation_failure()
+        b.persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("elapsed", "waits_expected"), [(88, [2]), (90, []), (95, [])])
+async def test_final_waits_only_for_unexpired_stage_deadline(boundary, monkeypatch, elapsed, waits_expected):
+    from app.response_delivery import cooldown, renderer
+
+    b = boundary
+    clock = SimpleNamespace(now=100.0)
+    waits = []
+    writes = []
+    clock.monotonic = lambda: clock.now
+
+    async def sleep(delay):
+        waits.append(delay)
+        clock.now += delay
+
+    other_chat = SimpleNamespace(id=43)
+    other = SimpleNamespace(**(vars(b.p) | {"chat": other_chat, "chat_id": other_chat.id, "edit_text": AsyncMock()}))
+
+    async def make_request(**kwargs):
+        await TelegramResponseDelivery().deliver(
+            TelegramTarget(other), CompletedResponse("other chat"), presentation=FixedPresentation()
+        )
+        other.edit_text.assert_awaited_once()
+        assert clock.now == 100 and not waits
+        clock.now += elapsed
+
+    async def refuse_once(text, **kwargs):
+        writes.append((clock.now, text))
+        if len(writes) == 1:
+            raise RetryAfter(90)
+
+    monkeypatch.setattr(cooldown, "time", clock)
+    monkeypatch.setattr(renderer, "time", clock)
+    monkeypatch.setattr(renderer, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", make_request)
+    b.p.edit_text = refuse_once
+    consume_operation_failure()
+    await _run_staged_media("photo", b)
+    assert [text for _, text in writes[1:]] == [ANSWER] and not b.after
+    assert writes[1][0] == max(190, 100 + elapsed) and waits == waits_expected
+    assert not consume_operation_failure() and b.leases == ["opened", "closed"]
+    b.persist.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_stage_cooldown_does_not_send_or_persist(boundary, monkeypatch):
+    from app.response_delivery import renderer
+
+    b = boundary
+    waiting = asyncio.Event()
+    writes = []
+
+    async def sleep(delay):
+        assert 0 < delay <= 4
+        waiting.set()
+        await asyncio.Future()
+
+    async def refuse_once(text, **kwargs):
+        writes.append(text)
+        if len(writes) == 1:
+            raise RetryAfter(4)
+
+    b.p.edit_text = refuse_once
+    monkeypatch.setattr(renderer, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    task = asyncio.create_task(_run_staged_media("photo", b))
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert len(writes) == 1 and not b.after and not b.state.history
+    assert b.leases == ["opened", "closed"]
+    b.persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("downloaded", [False, True])
+async def test_album_progress_stage_and_final_share_one_write_deadline(boundary, monkeypatch, downloaded):
+    b = boundary
+    writes = []
+    release_downloads = asyncio.Event()
+    pending_ticks = asyncio.Queue()
+    allow_tick = asyncio.Queue()
+
+    async def progress_timer(delay):
+        pending_ticks.put_nowait(delay)
+        await allow_tick.get()
+
+    async def download(*args):
+        await release_downloads.wait()
+        if not downloaded:
+            raise OSError("synthetic missing images")
+        return b"test image"
+
+    async def refuse_progress(text, **kwargs):
+        writes.append(text)
+        if len(writes) == 1:
+            raise RetryAfter(90)
+
+    b.p.edit_text = refuse_progress
+    monkeypatch.setattr(ai_photo, "_download_images_concurrently", DOWNLOAD_IMAGES)
+    monkeypatch.setattr(ai_photo, "get_file_bytes", download)
+    monkeypatch.setattr(ai_photo, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": progress_timer})))
+    task = asyncio.create_task(_run_staged_media("album", b))
+    try:
+        for _ in range(2):
+            assert await asyncio.wait_for(pending_ticks.get(), 2) == 2
+            allow_tick.put_nowait(None)
+        assert await asyncio.wait_for(pending_ticks.get(), 2) == 2
+        release_downloads.set()
+        await asyncio.wait_for(task, 2)
+    finally:
+        release_downloads.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert len(writes) == 1 and "Загружено" in writes[0] and not b.after
+    assert b.leases == ["opened", "closed"]
     b.persist.assert_not_awaited()

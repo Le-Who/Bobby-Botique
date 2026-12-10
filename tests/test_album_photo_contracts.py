@@ -163,7 +163,12 @@ async def test_album_out_of_order_partial_downloads_keep_exact_images_and_lease_
         placeholder, parts, state, kwargs = boundary.provider_calls[0]
         assert placeholder is boundary.placeholder
         assert state is boundary.state
-        assert kwargs == {"user_id": 71, "chat_id": 71, "is_ocr": is_ocr}
+        assert kwargs == {
+            "user_id": 71,
+            "chat_id": 71,
+            "is_ocr": is_ocr,
+            "cooldown": ai_photo.update_stage.await_args.kwargs["cooldown"],
+        }
         assert isinstance(parts[0], str) and caption in parts[0]
         assert all(isinstance(part, TaggedImage) for part in parts[1:])
         assert [part.data for part in parts[1:]] == [b"image-0", b"image-2", b"image-3", b"image-4", b"image-5"]
