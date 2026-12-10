@@ -50,7 +50,8 @@ class SaveDriver:
 
         return Acquisition()
 
-    def transaction(self):
+    def transaction(self, *, isolation=None):
+        assert isolation == "repeatable_read"
         driver = self
 
         class Transaction:
@@ -86,20 +87,27 @@ class SaveDriver:
 
     async def fetch(self, sql, *params):
         self.calls.append((sql, params))
+        if "set_config" in sql:
+            return []
+        if "AS title_seed" in sql:
+            return [{"token_count": 37, "system_prompt": None, "private_data_blocked": False, "title_seed": None}]
+        if "SELECT id FROM public.user_roles" in sql:
+            return [{"id": 7}] if params == (7, 101) else []
         if "INSERT INTO public.conversations" in sql:
             await self.checkpoint("insert")
-            user_id, title, role_type, role_id, summary, token_budget = params
+            user_id, title, role_type, role_id, token_budget, snapshot = params
             self.headers[user_id, 41] = {
                 "title": title,
                 "role_type": role_type,
                 "role_id": role_id,
-                "summary": summary,
+                "role_snapshot": snapshot,
                 "token_budget": token_budget,
             }
             return [{"id": 41}]
         if "CALL save_chat_to_conversation" in sql:
             user_id, conversation_id = params
-            self.messages[user_id, conversation_id] = list(self.source)
+            if self.source:
+                self.messages[user_id, conversation_id] = list(self.source)
             await self.checkpoint("procedure")
             return []
         raise AssertionError(f"Unexpected save query: {sql}")
@@ -108,16 +116,13 @@ class SaveDriver:
 @pytest.fixture
 def save_driver(monkeypatch):
     driver = SaveDriver()
-    chat = SimpleNamespace(history=[{"role": "user", "parts": ["First question"]}], token_count=37, system_prompt=None)
     monkeypatch.setattr(database.db_manager, "pool", driver)
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
-    monkeypatch.setattr(cmd_conversations, "get_user_chat", AsyncMock(return_value=chat))
-    return driver, chat
+    return driver
 
 
 @pytest.mark.parametrize("error_type", [asyncpg.PostgresError, asyncpg.InterfaceError])
 async def test_failed_transcript_save_returns_failure_and_restores_existing_rows(save_driver, error_type):
-    driver, _ = save_driver
+    driver = save_driver
     driver.fail_at = "procedure"
     driver.error = error_type("synthetic transcript failure")
     before = deepcopy((driver.headers, driver.messages))
@@ -132,7 +137,7 @@ async def test_failed_transcript_save_returns_failure_and_restores_existing_rows
 @pytest.mark.parametrize("phase", ["insert", "commit"])
 @pytest.mark.parametrize("error_type", [asyncpg.PostgresError, asyncpg.InterfaceError])
 async def test_save_driver_failure_never_leaves_partial_rows(save_driver, phase, error_type):
-    driver, _ = save_driver
+    driver = save_driver
     driver.fail_at = phase
     driver.error = error_type("synthetic driver failure")
     before = deepcopy((driver.headers, driver.messages))
@@ -146,7 +151,7 @@ async def test_save_driver_failure_never_leaves_partial_rows(save_driver, phase,
 
 @pytest.mark.parametrize("phase", ["procedure", "commit"])
 async def test_save_cancellation_rolls_back_and_propagates_before_releasing_connection(save_driver, phase):
-    driver, _ = save_driver
+    driver = save_driver
     driver.hold_at = phase
     before = deepcopy((driver.headers, driver.messages))
     task = asyncio.create_task(conversations.save_conversation(101, "Cancelled save"))
@@ -167,9 +172,9 @@ async def test_save_cancellation_rolls_back_and_propagates_before_releasing_conn
 
 @pytest.mark.parametrize("history", [True, False], ids=["transcript", "empty"])
 async def test_success_returns_id_only_after_commit_and_preserves_owner_and_metadata(save_driver, history):
-    driver, chat = save_driver
+    driver = save_driver
     if not history:
-        chat.history = []
+        driver.source = []
     driver.hold_at = "commit"
     task = asyncio.create_task(conversations.save_conversation(101, "My chat", "user_role", 7))
     try:
@@ -184,7 +189,7 @@ async def test_success_returns_id_only_after_commit_and_preserves_owner_and_meta
                 "title": "My chat",
                 "role_type": "user_role",
                 "role_id": 7,
-                "summary": None,
+                "role_snapshot": None,
                 "token_budget": 37,
             },
         }
@@ -206,7 +211,7 @@ async def test_success_returns_id_only_after_commit_and_preserves_owner_and_meta
 
 @pytest.mark.parametrize("failure", [None, "procedure", "commit", "commit_ack"])
 async def test_save_command_reports_real_repository_outcome(save_driver, monkeypatch, failure):
-    driver, _ = save_driver
+    driver = save_driver
     driver.fail_at = failure
     if failure == "commit_ack":
         driver.error = asyncpg.InterfaceError("synthetic lost commit acknowledgement")
@@ -242,7 +247,7 @@ def command_update():
 
 
 async def test_command_does_not_announce_or_count_save_before_transaction_exit(save_driver, monkeypatch):
-    driver, _ = save_driver
+    driver = save_driver
     driver.hold_at = "commit"
     monkeypatch.setattr("app.utils.decorators.is_authorized", AsyncMock(return_value=True))
     metric = AsyncMock()

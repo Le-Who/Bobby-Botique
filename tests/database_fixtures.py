@@ -11,11 +11,13 @@ import pytest
 
 
 @asynccontextmanager
-async def transactional_connection(database_url: str) -> AsyncIterator[asyncpg.Connection]:
+async def transactional_connection(
+    database_url: str, *, isolation: str | None = None
+) -> AsyncIterator[asyncpg.Connection]:
     connection = await asyncpg.connect(database_url, statement_cache_size=0)
     try:
         await connection.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
-        transaction = connection.transaction()
+        transaction = connection.transaction(isolation=isolation) if isolation else connection.transaction()
         await transaction.start()
         try:
             yield connection

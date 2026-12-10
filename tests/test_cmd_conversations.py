@@ -30,11 +30,6 @@ async def test_save_conversation_with_title():
             return_value=True,
         ),
         patch(
-            "app.handlers.cmd_conversations.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(history=[], system_prompt=None),
-        ),
-        patch(
             "app.handlers.cmd_conversations.save_conversation",
             new_callable=AsyncMock,
             return_value=42,
@@ -60,11 +55,6 @@ async def test_save_conversation_failure():
             "app.utils.decorators.is_authorized",
             new_callable=AsyncMock,
             return_value=True,
-        ),
-        patch(
-            "app.handlers.cmd_conversations.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(history=[], system_prompt=None),
         ),
         patch(
             "app.handlers.cmd_conversations.save_conversation",

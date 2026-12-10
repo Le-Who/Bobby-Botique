@@ -85,6 +85,7 @@ EXPECTED_TABLES = frozenset(
 )
 
 EXPECTED_COLUMNS = {
+    "conversations": frozenset({"role_snapshot"}),
     "broadcast_batches": frozenset({"batch_id", "operation_id", "task_id", "mode", "state", "unknown_delivery"}),
     "broadcast_recipients": frozenset({"batch_id", "recipient_id", "privacy_epoch", "state", "owner_token"}),
     "broadcast_delivery_attempts": frozenset({"attempt_id", "batch_id", "operation_id", "outcome", "message_id"}),

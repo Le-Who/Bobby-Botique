@@ -5,8 +5,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.repos import chats, conversations, roles
+from tests.database_fixtures import transactional_connection
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("force_test_db_conn")]
+
+
+@pytest.fixture
+async def db_conn(test_db_url):
+    async with transactional_connection(test_db_url, isolation="repeatable_read") as conn:
+        yield conn
 
 
 class TestConversationCRUD:

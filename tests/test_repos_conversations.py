@@ -16,6 +16,8 @@ def mock_deps():
 
     with (
         patch.object(conv, "db_query", new_callable=AsyncMock) as m_query,
+        patch.object(conv, "set_user_context", new_callable=AsyncMock),
+        patch.object(conv, "clear_user_context", new_callable=AsyncMock),
         patch.object(conv, "db_execute_many", new_callable=AsyncMock) as m_exec,
         patch.object(conv, "db_manager") as m_mgr,
         patch.object(conv, "reconnect_database", new_callable=AsyncMock),
@@ -35,42 +37,17 @@ def mock_deps():
 
 class TestSaveConversation:
     @pytest.mark.asyncio
-    async def test_inserts_and_returns_id(self, mock_deps):
+    @pytest.mark.parametrize(
+        "selected",
+        [[], [{"token_count": 9, "title_seed": "title", "system_prompt": None, "private_data_blocked": True}]],
+    )
+    async def test_absent_or_privacy_blocked_owner_is_not_written(self, mock_deps, selected):
         from app.repos.conversations import save_conversation
 
-        mock_deps["query"].return_value = [{"id": 42}]
-
-        mock_chat = MagicMock()
-        mock_chat.history = []
-        mock_chat.token_count = 100
-
-        with patch(
-            "app.repos.chats.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=mock_chat,
-        ):
-            result = await save_conversation(1, "My Chat", "system", None)
-        assert result == 42
-        query = mock_deps["query"].call_args[0][0]
-        assert "INSERT INTO" in query and "conversations" in query
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_empty_result(self, mock_deps):
-        from app.repos.conversations import save_conversation
-
-        mock_deps["query"].return_value = []
-
-        mock_chat = MagicMock()
-        mock_chat.history = []
-        mock_chat.token_count = 0
-
-        with patch(
-            "app.repos.chats.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=mock_chat,
-        ):
-            result = await save_conversation(1, "My Chat")
-        assert result is None
+        query = mock_deps["query"]
+        query.return_value = selected
+        assert await save_conversation(1, "My Chat") is None
+        assert len(query.await_args_list) == 1
 
 
 class TestGetUserConversations:

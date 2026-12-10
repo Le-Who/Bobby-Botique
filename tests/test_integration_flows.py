@@ -214,6 +214,8 @@ class TestConversationLifecycle:
         with (
             patch("app.repos.conversations.db_query", new_callable=AsyncMock) as mock_query,
             patch("app.repos.conversations.db_manager") as mock_mgr,
+            patch("app.repos.conversations.set_user_context", new_callable=AsyncMock),
+            patch("app.repos.conversations.clear_user_context", new_callable=AsyncMock),
         ):
             mock_mgr.is_connected = True
             mock_conn = MagicMock()
@@ -230,17 +232,12 @@ class TestConversationLifecycle:
         """After saving a conversation, listing returns it."""
         from app.repos.conversations import get_user_conversations, save_conversation
 
-        mock_chat = MagicMock()
-        mock_chat.history = [{"role": "user", "parts": ["hello"]}]
-        mock_chat.token_count = 100
-
-        mock_db.return_value = [{"id": 42}]
-        with patch(
-            "app.repos.chats.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=mock_chat,
-        ):
-            result = await save_conversation(1, "Test Chat", "system", None)
+        mock_db.side_effect = [
+            [{"token_count": None, "title_seed": None, "system_prompt": None, "private_data_blocked": False}],
+            [{"id": 42}],
+        ]
+        result = await save_conversation(1, "Test Chat", "system", None)
+        mock_db.side_effect = None
         assert result == 42
 
         mock_db.return_value = [
@@ -292,20 +289,12 @@ class TestConversationLifecycle:
         """Saving a conversation serializes the chat history."""
         from app.repos.conversations import save_conversation
 
-        mock_chat = MagicMock()
-        mock_chat.history = [
-            {"role": "user", "parts": ["What is Python?"]},
-            {"role": "model", "parts": ["Python is a programming language."]},
+        mock_db.side_effect = [
+            [{"token_count": 250, "title_seed": None, "system_prompt": None, "private_data_blocked": False}],
+            [{"id": 99}],
+            [],
         ]
-        mock_chat.token_count = 250
-
-        mock_db.return_value = [{"id": 99}]
-        with patch(
-            "app.repos.chats.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=mock_chat,
-        ):
-            result = await save_conversation(1, "Python Chat")
+        result = await save_conversation(1, "Python Chat")
         assert result == 99
         sql = mock_db.call_args[0][0]
         assert "conversation" in sql.lower()
