@@ -7,7 +7,7 @@ from telegram import Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler
 from telegram.request import BaseRequest
 
-from app.handlers import cb_navigation, commands
+from app.handlers import cb_navigation, cb_roles, commands
 from app.repos import chats
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -71,12 +71,12 @@ async def dispatch(app, wire, uid, operation):
         "from": user,
         "text": "menu",
     }
-    if operation == "button":
+    if operation in {"button", "back"}:
         body = {
             "callback_query": {
                 "id": "fixture-click",
                 "chat_instance": "fixture",
-                "data": "model_menu",
+                "data": "model_menu" if operation == "button" else "start_menu",
                 "from": user,
                 "message": msg,
             }
@@ -89,7 +89,7 @@ async def dispatch(app, wire, uid, operation):
     wire.calls.clear()
     await app.process_update(update)
     assert [method for method, _ in wire.calls] == (
-        ["answerCallbackQuery", "editMessageText"] if operation == "button" else ["sendMessage"]
+        ["answerCallbackQuery", "editMessageText"] if operation in {"button", "back"} else ["sendMessage"]
     )
     return json.dumps(
         [wire.calls, list(app.user_data.get(uid, {}).get("model_list", []))], sort_keys=True, ensure_ascii=False
@@ -111,11 +111,12 @@ async def test_menus_preserve_every_outgoing_field_without_reading_chat_history(
             "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','synthetic historical message')",
             uid,
         )
-    operations = ("start", "start unrecognized", "settings", "model", "button")
+    operations = ("start", "start unrecognized", "settings", "model", "button", "back")
     expected = {}
     for phase in ("oracle", "candidate"):
         wire = MenuWire()
         app = make_application(wire)
+        app.add_handler(CallbackQueryHandler(cb_roles.start_menu_callback, pattern="^start_menu$"))
         full_reads = []
 
         async def full(owner):
@@ -123,7 +124,7 @@ async def test_menus_preserve_every_outgoing_field_without_reading_chat_history(
             return await chats.get_user_chat(owner)
 
         with monkeypatch.context() as patch:
-            for module in (commands, cb_navigation):
+            for module in (commands, cb_navigation, cb_roles):
                 patch.setattr(module, "get_user_chat", full)
                 if phase == "oracle":
                     patch.setattr(module, "get_chat_settings", full, raising=False)

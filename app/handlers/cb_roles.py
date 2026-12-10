@@ -23,7 +23,7 @@ from app.handlers.interaction_work import (
 from app.metrics import role_conv_metrics
 from app.observability.content import content_fields
 from app.prompt_registry import get_registry
-from app.repos.chats import get_user_chat, set_chat_role, update_user_chat
+from app.repos.chats import get_chat_settings, get_user_chat, set_chat_role, update_user_chat
 from app.repos.conversations import get_role_data
 from app.repos.roles import (
     create_custom_role,
@@ -112,7 +112,7 @@ async def start_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await query.answer()
 
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
 
     formatted_text, parse_mode, reply_markup = await menus.get_start_menu_content(chat_state)
 
