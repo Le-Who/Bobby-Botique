@@ -101,12 +101,14 @@ async def test_e2e_happy_path_conversation(db_conn_with_key, force_test_db_conn)
             assert await task_manager.drain(timeout=0, cancel_timeout=1)
             assert not task_manager._tasks
 
-    edit_calls = placeholder_msg.edit_text.call_args_list
-    if edit_calls:
-        last_edit_text = edit_calls[-1][1].get("text") or edit_calls[-1][0][0]
-        assert "ошибка" not in last_edit_text.lower() and "error" not in last_edit_text.lower(), (
-            f"Test failed internally with swallowed error: {last_edit_text}"
-        )
+    final_edit = placeholder_msg.edit_text.await_args
+    assert final_edit is not None
+    final_text = final_edit.kwargs.get("text") or final_edit.args[0]
+    assert "The capital is Paris." in final_text
+    assert " ▌" not in final_text
+    assert "ошибка" not in final_text.lower() and "error" not in final_text.lower(), (
+        f"Test failed internally with swallowed error: {final_text}"
+    )
 
     rows = await db_query(
         "SELECT role, content FROM active_chat_messages WHERE user_id = $1 ORDER BY id ASC",
@@ -120,8 +122,6 @@ async def test_e2e_happy_path_conversation(db_conn_with_key, force_test_db_conn)
 
     assert rows[-1]["role"] == "model"
     assert "Paris" in rows[-1]["content"]
-
-    assert placeholder_msg.edit_text.call_count >= 1
 
     memory_client.aio.models.generate_content.assert_awaited_once()
     memory_client.aio.models.embed_content.assert_awaited()
