@@ -170,8 +170,9 @@ const { chromium } = require(data.playwright_module);
    for (const [heading,group] of [['Команда /draw','/draw'],['Режимы Telegram inline','Telegram inline']]) {
     const title = card.getByRole('heading',{name:heading,exact:true});
     const distance = await title.evaluate(node=>{
-     const toolbar = document.querySelector('.view-toolbar').getBoundingClientRect();
-     return node.getBoundingClientRect().top-toolbar.bottom+65;
+     const toolbar = document.querySelector('.view-toolbar');
+     const pinnedBottom = (parseFloat(getComputedStyle(toolbar).top) || 0) + toolbar.getBoundingClientRect().height;
+     return node.getBoundingClientRect().top-pinnedBottom;
     });
     await page.mouse.move(width*.75,height*.65);
     await page.mouse.wheel(0,distance);
