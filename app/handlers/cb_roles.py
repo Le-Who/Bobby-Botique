@@ -52,6 +52,14 @@ class DummyUpdate:
         self.effective_user = user
 
 
+async def _edit_role_menu(query, text, parse_mode, reply_markup) -> None:
+    try:
+        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
+    except telegram.error.BadRequest as exc:
+        if "Message is not modified" not in str(exc):
+            raise
+
+
 async def role_rename_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = await editable_callback(update)
     if query is None:
@@ -145,11 +153,7 @@ async def role_apply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await update_user_chat(user_id, chat_state)
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
     await query.answer(f"✅ Роль '{role_title}' применена.")
 
 
@@ -166,11 +170,7 @@ async def role_clear_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await role_conv_metrics.record_role_clear()
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
     await query.answer("🧹 Роль сброшена.")
 
 
@@ -223,15 +223,10 @@ async def role_create_cancel_callback(update: Update, context: ContextTypes.DEFA
     clear_custom_role_state(user_id)
     await cancel_interaction(user_id)
     await query.answer("❌ Создание роли отменено")
-    chat_state = await get_user_chat(user_id)
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
     if get_user_state(user_id).interaction is not None:
         return
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def role_rename_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -243,13 +238,8 @@ async def role_rename_cancel_callback(update: Update, context: ContextTypes.DEFA
     if context.user_data is not None:
         context.user_data.pop("rename_role_id", None)
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 def _callback_token(query, prefix: str) -> str | None:
@@ -407,10 +397,8 @@ async def role_delete_cancel_callback(update: Update, context: ContextTypes.DEFA
         return
 
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
-
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
-        user_id, chat_state, view_mode="role_details", role_key=f"user_role:{role_id}"
+        user_id, view_mode="role_details", role_key=f"user_role:{role_id}"
     )
     await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
 
@@ -440,11 +428,7 @@ async def role_delete_confirm_callback(update: Update, context: ContextTypes.DEF
             user_id, chat_state, view_mode="my_roles", page=0
         )
 
-        try:
-            await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-        except telegram.error.BadRequest as e:
-            if "Message is not modified" not in str(e):
-                raise e
+        await _edit_role_menu(query, text, parse_mode, reply_markup)
 
         await query.answer("🗑️ Роль удалена.")
 
@@ -460,19 +444,13 @@ async def role_detail_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await query.answer()
 
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
-
     role_key = callback_argument(query)
 
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
-        user_id, chat_state, view_mode="role_details", role_key=role_key
+        user_id, view_mode="role_details", role_key=role_key
     )
 
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def role_view_prompt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -708,15 +686,10 @@ async def role_edit_cancel_callback(update: Update, context: ContextTypes.DEFAUL
     clear_role_edit_state(context.user_data)
     await cancel_interaction(user_id)
     await query.answer("❌ Редактирование отменено")
-    chat_state = await get_user_chat(user_id)
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(
-        user_id, chat_state, view_mode="role_details", role_key=role_key
+        user_id, view_mode="role_details", role_key=role_key
     )
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as exc:
-        if "Message is not modified" not in str(exc):
-            raise
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def role_edit_ai_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -791,17 +764,11 @@ async def role_nav_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await query.answer()
 
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
-
     view_mode = callback_argument(query)
 
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode=view_mode)
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode=view_mode)
 
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def role_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -815,17 +782,9 @@ async def role_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not view_mode or page is None:
         return
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode=view_mode, page=page)
 
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(
-        user_id, chat_state, view_mode=view_mode, page=page
-    )
-
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def open_roles_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -837,8 +796,7 @@ async def open_roles_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
         return
-    chat_state = await get_user_chat(user_id)
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state)
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id)
 
     from_response = query.data == "open_roles:from_response"
 
@@ -901,15 +859,10 @@ async def role_manual_cancel_callback(update: Update, context: ContextTypes.DEFA
     clear_manual_role_state(user_id)
     await cancel_interaction(user_id)
     await query.answer("↩️ Создание роли отменено")
-    chat_state = await get_user_chat(user_id)
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
     if get_user_state(user_id).interaction is not None:
         return
-    try:
-        await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except telegram.error.BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise e
+    await _edit_role_menu(query, text, parse_mode, reply_markup)
 
 
 async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

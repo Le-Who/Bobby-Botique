@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime
+from itertools import islice
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
@@ -9,16 +10,13 @@ from app.config import get_model_hash, get_openrouter_keys, settings
 from app.i18n import t
 from app.metrics import get_system_status_data
 from app.prompt_registry import DEFAULT_ROLES
+from app.repos.chats import get_chat_settings
 from app.repos.conversations import (
     get_conversation_count,
     get_role_data,
     get_user_conversations,
 )
-from app.repos.roles import (
-    get_custom_role_count,
-    get_user_custom_roles,
-    get_user_custom_roles_full,
-)
+from app.repos.roles import ROLE_PAGE_SIZE, read_role_menu
 from app.repos.user_stats import get_user_today_request_count
 from app.utils.formatting import TelegramFormatter, format_key_for_display
 
@@ -348,9 +346,8 @@ def get_model_menu_content(chat_state, context):
     return formatted_text, parse_mode, InlineKeyboardMarkup(keyboard)
 
 
-async def _get_roles_hub_content(user_id, active_role_title, current_prompt):
+def _get_roles_hub_content(custom_count, active_role_title, current_prompt):
     """Генерирует контент для главной страницы меню ролей (Hub)."""
-    custom_count = await get_custom_role_count(user_id)
 
     text = (
         f"🎭 **Роли**\n\n"
@@ -392,12 +389,8 @@ async def _get_roles_hub_content(user_id, active_role_title, current_prompt):
     return formatted_text, parse_mode, InlineKeyboardMarkup(keyboard)
 
 
-async def _get_roles_details_content(user_id, role_key, active_role_key):
+def _get_roles_details_content(role_data, role_key, active_role_key):
     """Генерирует контент для просмотра деталей роли."""
-    if not role_key:
-        return "Ошибка: не указана роль", None, None
-
-    role_data = await get_role_data(role_key, user_id)
     if not role_data:
         return "Роль не найдена или удалена.", None, None
 
@@ -448,61 +441,35 @@ async def _get_roles_details_content(user_id, role_key, active_role_key):
     return formatted_text, parse_mode, InlineKeyboardMarkup(keyboard)
 
 
-async def _get_roles_list_content(user_id, view_mode, page, active_role_key):
+def _get_roles_list_content(snapshot, view_mode, page, active_role_key):
     """Генерирует контент для списков ролей (мои роли, системные роли)."""
-    ITEMS_PER_PAGE = 6
+    per_page = ROLE_PAGE_SIZE
     if view_mode == "my_roles":
-        roles = await get_user_custom_roles(user_id)
+        total_items = snapshot["total"]
+        items = [(f"user_role:{rid}", title) for rid, title in snapshot["page"] or []]
         title_header = "📂 **Ваши личные роли**"
         empty_text = "У вас пока нет сохраненных ролей."
-
-        items = []
-        for r in roles:
-            key = f"user_role:{r['id']}"
-            is_active = "✅ " if key == active_role_key else ""
-            items.append(
-                {
-                    "text": f"{is_active}{r['title']}",
-                    "callback": f"role_detail:{key}",
-                }
-            )
-
     elif view_mode == "system_roles":
+        total_items = len(DEFAULT_ROLES)
+        offset = min(max(page, 0), max(total_items - 1, 0) // per_page) * per_page
+        items = [
+            (key, meta.get("title", key)) for key, meta in islice(DEFAULT_ROLES.items(), offset, offset + per_page)
+        ]
         title_header = "📚 **Каталог встроенных ролей**"
         empty_text = "Список стандартных ролей пуст (странно!)."
-
-        items = []
-        for key, meta in DEFAULT_ROLES.items():
-            is_active = "✅ " if key == active_role_key else ""
-            items.append(
-                {
-                    "text": f"{is_active}{meta.get('title', key)}",
-                    "callback": f"role_detail:{key}",
-                }
-            )
     else:
         return f"Ошибка режима: {view_mode}", None, None
 
-    total_items = len(items)
-    total_pages = (total_items + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE
-
-    if page < 0:
-        page = 0
-    if page >= total_pages and total_pages > 0:
-        page = total_pages - 1
-
-    start_idx = page * ITEMS_PER_PAGE
-    end_idx = start_idx + ITEMS_PER_PAGE
-    current_items = items[start_idx:end_idx]
-
+    total_pages = (total_items + per_page - 1) // per_page
+    page = min(max(page, 0), max(total_pages - 1, 0))
     text = f"{title_header}\nСтраница {page + 1} из {max(1, total_pages)}\n\n"
-    if not items:
+    if not total_items:
         text += f"_{empty_text}_"
 
-    keyboard = []
-
-    for item in current_items:
-        keyboard.append([InlineKeyboardButton(item["text"], callback_data=item["callback"])])
+    keyboard = [
+        [InlineKeyboardButton(("✅ " if key == active_role_key else "") + title, callback_data=f"role_detail:{key}")]
+        for key, title in items
+    ]
 
     nav_row = []
     if total_pages > 1:
@@ -535,7 +502,7 @@ async def _get_roles_list_content(user_id, view_mode, page, active_role_key):
     return formatted_text, parse_mode, InlineKeyboardMarkup(keyboard)
 
 
-async def get_roles_menu_content(user_id, chat_state, view_mode="hub", page=0, role_key=None):
+async def get_roles_menu_content(user_id, chat_state=None, view_mode="hub", page=0, role_key=None):
     """
     Генерирует content for menu ролей в стиле "Smart Hub".
     view_mode: 'hub' | 'my_roles' | 'system_roles' | 'role_details'
@@ -543,7 +510,28 @@ async def get_roles_menu_content(user_id, chat_state, view_mode="hub", page=0, r
     role_key: key roles for просмотра деталей (id for кастомных, key for системных)
     """
 
-    current_prompt = chat_state.system_prompt
+    detail_id = None
+    custom = bool(view_mode == "role_details" and role_key and role_key.startswith("user_role:"))
+    if custom:
+        try:
+            value = int(role_key.split(":")[1])
+            if -(2**31) <= value < 2**31:
+                detail_id = value
+        except ValueError:
+            pass
+    if view_mode == "system_roles" or (view_mode == "role_details" and not custom):
+        prefs = await get_chat_settings(user_id) if chat_state is None else chat_state
+        snapshot = {"prompt": prefs.system_prompt, "active": None}
+    else:
+        snapshot = await read_role_menu(
+            user_id,
+            view_mode,
+            page,
+            detail_id,
+            use_chat=chat_state is None,
+            prompt=chat_state.system_prompt if chat_state is not None else None,
+        )
+    current_prompt = snapshot["prompt"]
     active_role_title = "👤 Базовая (без роли)"
     active_role_key = None
 
@@ -555,25 +543,26 @@ async def get_roles_menu_content(user_id, chat_state, view_mode="hub", page=0, r
                 break
 
         if not active_role_key:
-            custom_roles = await get_user_custom_roles_full(user_id)
-            for role in custom_roles:
-                if role.get("prompt") == current_prompt:
-                    active_role_title = f"🎭 {role['title']}"
-                    active_role_key = f"user_role:{role['id']}"
-                    break
+            role = snapshot["active"]
+            if role:
+                active_role_title = f"🎭 {role[1]}"
+                active_role_key = f"user_role:{role[0]}"
 
             if not active_role_key:
                 active_role_title = "📝 Пользовательская инструкция"
                 active_role_key = "custom_prompt"
 
     if view_mode == "hub":
-        return await _get_roles_hub_content(user_id, active_role_title, current_prompt)
+        return _get_roles_hub_content(snapshot["total"], active_role_title, current_prompt)
 
     elif view_mode == "role_details":
-        return await _get_roles_details_content(user_id, role_key, active_role_key)
+        if not role_key:
+            return "Ошибка: не указана роль", None, None
+        role_data = snapshot["detail"] if custom else await get_role_data(role_key, user_id)
+        return _get_roles_details_content(role_data, role_key, active_role_key)
 
     elif view_mode in ["my_roles", "system_roles"]:
-        return await _get_roles_list_content(user_id, view_mode, page, active_role_key)
+        return _get_roles_list_content(snapshot, view_mode, page, active_role_key)
 
     else:
         return f"Ошибка режима: {view_mode}", None, None

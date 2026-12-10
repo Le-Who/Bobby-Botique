@@ -514,10 +514,8 @@ async def handle_role_rename(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     return True
                 data.pop("rename_role_id", None)
                 await message.reply_text(t("role.role_renamed", title=new_title))
-                chat_state = await get_user_chat(user_id)
                 text, parse_mode, reply_markup = await menus.get_roles_menu_content(
                     user_id,
-                    chat_state,
                     view_mode="role_details",
                     role_key=f"user_role:{role_id}",
                 )

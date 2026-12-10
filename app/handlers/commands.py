@@ -267,9 +267,7 @@ async def roles_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-
-    text, _, reply_markup = await menus.get_roles_menu_content(user_id, chat_state)
+    text, _, reply_markup = await menus.get_roles_menu_content(user_id)
     await update.message.reply_text(text, reply_markup=reply_markup)
 
 
