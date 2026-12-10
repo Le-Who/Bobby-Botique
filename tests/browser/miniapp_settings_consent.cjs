@@ -7,7 +7,6 @@ async function run({base, signed, initial}) {
   try {
     const context = await browser.newContext({serviceWorkers:'block'});
     context.setDefaultTimeout(12000);
-    // Only the Telegram chrome is substituted. The UI, API and auth run unchanged.
     await context.route('**/*', route => new URL(route.request().url()).origin === base
       ? route.continue() : route.fulfill({body:''}));
     await context.addInitScript(data => {
@@ -39,7 +38,7 @@ async function run({base, signed, initial}) {
     if (initial) {
       await b.locator('#s-ltm + .toggle-track').click();
       await save(b);
-      assert.equal(await a.locator('#s-ltm').isChecked(),true); // intentionally stale
+      assert.equal(await a.locator('#s-ltm').isChecked(),true);
     }
     await a.locator('.setting-row[onclick*="page-prompt"]').click();
     await a.locator('#s-prompt-area').fill('edited prompt');

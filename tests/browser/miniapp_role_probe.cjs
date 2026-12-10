@@ -103,10 +103,10 @@ function deferred() {
         await page.waitForFunction(()=>!!settingsData);
         const toggle=page.locator('#s-ltm + .toggle-track');
         const status=page.locator('#settings-save-notice');
-        await toggle.click(); // on
+        await toggle.click();
         await page.evaluate(()=>{window.firstSave=window.saveCallback();});
         await patchStarted.promise;
-        await toggle.click(); // latest local choice is off, still not submitted
+        await toggle.click();
         releasePatch.resolve();
         await page.evaluate(()=>window.firstSave);
         assert.equal(await page.locator('#s-ltm').isChecked(),false);

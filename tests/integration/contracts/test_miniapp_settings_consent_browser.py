@@ -89,7 +89,6 @@ async def test_prompt_only_edit_never_mutates_memory_consent(
         else:
             pytest.fail("Local Mini App fixture did not open its socket")
         signed = make_valid_init_data(web_miniapp.settings.TELEGRAM_BOT_TOKEN, user_id=user)
-        # Start Quart's lazy app imports before Chromium's interaction timeout.
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{unused_tcp_port}", trust_env=False) as client:
             assert (await client.get("/webapp/")).status_code == 200
             assert (
@@ -118,7 +117,7 @@ async def test_prompt_only_edit_never_mutates_memory_consent(
     assert len(observed) == (2 if initial else 1)
     consent_epoch = observed[0][1][1] if initial else epoch
     if initial:
-        assert consent_epoch > epoch  # Global sequence, not previous epoch + 1.
+        assert consent_epoch > epoch
     rows = [(row, calls) for _, row, calls in observed]
     assert rows[-1] == ((False, consent_epoch, "edited prompt"), [int(initial)] * 4), rows
     before_prompt = [({"ltm_enabled": False}, (False, consent_epoch, "original prompt"), [1] * 4)] if initial else []
