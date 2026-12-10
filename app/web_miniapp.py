@@ -1392,37 +1392,26 @@ async def api_get_live_settings(user_id: int):
 async def api_update_live_settings(user_id: int):
     """Update per-user Gemini Live Audio settings without affecting reply TTS."""
     try:
-        from app.repos.chats import get_user_chat, update_user_chat
+        from app.repos.chats import get_chat_settings, update_live_preferences
 
-        chat_state = await get_user_chat(user_id) or _default_chat_state()
         body = await request.get_json(silent=True) or {}
-        changed = False
-
-        if "live_voice_name" in body:
-            voice_name = body["live_voice_name"]
-            valid_voice_ids = _LIVE_VOICE_IDS
-            if isinstance(voice_name, str) and voice_name in valid_voice_ids:
-                chat_state.live_voice_name = voice_name
-                changed = True
-
-        if "live_thinking_level" in body:
-            thinking_level = body["live_thinking_level"]
-            if isinstance(thinking_level, str) and thinking_level in _LIVE_THINKING_CONFIG_MAP:
-                chat_state.live_thinking_level = thinking_level
-                changed = True
-
-        if "live_connection_mode" in body:
-            connection_mode = body["live_connection_mode"]
-            valid_mode_ids = {item["id"] for item in _get_live_connection_modes("ru")}
-            if isinstance(connection_mode, str) and connection_mode in valid_mode_ids:
-                chat_state.live_connection_mode = connection_mode
-                changed = True
-
-        if changed:
-            if not await update_user_chat(user_id, chat_state):
+        options = {
+            "live_voice_name": _LIVE_VOICE_IDS,
+            "live_thinking_level": _LIVE_THINKING_CONFIG_MAP.keys(),
+            "live_connection_mode": {item["id"] for item in _get_live_connection_modes("ru")},
+        }
+        changes = {
+            field: value
+            for field, allowed in options.items()
+            if isinstance(body, dict) and isinstance(value := body.get(field), str) and value in allowed
+        }
+        if changes:
+            saved = await update_live_preferences(user_id, changes)
+            if saved is None:
                 return jsonify({"error": "state_changed"}), 409
-            return jsonify({"ok": True, "live_settings": _serialize_live_settings(chat_state)})
+            return jsonify({"ok": True, "live_settings": _serialize_live_settings(saved)})
 
+        chat_state = await get_chat_settings(user_id, live_only=True)
         return jsonify({"ok": True, "note": "no_changes", "live_settings": _serialize_live_settings(chat_state)})
     except Exception as e:
         logger.error("Mini App update live settings error: %s", e, exc_info=True)

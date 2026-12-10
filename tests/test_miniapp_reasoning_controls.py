@@ -211,17 +211,20 @@ async def test_explicit_baseline_openai_plan_remains_readonly_despite_saved_gemi
 
 
 @pytest.mark.asyncio
-async def test_gemini_reasoning_controls_and_gemini_live_thinking_remain_separate(reasoning_web):
+async def test_gemini_reasoning_controls_and_gemini_live_thinking_remain_separate(reasoning_web, monkeypatch):
     web = reasoning_web
     select_profile(web, "gemini")
     response = await web.client.patch("/webapp/api/settings", headers=web.headers, json={"thinking_level": "medium"})
     assert response.status_code == 200 and web.state.thinking_level == "medium"
     select_profile(web, "openai")
+    save_live = AsyncMock(return_value=SimpleNamespace(live_thinking_level="high"))
+    monkeypatch.setattr("app.repos.chats.update_live_preferences", save_live)
     response = await web.client.patch(
         "/webapp/api/live-settings", headers=web.headers, json={"live_thinking_level": "high"}
     )
     assert response.status_code == 200
-    assert web.state.live_thinking_level == "high"
+    assert (await response.get_json())["live_settings"]["live_thinking_level"] == "high"
+    save_live.assert_awaited_once_with(777, {"live_thinking_level": "high"})
     assert web.state.thinking_level == "medium"
 
 

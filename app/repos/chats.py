@@ -201,6 +201,54 @@ async def get_chat_settings(user_id: int, *, live_only: bool = False) -> ChatSta
         return ChatStateRow.model_construct(**fields)
 
 
+_LIVE_PREFERENCE_FIELDS = ("live_voice_name", "live_thinking_level", "live_connection_mode")
+
+
+@timed_operation("update_live_preferences")
+async def update_live_preferences(user_id: int, changes: dict[str, str]) -> ChatStateRow | None:
+    """Update named Live fields within one exact generation; a concurrent first insert must retry."""
+    fields = [name for name in _LIVE_PREFERENCE_FIELDS if name in changes]
+    if not fields or len(fields) != len(changes):
+        raise ValueError("Unknown or empty Live preference update")
+    if not db_manager.is_connected:
+        await reconnect_database()
+    binds = [f"${index}" for index in range(3, 3 + len(fields))]
+    returning = " RETURNING live_voice_name, live_thinking_level, live_connection_mode"
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        try:
+            current = await db_query(
+                "SELECT memory_epoch, token_count IS NULL AS legacy FROM public.chats WHERE user_id = $1",
+                (user_id,),
+                conn=conn,
+            )
+            if not current:
+                await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+                sql = f"""
+                    INSERT INTO public.chats (user_id, model, {", ".join(fields)})
+                    SELECT user_id, $2, {", ".join(binds)} FROM public.users WHERE user_id = $1
+                    ON CONFLICT (user_id) DO NOTHING
+                """
+                stamp = _default_model()
+            else:
+                stamp = current[0]["memory_epoch"]
+                if current[0]["legacy"]:
+                    await conn.execute(
+                        """UPDATE public.chats SET token_count = 0, model = COALESCE(model, $3)
+                           WHERE user_id = $1 AND memory_epoch = $2 AND token_count IS NULL AND NOT private_data_blocked""",
+                        user_id,
+                        stamp,
+                        _default_model(),
+                    )
+                assignments = ", ".join(f"{name} = {bind}" for name, bind in zip(fields, binds, strict=True))
+                sql = f"""UPDATE public.chats SET {assignments}
+                          WHERE user_id = $1 AND memory_epoch = $2 AND NOT private_data_blocked AND token_count IS NOT NULL"""
+            rows = await db_query(sql + returning, (user_id, stamp, *(changes[name] for name in fields)), conn=conn)
+        finally:
+            await clear_user_context(conn=conn)
+    return ChatStateRow.model_validate(dict(rows[0])) if rows else None
+
+
 def _default_model() -> str:
     return settings.DEFAULT_MODEL if settings else "gemini-3.1-flash-lite"
 
@@ -356,6 +404,7 @@ async def update_user_chat(
     ``rewrite_history`` is required when context compaction removes a prefix.
     Length comparison alone cannot distinguish that rewrite from ordinary
     append-only growth when one or two new turns are added in the same request.
+    Existing Live preferences belong to update_live_preferences, not a chat snapshot.
     """
     if not db_manager.is_connected:
         await reconnect_database()
@@ -413,9 +462,7 @@ async def update_user_chat(
                     context_summary = EXCLUDED.context_summary, thinking_level = EXCLUDED.thinking_level,
                     branch_id = EXCLUDED.branch_id,
                     temperature = EXCLUDED.temperature, voice_id = EXCLUDED.voice_id,
-                    tts_temperature = EXCLUDED.tts_temperature, live_voice_name = EXCLUDED.live_voice_name,
-                    live_thinking_level = EXCLUDED.live_thinking_level,
-                    live_connection_mode = EXCLUDED.live_connection_mode
+                    tts_temperature = EXCLUDED.tts_temperature
                 WHERE $21::bigint IS NULL
                    OR (
                        public.chats.memory_epoch = $21
