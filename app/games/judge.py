@@ -36,6 +36,7 @@ from app.games.ai_budget import (
     acquire_foreground_slot,
     record_result,
 )
+from app.games.edit_distance import restricted_edit_distance
 from app.observability.workload_events import observe_workload_call
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
 from app.providers.gemini_config import build_generate_content_config
@@ -197,40 +198,8 @@ def _homogenize_pair(target: str, guess: str) -> tuple[str, str]:
     return t_clean, g_clean
 
 
-def _damerau_levenshtein(s: str, t: str) -> int:
-    """Restricted Damerau-Levenshtein distance (optimal string alignment).
-
-    Counts insertions, deletions, substitutions and adjacent transpositions.
-    O(m*n) time, O(n) space — adequate for words up to ~60 chars.
-    """
-    m, n = len(s), len(t)
-    if n == 0:
-        return m
-    if m == 0:
-        return n
-
-    previous_previous = [0] * (n + 1)
-    previous = list(range(n + 1))
-    current = [0] * (n + 1)
-
-    for i in range(1, m + 1):
-        current[0] = i
-        s_char = s[i - 1]
-        s_previous_char = s[i - 2] if i > 1 else None
-        for j in range(1, n + 1):
-            t_char = t[j - 1]
-            cost = 0 if s_char == t_char else 1
-            current[j] = min(
-                previous[j] + 1,
-                current[j - 1] + 1,
-                previous[j - 1] + cost,
-            )
-            if i > 1 and j > 1 and s_char == t[j - 2] and s_previous_char == t_char:
-                current[j] = min(current[j], previous_previous[j - 2] + cost)
-
-        previous_previous, previous, current = previous, current, previous_previous
-
-    return previous[n]
+def _damerau_levenshtein(s: str, t: str, *, limit: int | None = None) -> int:
+    return restricted_edit_distance(s, t, limit=limit)
 
 
 def _allowed_edits(length: int) -> int:
@@ -259,8 +228,8 @@ def _local_check(target: str, guess: str) -> str | None:
 
     if t == g:
         return "exact_match"
-    dist = _damerau_levenshtein(t, g)
-    if dist <= _allowed_edits(len(t)):
+    limit = _allowed_edits(len(t))
+    if limit and _damerau_levenshtein(t, g, limit=limit) <= limit:
         return "exact_match"
     return None
 
