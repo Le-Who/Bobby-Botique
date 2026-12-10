@@ -69,6 +69,12 @@ class GeminiModelValidationStatus(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+def _gemini_finish_code(reason: Any) -> str:
+    if isinstance(reason, types.FinishReason) and reason.name in types.FinishReason.__members__:
+        return reason.value
+    return str(reason) if reason else ""
+
+
 def _optional_int_attribute(source: Any, name: str) -> int | None:
     value = getattr(source, name, None)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -476,9 +482,9 @@ class GeminiProvider(BaseAIProvider):
                 async for chunk in response_stream:
                     candidates = getattr(chunk, "candidates", None) or []
                     if candidates:
-                        raw_finish = getattr(candidates[0], "finish_reason", None)
-                        if raw_finish and str(raw_finish) != "FINISH_REASON_UNSPECIFIED":
-                            finish_reason = FinishReason.from_raw(str(raw_finish))
+                        finish_code = _gemini_finish_code(getattr(candidates[0], "finish_reason", None))
+                        if finish_code and finish_code != "FINISH_REASON_UNSPECIFIED":
+                            finish_reason = FinishReason.from_raw(finish_code)
 
                         metadata = getattr(candidates[0], "grounding_metadata", None)
                         grounding_chunks = getattr(metadata, "grounding_chunks", None) or []
@@ -895,9 +901,10 @@ class GeminiProvider(BaseAIProvider):
             if candidates:
                 candidate = candidates[0]
                 finish_reason = getattr(candidate, "finish_reason", None)
+                finish_code = _gemini_finish_code(finish_reason).upper()
                 safety_ratings = getattr(candidate, "safety_ratings", None)
 
-                if finish_reason and str(finish_reason).upper() in (
+                if finish_code in (
                     "SAFETY",
                     "2",
                     "FINISH_REASON_SAFETY",
@@ -917,7 +924,7 @@ class GeminiProvider(BaseAIProvider):
                     )
                     return "Ответ заблокирован фильтром безопасности Google. Попробуйте переформулировать сообщение."
 
-                if finish_reason and str(finish_reason).upper() in (
+                if finish_code in (
                     "MAX_TOKENS",
                     "3",
                     "FINISH_REASON_MAX_TOKENS",
@@ -925,7 +932,7 @@ class GeminiProvider(BaseAIProvider):
                     logging.warning("Gemini response truncated: MAX_TOKENS")
                     return "Ответ превысил максимальную длину. Попробуйте более короткий запрос."
 
-                if finish_reason and str(finish_reason).upper() in (
+                if finish_code in (
                     "RECITATION",
                     "4",
                     "FINISH_REASON_RECITATION",
