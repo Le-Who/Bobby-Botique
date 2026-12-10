@@ -57,7 +57,7 @@ from app.providers.stream_types import (
 )
 from app.providers.typed_payloads import gemini_contents
 from app.utils.api_logger import api_logger
-from app.utils.image_utils import TaggedImage, save_image_as_bytes
+from app.utils.image_utils import LegacyImage, TaggedImage, legacy_history_parts, prepare_legacy_images
 
 _gemini_clients_cache: LRUCache = LRUCache(maxsize=50)
 _gemini_clients_by_id: WeakValueDictionary[int, genai.Client] = WeakValueDictionary()
@@ -832,48 +832,18 @@ class GeminiProvider(BaseAIProvider):
         """Convert history dicts → list[types.Content]. Returns None on total failure."""
         contents = []
         try:
-            image_tasks = []
-            for item in history:
-                if not isinstance(item, dict):
-                    continue
-                parts = item.get("parts", [])
-                if not isinstance(parts, list):
-                    parts = [parts] if parts is not None else []
-
-                for part in parts:
-                    if isinstance(part, TaggedImage) and not part.pre_compressed:
-                        image_tasks.append(
-                            save_image_as_bytes(part.data, cache_key=part.cache_key, task_type=part.task_type)
-                        )
-                    elif isinstance(part, (bytes, bytearray, Image.Image)):
-                        image_data = bytes(part) if isinstance(part, bytearray) else part
-                        image_tasks.append(save_image_as_bytes(image_data))
-
-            processed_images = []
-            if image_tasks:
-                processed_images = await asyncio.gather(*image_tasks, return_exceptions=True)
-
-            img_idx = 0
+            resolve_image = await prepare_legacy_images(history)
             for item in history:
                 if not isinstance(item, dict):
                     logging.warning("Skipping invalid history item (not dict): %s", type(item))
                     continue
                 role = item.get("role", "user")
-                parts = item.get("parts", [])
-                if not isinstance(parts, list):
-                    parts = [parts] if parts is not None else []
+                parts = legacy_history_parts(item)
 
                 processed = []
                 for part in parts:
-                    img_bytes: bytes | None = None
-                    if isinstance(part, TaggedImage):
-                        if part.pre_compressed:
-                            img_bytes = part.data
-                        else:
-                            res = processed_images[img_idx]
-                            img_idx += 1
-                            img_bytes = res if not isinstance(res, BaseException) else None
-
+                    if isinstance(part, LegacyImage):
+                        img_bytes = resolve_image(part)
                         if img_bytes:
                             try:
                                 processed.append(
@@ -882,23 +852,11 @@ class GeminiProvider(BaseAIProvider):
                             except (TypeError, ValueError) as e:
                                 logging.warning("Failed to create image part: %s", type(e).__name__)
                         else:
-                            logging.warning("Skipping TaggedImage part due to processing error")
-
-                    elif isinstance(part, (bytes, bytearray, Image.Image)):
-                        res = processed_images[img_idx]
-                        img_idx += 1
-                        img_bytes = res if not isinstance(res, BaseException) else None
-
-                        if img_bytes:
-                            try:
-                                processed.append(
-                                    types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img_bytes))
-                                )
-                            except (TypeError, ValueError) as e:
-                                logging.warning("Failed to create image part: %s", type(e).__name__)
-                        else:
-                            logging.warning("Skipping image part due to processing error")
-
+                            logging.warning(
+                                "Skipping TaggedImage part due to processing error"
+                                if isinstance(part, TaggedImage)
+                                else "Skipping image part due to processing error"
+                            )
                     else:
                         try:
                             processed.append(types.Part.from_text(text=str(part)))

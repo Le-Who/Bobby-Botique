@@ -7,7 +7,6 @@ from typing import Any
 
 import httpx
 from google.genai.errors import APIError
-from PIL import Image
 
 from app.errors import ErrorCode, classify_error_from_exception, tag_error
 from app.metrics import metrics_collector
@@ -34,10 +33,14 @@ from app.providers.stream_types import (
 from app.providers.typed_payloads import anthropic_messages_payload, openai_messages
 from app.request_context import get_request_id
 from app.utils.api_logger import APICallTiming, api_logger
-from app.utils.image_utils import TaggedImage, save_image_as_bytes
+from app.utils.image_utils import LegacyImage, legacy_history_parts, prepare_legacy_images
 from app.utils.network import NetworkErrorHandler
 
 _openrouter_http_client: httpx.AsyncClient | None = NetworkErrorHandler.create_robust_http_client()
+
+
+def _jpeg_base64(data: bytes) -> str:
+    return base64.b64encode(data).decode("utf-8")
 
 
 def _optional_int_item(source: dict[str, Any], name: str) -> int | None:
@@ -543,28 +546,7 @@ class OpenRouterProvider(BaseAIProvider):
             if content:
                 messages.append({"role": "system", "content": content})
 
-        image_tasks = []
-        for item in history:
-            if not isinstance(item, dict):
-                continue
-            parts = item.get("parts", [])
-            if not isinstance(parts, list):
-                parts = [parts] if parts is not None else []
-
-            for part in parts:
-                if isinstance(part, TaggedImage) and not part.pre_compressed:
-                    image_tasks.append(
-                        save_image_as_bytes(part.data, cache_key=part.cache_key, task_type=part.task_type)
-                    )
-                elif isinstance(part, (bytes, bytearray, Image.Image)):
-                    image_data = bytes(part) if isinstance(part, bytearray) else part
-                    image_tasks.append(save_image_as_bytes(image_data))
-
-        processed_images = []
-        if image_tasks:
-            processed_images = await asyncio.gather(*image_tasks, return_exceptions=True)
-
-        img_idx = 0
+        resolve_image = await prepare_legacy_images(history)
         for item in history:
             if not isinstance(item, dict):
                 continue
@@ -572,41 +554,16 @@ class OpenRouterProvider(BaseAIProvider):
             if role == "model":
                 role = "assistant"
 
-            parts = item.get("parts", [])
-            if not isinstance(parts, list):
-                parts = [parts] if parts is not None else []
+            parts = legacy_history_parts(item)
 
             content_parts = []
             for part in parts:
-                img_bytes: bytes | None = None
-
-                if isinstance(part, TaggedImage):
-                    if part.pre_compressed:
-                        img_bytes = part.data
-                    else:
-                        res = processed_images[img_idx]
-                        img_idx += 1
-                        img_bytes = res if not isinstance(res, BaseException) else None
-
+                if isinstance(part, LegacyImage):
+                    img_bytes = resolve_image(part)
                     if img_bytes:
-                        img_b64 = await asyncio.to_thread(lambda b=img_bytes: base64.b64encode(b).decode("utf-8"))  # type: ignore[misc]
+                        encoded = await asyncio.to_thread(_jpeg_base64, img_bytes)
                         content_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                            }
-                        )
-                elif isinstance(part, (bytes, bytearray, Image.Image)):
-                    res = processed_images[img_idx]
-                    img_idx += 1
-                    img_bytes = res if not isinstance(res, BaseException) else None
-                    if img_bytes:
-                        img_b64 = await asyncio.to_thread(lambda b=img_bytes: base64.b64encode(b).decode("utf-8"))  # type: ignore[misc]
-                        content_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                            }
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
                         )
                 else:
                     text = str(part)
@@ -680,8 +637,6 @@ def _has_multimodal_content(history: list) -> bool:
     for message in history:
         parts = message.get("parts", [])
         for part in parts:
-            if isinstance(part, (Image.Image, TaggedImage)):
-                return True
-            if isinstance(part, (bytes, bytearray)):
+            if isinstance(part, LegacyImage):
                 return True
     return False
