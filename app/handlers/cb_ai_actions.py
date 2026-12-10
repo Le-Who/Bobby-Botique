@@ -32,6 +32,7 @@ from app.handlers.callbacks import (
     _HEAVY_CALLBACK_SEMAPHORE,
     _background_tasks,
 )
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import t
 from app.repos.chats import get_user_chat
 from app.request_context import ensure_request_id as set_request_id
@@ -81,6 +82,9 @@ def _callback_source(query, context):
             source.response_ref != response_ref or source.source_ref != _message_ref(original, response_ref[1])
         ):
             return None
+    scope = shared_audience(query.message, query.from_user.id)
+    if scope is not None and (scope[0] is None or shared_audience(original, query.from_user.id) != scope):
+        return None
     if getattr(getattr(original, "from_user", None), "id", None) != query.from_user.id:
         return None
     return original
@@ -340,7 +344,8 @@ async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                         from app.voice_intent import detect_tts_intent
 
                         chat_state, voice_decision = await asyncio.gather(
-                            get_user_chat(user_id), detect_tts_intent(user_text=user_message)
+                            state_for_turn(user_id, placeholder_message, get_user_chat),
+                            detect_tts_intent(user_text=user_message),
                         )
 
                         async with MetricsMiddleware("fallback_callback", user_id=user_id):
@@ -350,6 +355,7 @@ async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                                 user_message,
                                 chat_state,
                                 model_override=model_override,
+                                user_parts=shared_reply_parts(original_message, user_id, user_message),
                                 reply_with_voice=voice_decision.explicit_tts,
                             )
             except TelegramFloodWait:
@@ -451,7 +457,8 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     await ensure_state_loaded(user_id)
     identity = (query.data or "").partition(":")[2]
-    legacy_text = get_last_sent_message(user_id) if not identity else None
+    owner_dm = shared_audience(message, user_id) is None
+    legacy_text = get_last_sent_message(user_id) if not identity and owner_dm else None
     if not identity and current_request(user_id) is None and not legacy_text:
         from app.utils.keyboards import error_with_back_keyboard
 
@@ -475,8 +482,12 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     handed_off = False
     request = None
     try:
-        chat_state = await get_user_chat(user_id)
         request = current_request(user_id)
+        chat_state = (
+            await get_user_chat(user_id)
+            if request is not None and request.kind == "search"
+            else await state_for_turn(user_id, message, get_user_chat)
+        )
         source_ref = (message.message_id, message.chat.id)
         if identity:
             if request is None or request.identity != identity or request.response_ref != source_ref:
@@ -691,7 +702,7 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
 
     async def validate_continuation() -> bool:
         nonlocal chat_state, legacy_scope
-        current = await get_user_chat(user_id)
+        current = await state_for_turn(user_id, message, get_user_chat)
         if current is None or current_request(user_id) is not request:
             return False
         if request is not None:

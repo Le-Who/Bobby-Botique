@@ -79,6 +79,48 @@ COALESCE(
 )
 
 
+@dataclass
+class SharedTurnState(ChatState):
+    """A transient, room-bound regular request. Never save it as the owner's DM."""
+
+    audience: tuple[int | None, int | None] | None = None
+    participant_id: int | None = None
+
+
+async def get_shared_turn_state(user_id: int, audience: tuple[int | None, int | None]) -> SharedTurnState:
+    """Read generation and presentation preferences, never personal conversation content."""
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        row = await conn.fetchrow(
+            """SELECT c.model, c.thinking_level, c.voice_id, c.tts_temperature,
+                      c.memory_epoch, c.private_data_blocked
+               FROM public.users u LEFT JOIN public.chats c USING (user_id)
+               WHERE u.user_id=$1""",
+            user_id,
+        )
+        await clear_user_context(conn=conn, raise_on_error=True)
+    prefs = dict(row) if row else {}
+    epoch = prefs.get("memory_epoch")
+    return SharedTurnState(
+        history=[],
+        token_count=0,
+        search_enabled=False,
+        system_prompt=None,
+        ltm_enabled=False,
+        model=prefs.get("model") or _default_model(),
+        thinking_level=prefs.get("thinking_level"),
+        voice_id=prefs.get("voice_id"),
+        tts_temperature=prefs.get("tts_temperature"),
+        memory_epoch=epoch or 0,
+        private_data_blocked=row is None or bool(prefs.get("private_data_blocked")),
+        _has_persisted_chat=epoch is not None,
+        audience=audience,
+        participant_id=user_id,
+    )
+
+
 @timed_operation("get_user_chat")
 async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatState | None:
     """Load a chat snapshot, omitting history only for metadata-only operations."""

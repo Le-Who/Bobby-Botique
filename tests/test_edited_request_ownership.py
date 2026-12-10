@@ -131,6 +131,8 @@ async def ownership(monkeypatch):
         context(uid)
         chat = SimpleNamespace(id=uid, type="private", send_action=AsyncMock())
         msg = SimpleNamespace(
+            chat=chat,
+            chat_id=uid,
             message_id=message_id,
             text=text,
             caption=None,
@@ -283,7 +285,7 @@ async def test_superseded_cleanup_cannot_erase_replacement(monkeypatch, ownershi
         else:
             query = SimpleNamespace(
                 data=f"retry_wait:{placeholder.message_id}",
-                message=SimpleNamespace(message_id=placeholder.message_id, chat=SimpleNamespace(id=11)),
+                message=SimpleNamespace(message_id=placeholder.message_id, chat=SimpleNamespace(id=11, type="private")),
                 answer=AsyncMock(),
                 edit_message_text=AsyncMock(),
             )

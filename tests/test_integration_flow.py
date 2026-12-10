@@ -37,16 +37,19 @@ def allow_private_data_boundaries():
         yield
 
 
-def make_update(user_id=123, chat_id=456, text="Hello AI", photo=False):
+def make_update(user_id=123, chat_id=None, text="Hello AI", photo=False):
     """Creates a realistic Telegram Update mock."""
     update = MagicMock(spec=Update)
     update.update_id = 99
     update.effective_user = MagicMock()
     update.effective_user.id = user_id
     update.effective_chat = MagicMock()
-    update.effective_chat.id = chat_id
+    update.effective_chat.id = user_id if chat_id is None else chat_id
+    update.effective_chat.type = "private"
 
     msg = MagicMock(spec=Message)
+    msg.chat = update.effective_chat
+    msg.chat_id = msg.chat.id
     msg.from_user = update.effective_user
     msg.text = text
     msg.document = None
@@ -57,6 +60,8 @@ def make_update(user_id=123, chat_id=456, text="Hello AI", photo=False):
     msg.message_id = 1001
 
     placeholder_msg = MagicMock(spec=Message)
+    placeholder_msg.chat = msg.chat
+    placeholder_msg.chat_id = msg.chat_id
     placeholder_msg.message_id = 1002
     placeholder_msg.edit_text = AsyncMock()
     placeholder_msg.reply_text = AsyncMock()

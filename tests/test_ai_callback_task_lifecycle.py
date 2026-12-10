@@ -47,10 +47,10 @@ async def callback_work(monkeypatch):
     manager, tasks = TaskManager(), set()
     monkeypatch.setattr(cb_ai_actions, "try_submit_task", manager.try_submit, raising=False)
     monkeypatch.setattr(cb_ai_actions, "_background_tasks", tasks)
-    placeholder = SimpleNamespace(message_id=201, chat=SimpleNamespace(id=uid), edit_text=AsyncMock())
+    placeholder = SimpleNamespace(message_id=201, chat=SimpleNamespace(id=uid, type="private"), edit_text=AsyncMock())
     message = SimpleNamespace(
         message_id=200,
-        chat=SimpleNamespace(id=uid),
+        chat=SimpleNamespace(id=uid, type="private"),
         text="A sufficiently long partial response",
         reply_text=AsyncMock(return_value=placeholder),
         edit_text=AsyncMock(),
@@ -59,7 +59,7 @@ async def callback_work(monkeypatch):
             caption="? question",
             text="question",
             message_id=17,
-            chat=SimpleNamespace(id=uid),
+            chat=SimpleNamespace(id=uid, type="private"),
         ),
     )
     query = SimpleNamespace(from_user=SimpleNamespace(id=uid), id="callback", message=message, answer=AsyncMock())
@@ -348,7 +348,7 @@ async def test_matching_continuation_keeps_its_owned_logical_scope(monkeypatch, 
         work.message.message_id = receipt.final_message.message_id
         work.message.reply_to_message = SimpleNamespace(
             message_id=receipt.final_message.message_id - 1,
-            chat=SimpleNamespace(id=work.uid),
+            chat=SimpleNamespace(id=work.uid, type="private"),
             from_user=SimpleNamespace(id=99999),
         )
     else:

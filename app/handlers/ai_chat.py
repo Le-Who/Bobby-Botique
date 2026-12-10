@@ -15,11 +15,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from app.config import is_gemini_chat_model_id, settings
 from app.database import ChatState
 from app.handlers.ai_core import _resolve_ai_request
+from app.handlers.chat_audience import shared_audience
 from app.handlers.chat_logic import classify_resolution
 from app.i18n import detect_language, t
 from app.observability.events import emit
 from app.prompt_registry import get_registry
-from app.repos.chats import ensure_chat_generation, update_user_chat
+from app.repos.chats import SharedTurnState, ensure_chat_generation, get_shared_turn_state, update_user_chat
 from app.runtime_settings.lifecycle import runtime_settings_scope
 from app.utils.chat_actions import send_chat_action
 from app.utils.formatting import TelegramFormatter
@@ -253,6 +254,18 @@ async def _handle_regular_chat(
     user_parts: list | None = None,
     retry_request=None,
 ):
+    scope = shared_audience(placeholder_message, user_id)
+    private_turn = scope is None
+    if isinstance(chat_state, SharedTurnState):
+        if scope is None or (chat_state.participant_id, chat_state.audience) != (user_id, scope):
+            await _retire_placeholder_notice(placeholder_message)
+            await placeholder_message.edit_text(t("error.generic", detect_language(user_message)))
+            return
+    elif scope is not None:
+        # Reused call sites (voice, retries) may supply a personal snapshot.
+        chat_state = await get_shared_turn_state(user_id, scope)
+    if not private_turn:
+        capture_text_memory = False
     if bool(getattr(chat_state, "private_data_blocked", False)):
         await _retire_placeholder_notice(placeholder_message)
         await placeholder_message.edit_text(t("error.generic", detect_language(user_message)))
@@ -733,6 +746,7 @@ async def _handle_regular_chat(
             lang=lang,
             logical_request=logical_request,
             replace_retry_history=retry_request is not None,
+            private_turn=private_turn,
         )
     finally:
         await provider_lease.aclose()
@@ -765,6 +779,7 @@ async def _complete_regular_chat_response(
     lang: str,
     logical_request=None,
     replace_retry_history: bool = False,
+    private_turn: bool = True,
 ) -> None:
     """Finish private response side effects before the request lease closes."""
     from app.context.summarizer import schedule_llm_summarization
@@ -806,9 +821,10 @@ async def _complete_regular_chat_response(
 
     if not response_text:
         mark_operation_failed()
-        chat_state.history = history_before_request
-        chat_state.context_summary = existing_summary
-        await update_user_chat(user_id, chat_state, expected_epoch=request_epoch)
+        if private_turn:
+            chat_state.history = history_before_request
+            chat_state.context_summary = existing_summary
+            await update_user_chat(user_id, chat_state, expected_epoch=request_epoch)
         if user_message_id:
             await set_error_reaction(bot, chat_id, user_message_id)
         return
@@ -819,16 +835,17 @@ async def _complete_regular_chat_response(
         else:
             await set_done_reaction(bot, chat_id, user_message_id)
 
-    try:
-        from app.repos.memory import bind_retrieved_edges_to_response
+    if private_turn:
+        try:
+            from app.repos.memory import bind_retrieved_edges_to_response
 
-        bind_retrieved_edges_to_response(
-            user_id,
-            outcome.receipt.final_message.message_id,
-            edge_ids=retrieved_edge_ids,
-        )
-    except Exception as attribution_error:
-        logging.debug("Could not bind memory provenance: %s", attribution_error)
+            bind_retrieved_edges_to_response(
+                user_id,
+                outcome.receipt.final_message.message_id,
+                edge_ids=retrieved_edge_ids,
+            )
+        except Exception as attribution_error:
+            logging.debug("Could not bind memory provenance: %s", attribution_error)
 
     if reply_with_voice or outcome.voice_requested:
         from app.voice_engine import fire_voice_reply
@@ -848,69 +865,70 @@ async def _complete_regular_chat_response(
             require_ltm=memory_context_used,
         )
 
-    usage = terminal.usage if isinstance(terminal, StreamCompleted) else None
-    if usage is not None and usage.total is not None:
-        new_token_count = usage.total
-    else:
-        from app.prompt_registry import estimate_tokens_cyrillic
+    if private_turn:
+        usage = terminal.usage if isinstance(terminal, StreamCompleted) else None
+        if usage is not None and usage.total is not None:
+            new_token_count = usage.total
+        else:
+            from app.prompt_registry import estimate_tokens_cyrillic
 
-        new_token_count = estimate_tokens_cyrillic(response_text)
+            new_token_count = estimate_tokens_cyrillic(response_text)
 
-    if not still_owned():
-        return
+        if not still_owned():
+            return
 
-    chat_state.history.append({"role": "model", "parts": [response_text]})
-    if logical_request is not None:
-        logical_request.history_start = len(chat_state.history) - 2
-    chat_state.token_count = new_token_count
-    await update_user_chat(
-        user_id,
-        chat_state,
-        rewrite_history=assembled.was_truncated or replace_retry_history,
-        expected_epoch=request_epoch,
-    )
+        chat_state.history.append({"role": "model", "parts": [response_text]})
+        if logical_request is not None:
+            logical_request.history_start = len(chat_state.history) - 2
+        chat_state.token_count = new_token_count
+        await update_user_chat(
+            user_id,
+            chat_state,
+            rewrite_history=assembled.was_truncated or replace_retry_history,
+            expected_epoch=request_epoch,
+        )
 
-    if pending_llm_summary is not None:
-        dropped_messages, expected_local_summary = pending_llm_summary
-        summary_epoch = request_epoch
+        if pending_llm_summary is not None:
+            dropped_messages, expected_local_summary = pending_llm_summary
+            summary_epoch = request_epoch
 
-        async def _store_llm_summary(summary: str) -> None:
-            from app.repos.chats import replace_context_summary
+            async def _store_llm_summary(summary: str) -> None:
+                from app.repos.chats import replace_context_summary
 
-            persisted = await replace_context_summary(
-                user_id,
-                expected_summary=expected_local_summary,
-                new_summary=summary,
+                persisted = await replace_context_summary(
+                    user_id,
+                    expected_summary=expected_local_summary,
+                    new_summary=summary,
+                    expected_epoch=summary_epoch,
+                )
+                if persisted:
+                    logging.info("LLM summary persisted for user %s", user_id)
+                else:
+                    logging.info("Discarded stale LLM summary for user %s", user_id)
+
+            schedule_llm_summarization(
+                user_id=user_id,
+                dropped_messages=dropped_messages,
+                existing_summary=existing_summary,
+                callback=_store_llm_summary,
                 expected_epoch=summary_epoch,
             )
-            if persisted:
-                logging.info("LLM summary persisted for user %s", user_id)
-            else:
-                logging.info("Discarded stale LLM summary for user %s", user_id)
 
-        schedule_llm_summarization(
-            user_id=user_id,
-            dropped_messages=dropped_messages,
-            existing_summary=existing_summary,
-            callback=_store_llm_summary,
-            expected_epoch=summary_epoch,
-        )
+        from app.repos.memory_consent import capture_epoch
 
-    from app.repos.memory_consent import capture_epoch
-
-    memory_epoch = capture_epoch(chat_state)
-    if (
-        capture_text_memory
-        and memory_epoch is not None
-        and (logical_request is None or not logical_request.memory_scheduled)
-    ):
-        if logical_request is not None:
-            logical_request.memory_scheduled = True
-        _store_memory_in_background(
-            user_id,
-            user_message,
-            expected_epoch=memory_epoch,
-        )
+        memory_epoch = capture_epoch(chat_state)
+        if (
+            capture_text_memory
+            and memory_epoch is not None
+            and (logical_request is None or not logical_request.memory_scheduled)
+        ):
+            if logical_request is not None:
+                logical_request.memory_scheduled = True
+            _store_memory_in_background(
+                user_id,
+                user_message,
+                expected_epoch=memory_epoch,
+            )
 
     try:
         from app.model_selector import select_model

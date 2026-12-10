@@ -133,7 +133,7 @@ async def test_openai_profile_replaces_saved_gemini_model_and_ignores_user_reaso
     )
     exact = AsyncMock(return_value=({"api_key": "test-openai", "key_hash": "hash"}, model, "direct"))
     monkeypatch.setattr("app.agent_use_cases.AgentRequestUseCase.resolve_exact_ai_request", exact)
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(model="gemini-previous-user-choice", ltm_enabled=False, thinking_level=reasoning)
@@ -166,7 +166,7 @@ async def test_base_provider_routes_inherited_chat_without_overwriting_choice(
     expected = "cat/selected-test" if credentials and not custom else selected
     resolver = mock_boundaries["resolve"]
     resolver.return_value = ({"api_key": "synthetic", "key_hash": "safe"}, expected, "direct")
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(model=selected, ltm_enabled=False)
     async with runtime_settings_scope(SettingsSnapshot(42, {"live_route:base_provider": "freetheai"})):
@@ -200,7 +200,7 @@ async def test_external_chat_memory_recall_uses_separate_gemini_embedding_key(mo
     monkeypatch.setattr("app.repos.keys.get_available_gemini_key", embedding)
     inject = AsyncMock(side_effect=lambda **kwargs: (kwargs["system_instruction"], {}))
     monkeypatch.setattr("app.context.compression.inject_memory_layers", inject)
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     await _handle_regular_chat(
@@ -217,7 +217,7 @@ async def test_successful_chat_response_appended_to_history(mock_boundaries):
     Level: Unit.
     """
     user_id = 123
-    placeholder = make_telegram_message(user_id=user_id)
+    placeholder = make_telegram_message(user_id=user_id, chat_id=user_id)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
 
@@ -257,7 +257,7 @@ async def test_chat_completion_credits_only_a_visible_user_model_response(mock_b
         mock_boundaries["delivery"].stream.return_value = FailedDelivery(
             error_code=ErrorCode.EMPTY_RESPONSE, displayed_text="No response", receipt=_receipt()
         )
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
 
@@ -278,7 +278,7 @@ async def test_chat_completion_credits_only_a_visible_user_model_response(mock_b
 @pytest.mark.asyncio
 async def test_chat_keeps_private_lease_through_post_stream_side_effects(mock_boundaries):
     """Derived private output must remain leased through voice and persistence."""
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(ltm_enabled=False)
@@ -337,7 +337,7 @@ async def test_chat_keeps_private_lease_through_post_stream_side_effects(mock_bo
 @pytest.mark.asyncio
 async def test_custom_current_user_parts_persist_one_text_turn_without_binary_media(mock_boundaries):
     """Voice/image confirmation must not duplicate turns or persist raw media bytes."""
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(history=[])
@@ -363,9 +363,9 @@ async def test_auto_routed_voice_passes_one_marked_text_turn_to_chat_pipeline():
     from app.handlers.msg_voice import _auto_route_to_chat
     from app.i18n import t
 
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.edit_text = AsyncMock()
-    new_placeholder = make_telegram_message(user_id=123)
+    new_placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.reply_text = AsyncMock(return_value=new_placeholder)
     chat_state = make_chat_state(ltm_enabled=False)
 
@@ -395,7 +395,7 @@ async def test_auto_routed_voice_passes_one_marked_text_turn_to_chat_pipeline():
 
 @pytest.mark.asyncio
 async def test_synthetic_summary_is_not_persisted_as_chat_history(mock_boundaries):
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(
@@ -419,7 +419,7 @@ async def test_synthetic_summary_is_not_persisted_as_chat_history(mock_boundarie
 
 @pytest.mark.asyncio
 async def test_ltm_disabled_does_not_submit_automatic_capture(mock_boundaries):
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(ltm_enabled=False)
@@ -437,7 +437,7 @@ async def test_ltm_disabled_does_not_submit_automatic_capture(mock_boundaries):
 
 @pytest.mark.asyncio
 async def test_media_route_can_disable_duplicate_text_capture(mock_boundaries):
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(ltm_enabled=True)
@@ -457,7 +457,7 @@ async def test_media_route_can_disable_duplicate_text_capture(mock_boundaries):
 @pytest.mark.asyncio
 async def test_retrieved_edges_are_bound_explicitly_across_child_task(mock_boundaries):
     """Retrieval runs under gather(), so task-local provenance must be returned explicitly."""
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(ltm_enabled=True)
@@ -483,7 +483,7 @@ async def test_retrieved_edges_are_bound_explicitly_across_child_task(mock_bound
 @pytest.mark.asyncio
 async def test_streamed_chat_delegates_complete_keyboard_to_delivery(mock_boundaries):
     """Delivery owns the final keyboard so a long-read row cannot be overwritten."""
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     chat_state = make_chat_state(history=[{"role": "user", "parts": ["Hi"]}])
@@ -537,7 +537,7 @@ def test_chat_response_markup_preserves_all_dynamic_actions():
 @pytest.mark.asyncio
 async def test_interrupted_chat_delegates_recovery_keyboard_to_stream(mock_boundaries):
     """Recovery actions must be merged by the stream instead of replacing Reader."""
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.reply_to_message = None
     placeholder.get_bot = MagicMock(return_value=None)
@@ -578,7 +578,7 @@ async def test_exhausted_limits_shows_error_message(mock_boundaries):
     Level: Unit.
     """
     user_id = 123
-    placeholder = make_telegram_message(user_id=user_id)
+    placeholder = make_telegram_message(user_id=user_id, chat_id=user_id)
     chat_state = make_chat_state()
 
     mock_boundaries["resolve"].return_value = (None, None, "all_exhausted")
@@ -595,7 +595,7 @@ async def test_exhausted_limits_shows_error_message(mock_boundaries):
 async def test_admin_chat_plan_bypasses_exhausted_legacy_preflight(mock_boundaries):
     from app.process_policies import ResolvedPolicy
 
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     state = make_chat_state()
@@ -620,7 +620,7 @@ async def test_model_exhausted_prompts_fallback_confirmation(mock_boundaries):
     Level: Unit.
     """
     user_id = 123
-    placeholder = make_telegram_message(user_id=user_id)
+    placeholder = make_telegram_message(user_id=user_id, chat_id=user_id)
     chat_state = make_chat_state()
     mock_boundaries["resolve"].return_value = (
         {"api_key": "fixed_key"},
@@ -644,7 +644,7 @@ async def test_empty_response_rolls_back_history(mock_boundaries):
     Level: Unit.
     """
     user_id = 123
-    placeholder = make_telegram_message(user_id=user_id)
+    placeholder = make_telegram_message(user_id=user_id, chat_id=user_id)
 
     chat_state = make_chat_state(
         history=[
@@ -672,7 +672,7 @@ async def test_empty_response_rolls_back_history(mock_boundaries):
 
 @pytest.mark.asyncio
 async def test_failed_truncated_request_rolls_back_summary_and_does_not_schedule_llm(mock_boundaries):
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.get_bot = MagicMock(return_value=None)
     original_history = [
         {"role": "user", "parts": ["Old question"]},
@@ -712,7 +712,7 @@ async def test_failed_truncated_request_rolls_back_summary_and_does_not_schedule
 
 @pytest.mark.asyncio
 async def test_successful_async_summary_uses_context_only_compare_and_swap(mock_boundaries):
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.get_bot = MagicMock(return_value=None)
     dropped = [{"role": "user", "parts": ["Old question"]}]
     chat_state = make_chat_state(history=list(dropped), ltm_enabled=False)
@@ -774,7 +774,7 @@ async def test_graph_triples_do_not_shadow_translation_function(mock_boundaries)
     """
     user_id = 456
     user_message = "Напомни-ка, как зовут мою жену?"
-    placeholder = make_telegram_message(user_id=user_id)
+    placeholder = make_telegram_message(user_id=user_id, chat_id=user_id)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
 
@@ -815,3 +815,23 @@ async def test_graph_triples_do_not_shadow_translation_function(mock_boundaries)
     assert saved_state.history[-1]["role"] == "model", (
         "Expected model response in history; crash before buttons would leave no model turn"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner", "room", "topic"), [(124, -100, 7), (123, -101, 7), (123, -100, 8), (123, 123, None)])
+async def test_shared_turn_cannot_be_rerouted_to_a_different_recipient(monkeypatch, owner, room, topic):
+    from app.handlers import ai_chat
+    from app.repos.chats import SharedTurnState
+
+    original = SharedTurnState([], "synthetic", 0, False, None, audience=(-100, 7), participant_id=123)
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=room, type="private" if room > 0 else "supergroup"),
+        message_thread_id=topic,
+        edit_text=AsyncMock(),
+    )
+    monkeypatch.setattr(ai_chat, "_retire_placeholder_notice", AsyncMock())
+    generation = AsyncMock(side_effect=AssertionError("the mismatched turn must be refused before admission"))
+    monkeypatch.setattr(ai_chat, "ensure_chat_generation", generation)
+    await ai_chat._handle_regular_chat(message, owner, "ordinary question", original)
+    generation.assert_not_awaited()
+    message.edit_text.assert_awaited_once()

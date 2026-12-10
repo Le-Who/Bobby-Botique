@@ -70,10 +70,10 @@ class TelegramMessageDouble:
 
     def __init__(self, *, send_mode="complete", lease_is_active=lambda: True):
         self.message_id = 501
-        self.chat_id = 456
+        self.chat_id = 123
         self.message_thread_id = None
         self.reply_to_message = None
-        self.chat = SimpleNamespace(id=456, type="private")
+        self.chat = SimpleNamespace(id=123, type="private")
         self.visible = {}
         self.sends = []
         self.second_chunk_entered = asyncio.Event()

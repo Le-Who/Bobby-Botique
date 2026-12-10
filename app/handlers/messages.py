@@ -31,6 +31,7 @@ from telegram.ext import (
 
 from app import state
 from app.config import settings
+from app.handlers.chat_audience import shared_audience
 from app.handlers.msg_document import handle_document, handle_document_mode_interaction
 from app.handlers.msg_media import (
     process_media_group_update,
@@ -618,7 +619,7 @@ async def _handle_request(
         try:
             from app.state import set_last_sent_message
 
-            if effective_msg.text:
+            if effective_msg.text and shared_audience(effective_msg, user_id) is None:
                 set_last_sent_message(user_id, effective_msg.text)
         except Exception:
             logging.exception("Error saving last sent message text")
@@ -642,7 +643,7 @@ async def _handle_request(
 
         from app.handlers.msg_speech import handle_speech_request, speech_request_for_message
 
-        if effective_msg.text and message_text:
+        if effective_msg.text and message_text and shared_audience(effective_msg, user_id) is None:
             state.set_last_sent_message(user_id, message_text)
 
         if effective_msg.text and not is_photo:
@@ -819,7 +820,8 @@ async def _handle_request(
                             )
                         except Exception as tts_err:
                             logging.debug("Direct intent TTS skipped: %s", tts_err)
-                    state.set_last_sent_message(user_id, message_text)
+                    if shared_audience(effective_msg, user_id) is None:
+                        state.set_last_sent_message(user_id, message_text)
                     logging.info("Intent direct routing handled for user %s", user_id)
                     elapsed = api_logger.log_response("telegram", start_time, method="handle_message")
                     await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=user_id)
@@ -1035,7 +1037,8 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
             placeholder_message = await edited_msg.reply_text(t("msg.rethinking"))
 
         _bind_request_response(user_id, placeholder_message.message_id, chat_id)
-        state.set_last_sent_message(user_id, new_text)
+        if shared_audience(edited_msg, user_id) is None:
+            state.set_last_sent_message(user_id, new_text)
 
         done_event = asyncio.Event()
         register_heartbeat(placeholder_message.message_id, done_event, update.effective_chat)

@@ -40,6 +40,7 @@ from app.handlers.ai_search import (  # noqa: F401
     _handle_qna_search,
     _handle_research_agent,
 )
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.repos.chats import get_user_chat
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
@@ -64,14 +65,20 @@ async def process_long_request(
         _inplace_override = context.user_data.get("_edited_text_override") if context.user_data else None
         if text_override is not None:
             text = text_override
-        elif _inplace_override is not None:
+        elif _inplace_override is not None and shared_audience(effective_msg, user_id) is None:
             text = _inplace_override
         elif effective_msg:
             text = effective_msg.text or effective_msg.caption or ""
         else:
             text = ""
 
-        chat_state = await get_user_chat(user_id)
+        # Regular group text is a separate audience, not the sender's personal DM.
+        ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
+        chat_state = (
+            await state_for_turn(user_id, effective_msg, get_user_chat)
+            if ordinary_text
+            else await get_user_chat(user_id)
+        )
 
         is_ultra_heavy = (
             text.startswith(("?", "??"))
@@ -148,6 +155,7 @@ async def process_long_request(
                     text,
                     chat_state,
                     reply_with_voice=reply_with_voice,
+                    user_parts=shared_reply_parts(effective_msg, user_id, text),
                     is_forward_batch=forwarded_photos is not None,
                 )
 
