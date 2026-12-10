@@ -86,3 +86,8 @@ def test_terminal_or_fallback_event_cancels_the_pending_capture_before_late_reso
 @pytest.mark.parametrize("phase", ["permission", "worklet"])
 def test_fallback_cancels_pending_capture_when_startup_settings_arrive_after_navigation(phase):
     _run_lifecycle(f"terminal_pending_{phase}", "connect_failed", defer_settings=True)
+
+
+@pytest.mark.parametrize("scenario", ["two_tabs", "local", "pending"])
+def test_live_settings_save_sends_only_changes_made_in_that_sheet(scenario):
+    _run_browser_probe("live_settings_save_probe.cjs", {"scenario": scenario})

@@ -497,7 +497,8 @@ let sessionEndedIntentionally = false;
 let reconnectTimer = null;
 let liveFatalState = null;
 let plannedReconnect = false;
-let liveSettings = { live_connection_mode: 'standard', live_voice_name: 'Rasalgethi', live_thinking_level: 'low', live_turn_mode: localStorage.getItem('liveTurnMode') === 'manual' ? 'manual' : 'automatic' };
+const savedTurnMode = () => localStorage.getItem('liveTurnMode') === 'manual' ? 'manual' : 'automatic';
+let liveSettings = { live_connection_mode: 'standard', live_voice_name: 'Rasalgethi', live_thinking_level: 'low', live_turn_mode: savedTurnMode() };
 let draftLiveSettings = { ...liveSettings };
 let liveConnectionModes = [];
 let liveVoiceOptions = [];
@@ -691,31 +692,30 @@ function requestSettingsReconnect() {
   connectWS();
 }
 
+function liveSettingsDelta(initial, current) {
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== initial[key]));
+}
+
 async function saveLiveSettings() {
-  const changed =
-    draftLiveSettings.live_connection_mode !== liveSettings.live_connection_mode ||
-    draftLiveSettings.live_voice_name !== liveSettings.live_voice_name ||
-    draftLiveSettings.live_thinking_level !== liveSettings.live_thinking_level ||
-    draftLiveSettings.live_turn_mode !== liveSettings.live_turn_mode;
-  if (!changed) {
+  const form = draftLiveSettings;
+  const submitted = { ...form };
+  const { live_turn_mode: turnMode, ...changes } = liveSettingsDelta(liveSettings, submitted);
+  const needsServer = Object.keys(changes).length > 0;
+  if (!needsServer && turnMode === undefined) {
     closeLiveSettingsSheet();
     return;
   }
 
   liveSettingsSaveBtn.disabled = true;
   try {
-    const payload = await api('/live-settings', {
-      method: 'PATCH',
-      body: JSON.stringify(draftLiveSettings)
-    });
-    liveSettings = {
-      live_connection_mode: payload.live_settings?.live_connection_mode || draftLiveSettings.live_connection_mode,
-      live_voice_name: payload.live_settings?.live_voice_name || draftLiveSettings.live_voice_name,
-      live_thinking_level: payload.live_settings?.live_thinking_level || draftLiveSettings.live_thinking_level,
-      live_turn_mode: draftLiveSettings.live_turn_mode
-    };
-    localStorage.setItem('liveTurnMode', liveSettings.live_turn_mode);
-    draftLiveSettings = { ...liveSettings };
+    const payload = needsServer
+      ? await api('/live-settings', { method: 'PATCH', body: JSON.stringify(changes) })
+      : {};
+    const sameForm = draftLiveSettings === form;
+    const pending = liveSettingsDelta(sameForm ? submitted : liveSettings, draftLiveSettings);
+    if (turnMode !== undefined) localStorage.setItem('liveTurnMode', turnMode);
+    liveSettings = { ...liveSettings, ...changes, ...payload.live_settings, live_turn_mode: savedTurnMode() };
+    draftLiveSettings = { ...liveSettings, ...pending };
     sessionConnectionModeOverride = null;
     pendingModeFallback = null;
     pendingModeFallbackMessage = '';
@@ -725,7 +725,7 @@ async function saveLiveSettings() {
     sessionStorage.removeItem('liveResumptionToken');
     renderSettingsSummary();
     renderLiveSettingOptions();
-    closeLiveSettingsSheet();
+    if (sameForm && !Object.keys(pending).length) closeLiveSettingsSheet();
     requestSettingsReconnect();
   } catch (err) {
     showError('Не удалось сохранить настройки live');
