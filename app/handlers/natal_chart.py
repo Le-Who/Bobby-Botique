@@ -5,7 +5,9 @@ import logging
 import os
 import re
 from calendar import monthrange
+from collections.abc import Iterable
 from datetime import date
+from itertools import batched
 from pathlib import Path
 from typing import Any, Final
 
@@ -997,17 +999,27 @@ def _natal_reports_enabled_for_handler() -> bool:
     return bool(getattr(settings, "NATAL_REPORTS_ENABLED", False))
 
 
-def _mode_keyboard() -> InlineKeyboardMarkup:
-    webapp_url = _natal_form_webapp_url()
-    rows: list[list[InlineKeyboardButton]] = []
-    if webapp_url:
-        rows.append([InlineKeyboardButton("Заполнить в приложении", web_app=WebAppInfo(url=webapp_url))])
-    rows.extend(
-        [
-            [InlineKeyboardButton("Заполнить пошагово", callback_data="natal_mode:step")],
-            [InlineKeyboardButton("Отмена", callback_data="natal_mode:cancel")],
-        ]
+def _choice_rows(
+    prefix: str,
+    choices: Iterable[tuple[str | int, str]],
+    width: int,
+    *,
+    selected: object = None,
+) -> list[list[InlineKeyboardButton]]:
+    buttons = (
+        InlineKeyboardButton(
+            f"[{label}]" if selected is not None and selected == key else label, callback_data=f"{prefix}:{key}"
+        )
+        for key, label in choices
     )
+    return [list(row) for row in batched(buttons, width, strict=False)]
+
+
+def _mode_keyboard() -> InlineKeyboardMarkup:
+    rows = _choice_rows("natal_mode", (("step", "Заполнить пошагово"), ("cancel", "Отмена")), 1)
+    webapp_url = _natal_form_webapp_url()
+    if webapp_url:
+        rows.insert(0, [InlineKeyboardButton("Заполнить в приложении", web_app=WebAppInfo(url=webapp_url))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1029,29 +1041,12 @@ def _webapp_base_url() -> str:
 
 
 def _confirm_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("Построить", callback_data="natal_confirm:yes"),
-                InlineKeyboardButton("Отмена", callback_data="natal_confirm:cancel"),
-            ]
-        ]
-    )
+    return InlineKeyboardMarkup(_choice_rows("natal_confirm", (("yes", "Построить"), ("cancel", "Отмена")), 2))
 
 
 def _time_precision_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("Точное", callback_data="natal_time_precision:exact"),
-                InlineKeyboardButton("Примерное", callback_data="natal_time_precision:approximate"),
-            ],
-            [
-                InlineKeyboardButton("Диапазон", callback_data="natal_time_precision:range"),
-                InlineKeyboardButton("Не знаю", callback_data="natal_time_precision:unknown"),
-            ],
-        ]
-    )
+    choices = (("exact", "Точное"), ("approximate", "Примерное"), ("range", "Диапазон"), ("unknown", "Не знаю"))
+    return InlineKeyboardMarkup(_choice_rows("natal_time_precision", choices, 2))
 
 
 async def _show_time_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1067,33 +1062,25 @@ async def _show_time_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 def _time_picker_keyboard(user_data: dict) -> InlineKeyboardMarkup:
-    view = str(user_data.get("natal_time_picker_view") or "hour")
-    if view not in {"hour", "minute"}:
-        view = "hour"
+    view = "minute" if str(user_data.get("natal_time_picker_view") or "hour") == "minute" else "hour"
     rows: list[list[InlineKeyboardButton]] = []
-    precision = user_data.get("natal_time_precision")
-    if precision == TimePrecision.RANGE:
+    if user_data.get("natal_time_precision") == TimePrecision.RANGE:
         target = _time_range_target(user_data)
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    _time_target_label("start", "С", target, user_data), callback_data="natal_time:target:start"
-                ),
-                InlineKeyboardButton(
-                    _time_target_label("end", "До", target, user_data), callback_data="natal_time:target:end"
-                ),
-            ]
+        targets = (
+            (key, _time_target_label(key, label, target, user_data)) for key, label in (("start", "С"), ("end", "До"))
         )
-    rows.append(
-        [
-            InlineKeyboardButton(_time_view_label("hour", "Час", view), callback_data="natal_time:view:hour"),
-            InlineKeyboardButton(_time_view_label("minute", "Минуты", view), callback_data="natal_time:view:minute"),
-        ]
-    )
+        rows.extend(_choice_rows("natal_time:target", targets, 2))
+    headers = ((key, f">{label}" if key == view else label) for key, label in (("hour", "Час"), ("minute", "Минуты")))
+    rows.extend(_choice_rows("natal_time:view", headers, 2))
     if view == "minute":
-        rows.extend(_time_minute_rows(user_data))
+        start = 30 if user_data.get("natal_time_minute_page") == 30 else 0
+        values = range(start, start + 30)
     else:
-        rows.extend(_time_hour_rows(user_data))
+        values = range(24)
+    choices = ((n, f"{n:02d}") for n in values)
+    rows.extend(_choice_rows(f"natal_time:{view}", choices, 6, selected=_selected_time_part(user_data, view)))
+    if view == "minute":
+        rows.extend(_choice_rows("natal_time:minute_page", ((0, "00-29"), (30, "30-59")), 2))
     time_value = _selected_time_value_from_picker(user_data)
     if time_value:
         rows.append([InlineKeyboardButton(f"Далее: {time_value}", callback_data="natal_time:done")])
@@ -1102,48 +1089,10 @@ def _time_picker_keyboard(user_data: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def _time_view_label(part: str, label: str, view: str) -> str:
-    return f">{label}" if view == part else label
-
-
 def _time_target_label(target: str, label: str, selected: str, user_data: dict) -> str:
     prefix = ">" if target == selected else ""
     value = _time_range_part_value(user_data, target) or "--:--"
     return f"{prefix}{label}: {value}"
-
-
-def _time_hour_rows(user_data: dict) -> list[list[InlineKeyboardButton]]:
-    selected = _selected_time_part(user_data, "hour")
-    buttons = [
-        InlineKeyboardButton(
-            f"[{hour:02d}]" if selected == hour else f"{hour:02d}",
-            callback_data=f"natal_time:hour:{hour}",
-        )
-        for hour in range(24)
-    ]
-    return _button_rows(buttons, 6)
-
-
-def _time_minute_rows(user_data: dict) -> list[list[InlineKeyboardButton]]:
-    page = user_data.get("natal_time_minute_page")
-    start = 30 if page == 30 else 0
-    end = start + 29
-    selected = _selected_time_part(user_data, "minute")
-    buttons = [
-        InlineKeyboardButton(
-            f"[{minute:02d}]" if selected == minute else f"{minute:02d}",
-            callback_data=f"natal_time:minute:{minute}",
-        )
-        for minute in range(start, end + 1)
-    ]
-    rows = _button_rows(buttons, 6)
-    rows.append(
-        [
-            InlineKeyboardButton("00-29", callback_data="natal_time:minute_page:0"),
-            InlineKeyboardButton("30-59", callback_data="natal_time:minute_page:30"),
-        ]
-    )
-    return rows
 
 
 def _set_time_picker_part(user_data: dict, part: str, value: int | None) -> None:
@@ -1207,19 +1156,8 @@ def _time_to_minutes(value: str) -> int:
 
 
 def _focus_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("Общий", callback_data="natal_focus:general"),
-                InlineKeyboardButton("Отношения", callback_data="natal_focus:relationships"),
-            ],
-            [
-                InlineKeyboardButton("Карьера", callback_data="natal_focus:career"),
-                InlineKeyboardButton("Психология", callback_data="natal_focus:psychology"),
-            ],
-            [InlineKeyboardButton("Кратко", callback_data="natal_focus:brief")],
-        ]
-    )
+    choices = ((key, label.capitalize()) for key, label in _FOCUS_LABELS.items())
+    return InlineKeyboardMarkup(_choice_rows("natal_focus", choices, 2))
 
 
 async def _show_date_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1238,37 +1176,27 @@ def _date_picker_keyboard(user_data: dict) -> InlineKeyboardMarkup:
     view = str(user_data.get("natal_date_picker_view") or _next_missing_date_part(user_data))
     if view not in {"day", "month", "year"}:
         view = "day"
-
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(_date_part_label("day", "День", user_data, view), callback_data="natal_date:view:day"),
-            InlineKeyboardButton(
-                _date_part_label("month", "Месяц", user_data, view), callback_data="natal_date:view:month"
-            ),
-            InlineKeyboardButton(
-                _date_part_label("year", "Год", user_data, view), callback_data="natal_date:view:year"
-            ),
-        ]
-    ]
-    if view == "month":
-        rows.extend(_date_picker_month_rows(user_data))
-    elif view == "year":
+    parts = (("day", "День"), ("month", "Месяц"), ("year", "Год"))
+    rows = _choice_rows(
+        "natal_date:view", ((key, _date_part_label(key, label, user_data, view)) for key, label in parts), 3
+    )
+    if view == "year":
         rows.extend(_date_picker_year_rows(user_data))
+    elif view == "month":
+        rows.extend(
+            _choice_rows(
+                "natal_date:month", _RU_MONTHS_NOMINATIVE.items(), 3, selected=user_data.get("natal_date_month")
+            )
+        )
     else:
-        rows.extend(_date_picker_day_rows(user_data))
-
+        days = ((day, str(day)) for day in range(1, _max_selectable_day(user_data) + 1))
+        rows.extend(_choice_rows("natal_date:day", days, 7, selected=user_data.get("natal_date_day")))
     selected = _selected_date_from_picker(user_data)
     if selected is None:
         rows.append([InlineKeyboardButton("Выберите день, месяц и год", callback_data="natal_date:noop")])
     else:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"Далее: {_format_birth_date_for_confirmation(selected.isoformat())}",
-                    callback_data="natal_date:done",
-                )
-            ]
-        )
+        label = _format_birth_date_for_confirmation(selected.isoformat())
+        rows.append([InlineKeyboardButton(f"Далее: {label}", callback_data="natal_date:done")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1284,67 +1212,21 @@ def _date_part_label(part: str, label: str, user_data: dict, view: str) -> str:
     return f"{prefix}{label}: {value or '-'}"
 
 
-def _date_picker_day_rows(user_data: dict) -> list[list[InlineKeyboardButton]]:
-    max_day = _max_selectable_day(user_data)
-    selected_day = user_data.get("natal_date_day")
-    buttons = [
-        InlineKeyboardButton(
-            f"[{day}]" if selected_day == day else str(day),
-            callback_data=f"natal_date:day:{day}",
-        )
-        for day in range(1, max_day + 1)
-    ]
-    return _button_rows(buttons, 7)
-
-
-def _date_picker_month_rows(user_data: dict) -> list[list[InlineKeyboardButton]]:
-    selected_month = user_data.get("natal_date_month")
-    buttons = [
-        InlineKeyboardButton(
-            f"[{label}]" if selected_month == month else label,
-            callback_data=f"natal_date:month:{month}",
-        )
-        for month, label in _RU_MONTHS_NOMINATIVE.items()
-    ]
-    return _button_rows(buttons, 3)
-
-
 def _date_picker_year_rows(user_data: dict) -> list[list[InlineKeyboardButton]]:
     start = _year_page_start(user_data.get("natal_date_year_page"))
     end = min(start + _DATE_PICKER_YEAR_PAGE_SIZE - 1, _date_picker_year_max())
-    selected_year = user_data.get("natal_date_year")
-    buttons = [
-        InlineKeyboardButton(
-            f"[{year}]" if selected_year == year else str(year),
-            callback_data=f"natal_date:year:{year}",
-        )
-        for year in range(start, end + 1)
-    ]
-    rows = _button_rows(buttons, 5)
-    nav: list[InlineKeyboardButton] = []
+    years = ((year, str(year)) for year in range(start, end + 1))
+    rows = _choice_rows("natal_date:year", years, 5, selected=user_data.get("natal_date_year"))
+    pages = []
     if start > _DATE_PICKER_YEAR_MIN:
         prev_start = max(_DATE_PICKER_YEAR_MIN, start - _DATE_PICKER_YEAR_PAGE_SIZE)
-        nav.append(
-            InlineKeyboardButton(
-                f"< {prev_start}-{prev_start + _DATE_PICKER_YEAR_PAGE_SIZE - 1}",
-                callback_data=f"natal_date:year_page:{prev_start}",
-            )
-        )
+        pages.append((prev_start, f"< {prev_start}-{prev_start + _DATE_PICKER_YEAR_PAGE_SIZE - 1}"))
     if end < _date_picker_year_max():
         next_start = start + _DATE_PICKER_YEAR_PAGE_SIZE
-        nav.append(
-            InlineKeyboardButton(
-                f"{next_start}-{min(next_start + _DATE_PICKER_YEAR_PAGE_SIZE - 1, _date_picker_year_max())} >",
-                callback_data=f"natal_date:year_page:{next_start}",
-            )
-        )
-    if nav:
-        rows.append(nav)
+        next_end = min(next_start + _DATE_PICKER_YEAR_PAGE_SIZE - 1, _date_picker_year_max())
+        pages.append((next_start, f"{next_start}-{next_end} >"))
+    rows.extend(_choice_rows("natal_date:year_page", pages, 2))
     return rows
-
-
-def _button_rows(buttons: list[InlineKeyboardButton], size: int) -> list[list[InlineKeyboardButton]]:
-    return [buttons[index : index + size] for index in range(0, len(buttons), size)]
 
 
 def _year_page_start(value: object) -> int:
@@ -1443,22 +1325,13 @@ def _input_keyboard(target: str) -> InlineKeyboardMarkup:
 
 
 def _country_keyboard(countries: list[CountryRecord]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton(country.display_name, callback_data=f"natal_country:{country.code}")]
-            for country in countries
-        ]
-    )
+    return InlineKeyboardMarkup(_choice_rows("natal_country", ((c.code, c.display_name) for c in countries), 1))
 
 
 def _city_keyboard(cities: list[CityRecord]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton(_city_button_text(city), callback_data=f"natal_place:{city.geoname_id}")]
-            for city in cities
-        ]
-        + [[InlineKeyboardButton("Нет в списке", callback_data="natal_place_missing")]]
-    )
+    rows = _choice_rows("natal_place", ((c.geoname_id, _city_button_text(c)) for c in cities), 1)
+    rows.append([InlineKeyboardButton("Нет в списке", callback_data="natal_place_missing")])
+    return InlineKeyboardMarkup(rows)
 
 
 def _city_button_text(city: CityRecord) -> str:
