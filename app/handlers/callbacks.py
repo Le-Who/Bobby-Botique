@@ -196,8 +196,6 @@ def register(application: Application) -> None:
         CallbackQueryHandler(role_rename_cancel_callback, pattern=r"^role_rename_cancel(?::[a-f0-9]{16})?$")
     )
 
-    application.add_handler(CallbackQueryHandler(_noop_callback, pattern="^noop$"))
-
     application.add_handler(CallbackQueryHandler(conv_rename_callback, pattern="^conv_rename$"))
     application.add_handler(CallbackQueryHandler(conv_rename_ask_callback, pattern="^conv_rename_ask:"))
     application.add_handler(

@@ -70,7 +70,7 @@ async def registered(monkeypatch):
         await app.shutdown()
 
 
-@pytest.mark.parametrize("action", ["fresh", "expired", "noop"])
+@pytest.mark.parametrize("action", ["fresh", "expired", "noop", "feedback_noop"])
 async def test_inline_click_has_one_nonblocking_owner(registered, monkeypatch, action):
     app, wire = registered
     monkeypatch.setattr(inline, "_retry_store", {})
@@ -78,19 +78,25 @@ async def test_inline_click_has_one_nonblocking_owner(registered, monkeypatch, a
     queue = Mock(side_effect=lambda coro: coro.close())
     monkeypatch.setattr(inline, "_generate_and_edit_inline", generation)
     monkeypatch.setattr("app.utils.background_tasks.get_task_manager", lambda: SimpleNamespace(submit=queue))
-    data = "inline_noop"
-    if action != "noop":
+    no_op = action in {"noop", "feedback_noop"}
+    data = "noop" if action == "feedback_noop" else "inline_noop"
+    if not no_op:
         token = inline._store_retry_params("sample", "formal", 7)
         if action == "expired":
             inline._retry_store[token]["ts"] -= inline._RETRY_TTL_S + 1
         data = f"inl_retry:{token}"
+    target = (
+        {"message": {"message_id": 51, "date": 1, "chat": {"id": 7, "type": "private"}}}
+        if action == "feedback_noop"
+        else {"inline_message_id": "inline-one"}
+    )
     update = Update.de_json(
         {
             "update_id": 1,
             "callback_query": {
                 "id": "click",
                 "chat_instance": "fixture",
-                "inline_message_id": "inline-one",
+                **target,
                 "from": {"id": 7, "is_bot": False, "first_name": "Test", "language_code": "ru"},
                 "data": data,
             },
@@ -107,12 +113,10 @@ async def test_inline_click_has_one_nonblocking_owner(registered, monkeypatch, a
         await handled
     await app.stop()
 
-    assert [name for name, _ in wire.calls] == ["answerCallbackQuery"] + (
-        [] if action == "noop" else ["editMessageText"]
-    )
+    assert [name for name, _ in wire.calls] == ["answerCallbackQuery"] + ([] if no_op else ["editMessageText"])
     assert nonblocking, "Telegram acknowledgement must not block the update dispatcher"
     assert wire.calls[0][1]["callback_query_id"] == "click"
-    if action != "noop":
+    if not no_op:
         edit = wire.calls[1][1]
         assert edit["inline_message_id"] == "inline-one"
         assert edit["text"] == (
