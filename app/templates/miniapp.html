@@ -483,12 +483,12 @@ body {
 
     <div class="setting-row">
       <div><div class="setting-label">Долгосрочная память</div></div>
-      <label class="toggle"><input type="checkbox" id="s-ltm" aria-label="Долгосрочная память" onchange="markDirty()"><span class="toggle-track"></span></label>
+      <label class="toggle"><input type="checkbox" id="s-ltm" aria-label="Долгосрочная память" onchange="markDirty('ltm_enabled',this.checked)"><span class="toggle-track"></span></label>
     </div>
 
     <div class="setting-row">
       <div><div class="setting-label">Веб-поиск</div></div>
-      <label class="toggle"><input type="checkbox" id="s-search" aria-label="Веб-поиск" onchange="markDirty()"><span class="toggle-track"></span></label>
+      <label class="toggle"><input type="checkbox" id="s-search" aria-label="Веб-поиск" onchange="markDirty('search_enabled',this.checked)"><span class="toggle-track"></span></label>
     </div>
   </div>
 
@@ -585,11 +585,9 @@ let cancelMemorySwipe = null;
 
 let settingsData = null;
 let isDirty = false;
-let settingsRevision = 0;
-const temperatureEditedAt = {};
-let savedSettingsRevision = 0;
+const settingsEdits = new Map();
+let settingsSaves = 0;
 let settingsLoadGeneration = 0;
-let renderedSettingsDraft = null;
 let isSavingSettings = false;
 let availableModels = [];
 let groupedModels = [];
@@ -663,7 +661,6 @@ function popPage() {
   if (popped === 'page-prompt') {
     const text = document.getElementById('s-prompt-area').value;
     document.getElementById('val-prompt-preview').textContent = text ? text.substring(0, 20) + '...' : 'Стандартная';
-    markDirty();
   }
   
   updateMainButton();
@@ -1198,50 +1195,44 @@ function renderSettings(d, r, v) {
     });
     voiceList.appendChild(row);
   });
-  renderedSettingsDraft = settingsDraft();
 }
 
 async function loadSettings() {
   const generation = ++settingsLoadGeneration;
-  const revision = settingsRevision;
-  let loadBaseline = renderedSettingsDraft;
+  const savesAtStart = settingsSaves;
   let serverSettled = false;
+  function display(d, r, v, authoritative) {
+    const values = {...d.settings}, accepted = {...d.settings};
+    for (const [key, edit] of settingsEdits) {
+      const locked = key === 'model' && d.model_editable === false ||
+                     key === 'thinking_level' && d.thinking_editable === false;
+      if (locked || authoritative && edit.savedAt && edit.savedAt <= savesAtStart) {
+        if (authoritative) settingsEdits.delete(key);
+        continue;
+      }
+      values[key] = edit.value;
+      if (edit.savedAt) accepted[key] = edit.value;
+    }
+    renderSettings({...d, settings: values}, r, v);
+    updateMainButton();
+    return {...d, settings: accepted};
+  }
   try {
     if (tg.CloudStorage) {
       tg.CloudStorage.getItem('gemaibot_settings_cache', (err, val) => {
-        if (generation === settingsLoadGeneration && !serverSettled && settingsRevision === revision && !err && val) {
-          try {
-            const cached = JSON.parse(val);
-            renderSettings({...cached.d, thinking_editable:false, effective_reasoning:{source:'loading'}}, cached.r, cached.v);
-            loadBaseline = renderedSettingsDraft;
-          } catch(e) {}
-        }
+        if (generation !== settingsLoadGeneration || serverSettled || err || !val) return;
+        try {
+          const {d, r, v} = JSON.parse(val);
+          display({...d, thinking_editable:false, effective_reasoning:{source:'loading'}}, r, v, false);
+        } catch(e) {}
       });
     }
 
     const [d, r, v] = await Promise.all([ api('/settings'), api('/roles'), api('/voices') ]);
     if (generation !== settingsLoadGeneration) return;
     serverSettled = true;
-    const changes = {};
-    if (settingsData && loadBaseline) {
-      for (const [key, value] of Object.entries(settingsDraft())) {
-        if (temperatureEditedAt[key] > revision) {
-          changes[key] = value;
-          if (temperatureEditedAt[key] <= savedSettingsRevision) d.settings[key] = value;
-        } else if (value !== loadBaseline[key]) changes[key] = value;
-      }
-    }
-    if (d.model_editable === false) delete changes.model;
-    if (d.thinking_editable === false) delete changes.thinking_level;
-    renderSettings({...d, settings: {...d.settings, ...changes}}, r, v);
-    renderedSettingsDraft = {...renderedSettingsDraft, ...d.settings, system_prompt: d.settings.system_prompt || ''};
-    
-    if (tg.CloudStorage) {
-      tg.CloudStorage.setItem('gemaibot_settings_cache', JSON.stringify({d, r, v}));
-    }
-    
-    isDirty = settingsRevision !== savedSettingsRevision;
-    updateMainButton();
+    const accepted = display(d, r, v, true);
+    if (tg.CloudStorage) tg.CloudStorage.setItem('gemaibot_settings_cache', JSON.stringify({d:accepted, r, v}));
   } catch(e) { showToast('Ошибка загрузки настроек'); }
 }
 
@@ -1262,15 +1253,15 @@ function renderRoles(activePrompt) {
   });
 }
 
-function markDirty() {
-  settingsRevision += 1;
-  if (settingsData) settingsData.system_prompt = document.getElementById('s-prompt-area').value;
-  isDirty = true;
+function markDirty(key, value) {
+  if (settingsData) settingsData[key] = value;
+  settingsEdits.set(key, {value, savedAt: 0});
   updateMainButton();
 }
 
 function updateMainButton() {
-  if (stack[stack.length - 1] === 'page-settings' && isDirty) {
+  isDirty = Array.from(settingsEdits.values()).some(edit => !edit.savedAt);
+  if (settingsData && stack[stack.length - 1] === 'page-settings' && isDirty) {
     tg.MainButton.setText('СОХРАНИТЬ НАСТРОЙКИ');
     tg.MainButton.onClick(saveSettings);
     tg.MainButton.show();
@@ -1280,23 +1271,21 @@ function updateMainButton() {
 }
 
 function settingsDraft() {
-  return {
-    ...(settingsData.model_editable !== false ? {model: settingsData.model} : {}),
-    system_prompt: document.getElementById('s-prompt-area').value.trim(),
-    ...(settingsData.thinking_editable !== false ? {thinking_level: settingsData.thinking_level} : {}),
-    ltm_enabled: document.getElementById('s-ltm').checked,
-    search_enabled: document.getElementById('s-search').checked,
-    temperature: settingsData.temperature,
-    tts_temperature: settingsData.tts_temperature,
-    voice_id: settingsData.voice_id
-  };
+  const pending = new Map();
+  for (const [key, edit] of settingsEdits) {
+    if (!edit.savedAt && !(key === 'model' && settingsData.model_editable === false) &&
+        !(key === 'thinking_level' && settingsData.thinking_editable === false)) pending.set(key, edit);
+  }
+  return pending;
 }
 
 async function saveSettings() {
   if (!settingsData || !isDirty || isSavingSettings) return;
   chatTemperature.commit(); audioTemperature.commit();
-  const revision = settingsRevision;
-  const body = settingsDraft();
+  const pending = settingsDraft();
+  if (!pending.size) return;
+  const body = Object.fromEntries(Array.from(pending, ([key, edit]) =>
+    [key, key === 'system_prompt' ? edit.value.trim() : edit.value]));
   isSavingSettings = true;
   tg.MainButton.showProgress();
   if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
@@ -1304,11 +1293,12 @@ async function saveSettings() {
   try {
     await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
     if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
-    renderedSettingsDraft = {...renderedSettingsDraft, ...body};
-    savedSettingsRevision = revision;
-    if (settingsRevision === revision) {
-      settingsData.system_prompt = body.system_prompt;
-      isDirty = false;
+    const savedAt = ++settingsSaves;
+    for (const [key, edit] of pending) {
+      if (settingsEdits.get(key) !== edit) continue;
+      edit.savedAt = savedAt;
+      edit.value = body[key];
+      if (key === 'system_prompt') settingsData.system_prompt = edit.value;
     }
     updateMainButton();
     showToast('Настройки сохранены ✓');
@@ -1344,7 +1334,8 @@ function setModel(model, element) {
   document.querySelectorAll('#sheet-models .sheet-row').forEach(row => row.classList.remove('active'));
   element.classList.add('active');
   closeSheet();
-  markDirty();
+  if (!settingsData.thinking_editable) settingsEdits.delete('thinking_level');
+  markDirty('model', model);
 }
 
 function setThinking(level, init=false) {
@@ -1369,7 +1360,7 @@ function setThinking(level, init=false) {
   settingsData.thinking_level = level;
   document.getElementById('val-thinking').textContent = `${thinkingMap[level]} ❭`;
   document.querySelectorAll('#sheet-thinking .sheet-row').forEach(row => row.classList.toggle('active', row.dataset.val === level));
-  if (!init) { closeSheet(); markDirty(); }
+  if (!init) { closeSheet(); markDirty('thinking_level', level); }
 }
 
 function setRole(prompt, el) {
@@ -1378,7 +1369,7 @@ function setRole(prompt, el) {
   el.classList.add('active');
   document.getElementById('s-prompt-area').value = prompt || '';
   document.getElementById('val-prompt-preview').textContent = prompt ? prompt.substring(0, 20)+'...' : 'Стандартная';
-  markDirty();
+  markDirty('system_prompt', prompt || '');
 }
 
 function setVoice(vid, row) {
@@ -1387,7 +1378,7 @@ function setVoice(vid, row) {
   const rows = document.querySelectorAll('#settings-voices-list .setting-row');
   rows.forEach(r => r.querySelector('.setting-val').textContent = '');
   row.querySelector('.setting-val').textContent = '✓';
-  markDirty();
+  markDirty('voice_id', vid);
 }
 
 function syncTempControls(value) { chatTemperature.sync(value); }
@@ -1411,7 +1402,7 @@ function bindTemperature(id, key) {
     wrap.classList.toggle('show', selected === 'custom');
     if (selected === 'custom') { range.value = v; number.value = v; }
   };
-  const write = v => { settingsData[key] = v; markDirty(); temperatureEditedAt[key] = settingsRevision; };
+  const write = value => markDirty(key, value);
   const stage = () => {
     if (!settingsData) return;
     draft = Math.max(0, Math.min(2, Number.isFinite(number.valueAsNumber) ? number.valueAsNumber : 1));
@@ -1551,7 +1542,7 @@ hoverMQL.addEventListener('change', (e) => {
 
 document.getElementById('s-prompt-area').addEventListener('input', e => {
   document.getElementById('s-prompt-count').textContent = e.target.value.length;
-  markDirty();
+  markDirty('system_prompt', e.target.value);
 });
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }

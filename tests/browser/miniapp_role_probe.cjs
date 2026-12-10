@@ -41,6 +41,8 @@ function deferred() {
     const settings = { model: 'initial-model', system_prompt: 'Initial saved prompt',
       ltm_enabled: false, search_enabled: false, temperature: 0.7, tts_temperature: 1,
       thinking_level: 'off', voice_id: null };
+    const intent = payload.scenario.startsWith('intent_');
+    if (payload.scenario === 'intent_before_load') settings.ltm_enabled = true;
     const temperatureScenario = payload.scenario.startsWith('temperature_');
     const reasoningScenario = payload.scenario.startsWith('reasoning_') || temperatureScenario;
     const readonly = reasoningScenario && payload.scenario !== 'reasoning_gemini';
@@ -60,10 +62,13 @@ function deferred() {
           writes.push(request.postDataJSON());
           patchStarted.resolve();
           if (writes.length === 2) secondPatchStarted.resolve();
-          if (temperatureScenario || payload.scenario.startsWith('settings_')) await releasePatch.promise;
+          if (temperatureScenario || payload.scenario.startsWith('settings_') || intent) await releasePatch.promise;
+          if (payload.scenario === 'intent_null_retry' && writes.length === 1) {
+            return route.fulfill({status:503,json:{error:'temporarily_unavailable'}});
+          }
           return route.fulfill({ json: { ok: true } });
         }
-        if (temperatureScenario || payload.scenario.startsWith('cloud_server_after_')) await releaseSettings.promise;
+        if (temperatureScenario || payload.scenario === 'intent_before_load' || payload.scenario.startsWith('cloud_server_after_')) await releaseSettings.promise;
         return route.fulfill({ json: { settings, available_models: [model],
           ...(reasoningScenario ? {thinking_editable:!readonly,model_editable:!readonly,
             effective_reasoning:{effort:readonly ? payload.scenario === 'reasoning_default' ? null : 'none' : 'high', source:readonly ? 'admin' : 'user', model:settings.model}} : {}),
@@ -87,6 +92,44 @@ function deferred() {
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
     await page.goto('http://ui.test/page?tab=' + (deleteScenario ? 'memories' : 'settings'));
+    if (intent) {
+      const promptField = page.locator('#s-prompt-area');
+      const editPrompt = async text => {
+        await page.locator('.setting-row[onclick*="page-prompt"]').click();
+        await promptField.fill(text);
+        await page.evaluate(()=>popPage());
+      };
+      if (payload.scenario === 'intent_before_load') {
+        await editPrompt('draft before first load');
+        await page.locator('#s-ltm + .toggle-track').click();
+        await page.locator('#s-ltm + .toggle-track').click();
+        assert.equal(await page.evaluate(()=>!!window.saveVisible),false);
+        releaseSettings.resolve();
+        await page.waitForFunction(()=>window.saveVisible === true);
+        assert.equal(await promptField.inputValue(),'draft before first load');
+        assert.equal(await page.locator('#s-ltm').isChecked(),false);
+        releasePatch.resolve();
+        await page.evaluate(()=>window.saveCallback());
+        assert.deepEqual(writes,[{system_prompt:'draft before first load',ltm_enabled:false}]);
+      } else {
+        await page.waitForFunction(()=>!!settingsData);
+        const retry = payload.scenario === 'intent_null_retry';
+        if (retry) await page.locator('#s-temp button[data-val="null"]').click();
+        else await page.locator('#s-ltm + .toggle-track').click();
+        await page.evaluate(()=>{window.firstSave=window.saveCallback();});
+        await patchStarted.promise;
+        await editPrompt('newer edit');
+        releasePatch.resolve();
+        await page.evaluate(()=>window.firstSave);
+        assert.equal(await page.evaluate(()=>window.saveVisible),true);
+        await page.evaluate(()=>window.saveCallback());
+        assert.deepEqual(writes,retry
+          ? [{temperature:null},{temperature:null,system_prompt:'newer edit'}]
+          : [{ltm_enabled:true},{system_prompt:'newer edit'}]);
+      }
+      assert.deepEqual(errors,[]);
+      return;
+    }
     if (deleteScenario) {
       await page.locator('#mem-17').waitFor();
       await page.locator('#mem-17').hover();

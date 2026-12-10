@@ -254,7 +254,7 @@ const api=path=>path==='/settings'?pendingSettings:Promise.resolve({});
 const document={getElementById:()=>({value:settingsData.system_prompt||'',checked:false})};
 const renderSettings=d=>{
  settingsData={...d.settings,thinking_editable:d.thinking_editable!==false,model_editable:d.model_editable!==false};
- rendered.push(d);renderedSettingsDraft=settingsDraft();
+ rendered.push(d);
 };
 const updateMainButton=()=>{};
 const showToast=message=>{throw Error(message)};

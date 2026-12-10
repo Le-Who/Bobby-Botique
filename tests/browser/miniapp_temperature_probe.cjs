@@ -42,7 +42,7 @@ module.exports = async function verifyTemperatures(page, cached, {releaseSetting
     assert.equal(await page.evaluate(()=>!!window.saveVisible), true);
     await page.evaluate(()=>{window.firstTemperatureSave=window.saveCallback();});
     await patchStarted.promise;
-    assert.deepEqual([writes[0].temperature,writes[0].tts_temperature],[1.35,1]);
+    assert.deepEqual(writes[0],{temperature:1.35});
     await number('tts-temp').fill('1.65');
     releaseSettings.resolve();
     await page.waitForFunction(()=>availableModels[0] !== 'old-cache-model');
@@ -53,12 +53,12 @@ module.exports = async function verifyTemperatures(page, cached, {releaseSetting
     assert.equal(await page.evaluate(()=>window.saveVisible),true);
     await number('tts-temp').press('Enter');
     await secondPatchStarted.promise;
-    assert.deepEqual([writes[1].temperature,writes[1].tts_temperature],[1.35,1.65]);
+    assert.deepEqual(writes[1],{tts_temperature:1.65});
     await page.waitForFunction(()=>!window.saveVisible);
     await number('tts-temp').fill('');
     await page.evaluate(()=>window.saveCallback());
     assert.equal(await number('tts-temp').inputValue(),'1');
-    assert.deepEqual([writes[2].temperature,writes[2].tts_temperature],[1.35,1]);
+    assert.deepEqual(writes[2],{tts_temperature:1});
     assert.ok(writes.every(w => !Object.hasOwn(w,'model') && !Object.hasOwn(w,'thinking_level')));
     assert.deepEqual(errors,[]);
     return;
@@ -73,7 +73,7 @@ module.exports = async function verifyTemperatures(page, cached, {releaseSetting
     releasePatch.resolve();
     await number('temp').press('Enter');
     await patchStarted.promise;
-    assert.deepEqual([writes[0].temperature,writes[0].tts_temperature],[1,1]);
+    assert.deepEqual(writes[0],{temperature:1});
     assert.equal(await number('temp').inputValue(),'1');
     assert.ok(!Object.hasOwn(writes[0],'model') && !Object.hasOwn(writes[0],'thinking_level'));
     assert.deepEqual(errors,[]);
