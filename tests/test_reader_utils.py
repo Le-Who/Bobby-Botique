@@ -74,6 +74,23 @@ def test_markdown_to_reader_html_renders_fenced_code_blocks():
     assert "print(&#x27;hi&#x27;)" in out or "print('hi')" in out
 
 
+def test_many_fenced_snippets_keep_the_same_html_as_independent_blocks():
+    fence = "`" * 3
+    pieces = [f"{fence}python\nprint('лист & <{i}>')  \n{fence}" if i % 3 else f"## Рядом {i}" for i in range(40)]
+    pieces.extend((pieces[1], "Неполный блок:", f"{fence}text\n100% обычно"))
+    assert markdown_to_reader_html("\n\n".join(pieces), []) == "\n".join(
+        markdown_to_reader_html(part, []) for part in pieces
+    )
+
+
+def test_literal_reader_marker_in_old_articles_still_uses_the_legacy_expansion():
+    fence = "`" * 3
+    pieces = [f"{fence}text\nпервая\x00строка\n{fence}", "метка \x00CODE901\x00", f"{fence}text\nвторая\n{fence}"]
+    assert markdown_to_reader_html("\n\n".join(pieces), []) == "\n".join(
+        markdown_to_reader_html(part, []) for part in pieces
+    )
+
+
 def test_markdown_to_reader_html_escapes_html_in_code():
     """HTML characters inside code blocks are escaped."""
     md = "```html\n<script>alert(1)</script>\n```"

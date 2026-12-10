@@ -153,6 +153,7 @@ def _bionic_text(text: str) -> str:
     return "".join(result_parts)
 
 
+_FENCE_SLOT_RE = re.compile(r"\x00CODE([0-9]+)\x00")
 _FENCE_RE = re.compile(r"^```(\w*)\n?(.*?)^```", re.MULTILINE | re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
@@ -303,6 +304,8 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
     _flush_para()
 
     result = "\n".join(out_lines)
+    if len(placeholders) > 1 and "\x00" not in markdown:
+        return _FENCE_SLOT_RE.sub(lambda m: placeholders[int(m[1])], result)
     for idx, rendered in enumerate(placeholders):
         result = result.replace(f"\x00CODE{idx}\x00", rendered)
 
