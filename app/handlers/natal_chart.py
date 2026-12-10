@@ -25,6 +25,7 @@ from telegram.ext import (
 from app.handlers.callback_input import callback_argument, editable_callback, is_inaccessible_message
 from app.handlers.conversation import suppress_hybrid_conversation_handler_warning
 from app.handlers.menu_intents import COMPATIBILITY_ENTRY_RE, HOROSCOPE_MENU_RE, TAROT_MENU_RE
+from app.natal import city_catalog
 from app.natal.city_catalog import CityRecord, CountryRecord, find_city_by_id, search_cities, search_countries
 from app.natal.intent import NATAL_INTENT_RE, NATAL_SLASH_ALIAS_RE
 from app.natal.models import BirthInput, ReportType, TimePrecision
@@ -141,18 +142,6 @@ _RU_MONTHS_NOMINATIVE: Final[dict[int, str]] = {
 _DATE_PICKER_YEAR_MIN: Final = 1900
 _DATE_PICKER_YEAR_PAGE_SIZE: Final = 20
 _DATE_PICKER_DEFAULT_YEAR_PAGE: Final = 1990
-
-_FAST_COUNTRIES: Final[tuple[tuple[str, str], ...]] = (
-    ("UA", "Украина"),
-    ("RU", "Россия"),
-    ("BY", "Беларусь"),
-)
-
-_FAST_CITIES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
-    "UA": (("Киев", "Киев"), ("Львов", "Львов"), ("Харьков", "Харьков")),
-    "RU": (("Москва", "Москва"), ("Санкт-Петербург", "Санкт-Петербург"), ("Новосибирск", "Новосибирск")),
-    "BY": (("Минск", "Минск"), ("Гомель", "Гомель"), ("Витебск", "Витебск")),
-}
 
 
 async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str | None:
@@ -1428,28 +1417,17 @@ def _draft_date_text(user_data: dict) -> str:
 
 
 def _country_entry_keyboard() -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(label, callback_data=f"natal_country:{code}") for code, label in _FAST_COUNTRIES]]
+    places = city_catalog.NATAL_PLACE_SHORTCUTS.items()
+    rows = [[InlineKeyboardButton(label, callback_data=f"natal_country:{code}") for code, (label, _) in places]]
     rows.append([InlineKeyboardButton("Введите другую страну сообщением", callback_data="natal_input:country")])
     return InlineKeyboardMarkup(rows)
 
 
 def _place_entry_keyboard(country_code: object) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    if isinstance(country_code, str):
-        quick_buttons = _fast_city_buttons(country_code)
-        if quick_buttons:
-            rows.extend(_button_rows(quick_buttons, 1))
+    cities = city_catalog.fixed_city_shortcuts(country_code) if isinstance(country_code, str) else ()
+    rows = [[InlineKeyboardButton(label, callback_data=f"natal_place:{city.geoname_id}")] for label, city in cities]
     rows.append([InlineKeyboardButton("Введите другой город сообщением", callback_data="natal_input:city")])
     return InlineKeyboardMarkup(rows)
-
-
-def _fast_city_buttons(country_code: str) -> list[InlineKeyboardButton]:
-    buttons: list[InlineKeyboardButton] = []
-    for label, query in _FAST_CITIES.get(country_code, ()):
-        matches = search_cities(query, limit=1, country_code=country_code)
-        if matches:
-            buttons.append(InlineKeyboardButton(label, callback_data=f"natal_place:{matches[0].geoname_id}"))
-    return buttons
 
 
 def _input_keyboard(target: str) -> InlineKeyboardMarkup:

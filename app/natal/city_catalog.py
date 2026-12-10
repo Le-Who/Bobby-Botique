@@ -8,12 +8,21 @@ from dataclasses import dataclass
 from functools import lru_cache
 from math import cos, radians
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import geonamescache
 
 from app.utils.json_compat import json
+
+NATAL_PLACE_SHORTCUTS = MappingProxyType(
+    {
+        "UA": ("Украина", ("Киев", "Львов", "Харьков")),
+        "RU": ("Россия", ("Москва", "Санкт-Петербург", "Новосибирск")),
+        "BY": ("Беларусь", ("Минск", "Гомель", "Витебск")),
+    }
+)
 
 _COUNTRY_ALIASES: dict[str, tuple[str, ...]] = {
     "AM": ("Армения", "Armenia"),
@@ -185,6 +194,7 @@ type _CityIndex = dict[str, list[tuple[CityRecord, set[str]]]]
 class CityCatalog:
     def __init__(self, cities: Iterable[CityRecord], countries: Iterable[CountryRecord] = ()) -> None:
         self._cities = list(cities)
+        self._shortcut_cities: dict[str, tuple[tuple[str, CityRecord], ...]] = {}
         self._latitude_order = (
             sorted(range(len(self._cities)), key=lambda index: self._cities[index].latitude)
             if all(-90 <= city.latitude <= 90 and -180 <= city.longitude <= 180 for city in self._cities)
@@ -205,6 +215,15 @@ class CityCatalog:
             )
             for country in self._countries
         ]
+
+    def _fixed_city_shortcuts(self, code: str) -> tuple[tuple[str, CityRecord], ...]:
+        if code not in self._shortcut_cities:
+            self._shortcut_cities[code] = tuple(
+                (label, city)
+                for label in NATAL_PLACE_SHORTCUTS[code][1]
+                for city in self.search(label, limit=1, country_code=code)
+            )
+        return self._shortcut_cities[code]
 
     def search(self, query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:
         """Rank exact and prefix matches first; include all substrings that can beat or tie the population cutoff."""
@@ -285,6 +304,11 @@ class CityCatalog:
                 if distance < best_distance or (distance == best_distance and index < best_index):
                     best_distance, best_index = distance, index
         return cities[best_index].timezone
+
+
+def fixed_city_shortcuts(country_code: str) -> tuple[tuple[str, CityRecord], ...]:
+    """Reuse only shipped shortcuts from this catalog; never cache user-entered places."""
+    return _catalog()._fixed_city_shortcuts(country_code) if country_code in NATAL_PLACE_SHORTCUTS else ()
 
 
 def search_cities(query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:

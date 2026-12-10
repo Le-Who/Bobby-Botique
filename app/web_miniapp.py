@@ -33,6 +33,7 @@ from app.bot_instance import get_bot
 from app.config import GEMINI_LIVE_MODEL, GEMINI_LIVE_VOICE_NAME, settings
 from app.errors import DatabaseConnectionError
 from app.games import crocodile_runtime as _croc_runtime
+from app.natal import city_catalog
 from app.natal.city_catalog import find_city_by_id, search_cities, search_countries
 from app.natal.models import BirthInput, ReportType, TimePrecision
 from app.natal.service import NatalAccessRevoked, create_natal_report
@@ -612,16 +613,6 @@ async def miniapp_page():
     return await render_template("miniapp.html")
 
 
-_NATAL_FORM_COUNTRIES: tuple[tuple[str, str], ...] = (
-    ("UA", "Украина"),
-    ("RU", "Россия"),
-    ("BY", "Беларусь"),
-)
-_NATAL_FORM_CITY_QUERIES: dict[str, tuple[str, ...]] = {
-    "UA": ("Киев", "Львов", "Харьков"),
-    "RU": ("Москва", "Санкт-Петербург", "Новосибирск"),
-    "BY": ("Минск", "Гомель", "Витебск"),
-}
 _NATAL_FORM_FOCUS_LABELS: dict[str, str] = {
     "general": "Общий разбор",
     "relationships": "Отношения",
@@ -772,20 +763,16 @@ async def _natal_user_has_access(user_id: int) -> bool:
 
 
 def _natal_form_options() -> dict[str, Any]:
+    places = city_catalog.NATAL_PLACE_SHORTCUTS
     return {
         "report_types": list(_NATAL_FORM_REPORT_TYPES),
-        "countries": [{"code": code, "label": label} for code, label in _NATAL_FORM_COUNTRIES],
+        "countries": [{"code": code, "label": label} for code, (label, _) in places.items()],
         "cities": {
             code: [
-                {
-                    "id": city.geoname_id,
-                    "label": query,
-                    "display": city.display_name,
-                }
-                for query in city_queries
-                for city in search_cities(query, limit=1, country_code=code)
+                {"id": city.geoname_id, "label": label, "display": city.display_name}
+                for label, city in city_catalog.fixed_city_shortcuts(code)
             ]
-            for code, city_queries in _NATAL_FORM_CITY_QUERIES.items()
+            for code in places
         },
         "focuses": [{"id": key, "label": label} for key, label in _NATAL_FORM_FOCUS_LABELS.items()],
     }
