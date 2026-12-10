@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { chromium } = require('playwright');
 const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 (async () => {
+  if (payload.scenario.startsWith('delete_cursor_')) return require('./miniapp_memory_cursor_probe.cjs')(payload);
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext();

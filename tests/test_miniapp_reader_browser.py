@@ -144,3 +144,8 @@ def test_reader_controls_have_observable_browser_results(scenario):
 
 def test_memory_window_keeps_all_matches_reachable_with_bounded_rows():
     _run_page("miniapp", "memory_window", probe="miniapp_memory_window_probe.cjs")
+
+
+@pytest.mark.parametrize("scenario", ["delete_cursor_sequential", "delete_cursor_parallel", "delete_cursor_navigation"])
+def test_local_memory_writes_keep_remaining_rows_pageable(scenario):
+    _run_page("miniapp", scenario)

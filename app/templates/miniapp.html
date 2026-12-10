@@ -578,6 +578,7 @@ let hasMoreMemories = true;
 let isFetching = false;
 let memoryVisit = new AbortController();
 let memoryPageFailed = false;
+let activeMemoryDeletes = 0, deferredMemoryVisit = null;
 let observer = null;
 
 let settingsData = null;
@@ -673,8 +674,8 @@ function memoryFilter() { return document.getElementById('search-input').value.t
 function updateMemoryMore() {
   const button = document.getElementById('memory-more');
   button.hidden = !(hasMoreMemories && memoryWindowStart === memoryWindowMax && (memoryPageFailed || (memoryOffset && memoryFilter())));
-  button.disabled = isFetching;
-  button.textContent = isFetching ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
+  button.disabled = isFetching || deferredMemoryVisit === memoryVisit;
+  button.textContent = button.disabled ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
 }
 
 function refreshMemoryPaging() {
@@ -689,6 +690,7 @@ function refreshMemoryPaging() {
 function leaveMemories() {
   memoryVisit.abort();
   memoryVisit = new AbortController();
+  deferredMemoryVisit = null;
   isFetching = false;
 }
 
@@ -744,6 +746,7 @@ function showUndoToast(msg, onUndo) {
 
 async function loadMemoriesBlock() {
   if (stack.at(-1) !== 'page-memories' || !hasMoreMemories || isFetching) return;
+  if (activeMemoryDeletes) { deferredMemoryVisit = memoryVisit; updateMemoryMore(); return; }
   const {signal} = memoryVisit, revision = memoryViewRevision;
   isFetching = true;
   updateMemoryMore();
@@ -990,6 +993,8 @@ function scheduleDelete(id, cardNode) {
     operation.state = 'deleting';
     clearTimeout(operation.timer);
     operation.retireUndo();
+    activeMemoryDeletes++;
+    if (isFetching) { leaveMemories(); deferredMemoryVisit = memoryVisit; updateMemoryMore(); }
     try {
       await api(`/memories/${id}`, { method: 'DELETE', keepalive });
       if (pendingDeletions[id] !== operation) return;
@@ -1001,6 +1006,7 @@ function scheduleDelete(id, cardNode) {
       if (parts.length === 2) {
         st.textContent = `${Math.max(0, parseInt(parts[0]) - 1)} / ${parts[1].trim()}`;
       }
+      if (hasMoreMemories && allMemories.some(m => m.id === id)) memoryOffset--;
       allMemories = allMemories.filter(m => m.id !== id);
       renderMemoryWindow(memoryWindowStart, true);
       updateMemoryMore();
@@ -1011,6 +1017,10 @@ function scheduleDelete(id, cardNode) {
       restoreCard();
     } finally {
       if (pendingDeletions[id] === operation) delete pendingDeletions[id];
+      if (--activeMemoryDeletes === 0 && deferredMemoryVisit === memoryVisit) {
+        deferredMemoryVisit = null;
+        loadMemoriesBlock();
+      }
     }
   };
   operation.doDelete = doDelete;
