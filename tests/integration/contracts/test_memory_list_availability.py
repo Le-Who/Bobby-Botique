@@ -110,3 +110,30 @@ async def test_invalid_page_is_not_a_storage_failure_but_zero_limit_is_valid(db_
     response = await client.get("/webapp/api/memories?limit=0", headers=auth)
     assert response.status_code == 200
     assert await response.get_json() == {"memories": [], "offset": 0, "limit": 0}
+
+
+@pytest.mark.parametrize("time_groups", [1, 7])
+async def test_repeated_pages_partition_equal_timestamps_without_losing_owner_records(db_conn, time_groups):
+    await db_conn.execute("INSERT INTO users(user_id) VALUES($1),($2)", OWNER, OTHER)
+    await db_conn.execute("INSERT INTO chats(user_id,ltm_enabled) VALUES($1,false),($2,true)", OWNER, OTHER)
+    rows = await db_conn.fetch(
+        """INSERT INTO long_term_memory(user_id,content,created_at)
+           SELECT $1, n::text, '2026-01-01'::timestamptz + (n % $2) * interval '1 second'
+           FROM generate_series(1,210) n RETURNING id, created_at""",
+        OWNER,
+        time_groups,
+    )
+    await db_conn.execute(
+        "INSERT INTO long_term_memory(user_id,content,expires_at) VALUES($1,'expired',now()),($2,'other',NULL)",
+        OWNER,
+        OTHER,
+    )
+    await db_conn.execute("ANALYZE long_term_memory")
+    expected = [r["id"] for r in sorted(rows, key=lambda r: (r["created_at"], r["id"]), reverse=True)]
+    for size in (50, 17, 50):
+        seen = []
+        for offset in range(0, len(rows), size):
+            page = await memory.list_memories(OWNER, offset=offset, limit=size)
+            seen.extend(r["id"] for r in page)
+        assert seen == expected
+    assert [r["content"] for r in await memory.list_memories(OTHER)] == ["other"]

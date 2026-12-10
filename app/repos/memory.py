@@ -1746,7 +1746,7 @@ async def list_memories(
         SELECT id, content, source_type, created_at
         FROM long_term_memory
         WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > now())
-        ORDER BY created_at DESC LIMIT $2 OFFSET $3
+        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
         """,
         limit,
         offset,
