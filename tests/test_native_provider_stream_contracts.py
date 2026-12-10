@@ -277,6 +277,35 @@ async def test_native_empty_or_whitespace_has_one_pre_text_failure_and_closes(mo
     assert stream.closed is True
 
 
+@pytest.mark.parametrize("kind", ["gemini", "openrouter", "opencode"])
+async def test_native_blank_bursts_emit_at_the_visible_frame_and_never_on_eof(monkeypatch, kind):
+    blanks = ["\t", "\N{NO-BREAK SPACE}", "\r\n"] * 20
+    chunks = [*blanks, "A", *blanks, "B", *blanks]
+    consumed = []
+
+    def frames():
+        for index, text in enumerate(chunks):
+            consumed.append(index)
+            yield from ([sdk_chunk(text)] if kind == "gemini" else text_frame(kind, text))
+
+    provider, source, request, model = install_native(monkeypatch, kind, frames())
+    output = provider.stream(request, model_name=model)
+    try:
+        assert await anext(output) == TextDelta("".join(blanks) + "A")
+        assert consumed[-1] == len(blanks)
+        assert await anext(output) == TextDelta("".join(blanks) + "B")
+        assert consumed[-1] == 2 * len(blanks) + 1
+        terminal = await anext(output)
+        assert isinstance(terminal, StreamCompleted)
+        assert (terminal.usage, terminal.route.actual_model) == (TokenUsage(), model)
+        assert consumed == list(range(len(chunks)))
+        with pytest.raises(StopAsyncIteration):
+            await anext(output)
+    finally:
+        await output.aclose()
+    assert source.closed
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["gemini", "openrouter", "opencode"])
 async def test_native_finish_without_usage_preserves_text_and_nullable_metadata(monkeypatch, kind):
