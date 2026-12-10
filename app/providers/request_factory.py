@@ -20,6 +20,7 @@ from app.providers.stream_types import (
     Workload,
 )
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
+from app.utils.prompt_parts import wire_part_text, wire_parts
 
 
 def _image_mime_type(data: bytes) -> str:
@@ -44,8 +45,9 @@ def _prompt_role(value: Any) -> PromptRole:
 
 
 async def _prompt_part(value: Any):
-    if isinstance(value, str):
-        return TextPart(value) if value.strip() else None
+    text = wire_part_text(value)
+    if text is not None:
+        return TextPart(text) if text.strip() else None
     if isinstance(value, TaggedImage):
         return ImagePart(
             data=value.data,
@@ -73,12 +75,6 @@ async def _prompt_part(value: Any):
             mime_type=_image_mime_type(encoded),
             needs_compression=False,
         )
-    if isinstance(value, dict) and isinstance(value.get("text"), str):
-        text = value["text"]
-        return TextPart(text) if text.strip() else None
-    text = getattr(value, "text", None)
-    if isinstance(text, str) and text.strip():
-        return TextPart(text)
     raise TypeError(f"Unsupported prompt part type: {type(value).__name__}")
 
 
@@ -109,11 +105,8 @@ async def generation_request_from_history(
     for entry in history:
         if not isinstance(entry, dict):
             raise TypeError("History entries must be mappings")
-        raw_parts = entry.get("parts", ())
-        if not isinstance(raw_parts, (list, tuple)):
-            raw_parts = (raw_parts,)
         parts = []
-        for raw_part in raw_parts:
+        for raw_part in wire_parts(entry.get("parts", ())):
             part = await _prompt_part(raw_part)
             if part is not None:
                 parts.append(part)

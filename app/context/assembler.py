@@ -12,9 +12,10 @@ from typing import Any
 
 from app.observability.events import emit
 from app.prompt_registry import estimate_tokens_cyrillic, get_prompt_text, register_controlled_text, render_prompt_text
+from app.utils.prompt_parts import visible_wire_texts, wire_parts
 
 from .summarizer import (
-    _extract_text as extract_text,
+    _extract_text as extract_summary_text,
 )
 from .summarizer import (
     schedule_llm_summarization,  # noqa: F401
@@ -42,6 +43,36 @@ register_controlled_text(
     "Понял, учитываю контекст предыдущей беседы.",
     "Контекст: подтверждение рамки резюме",
 )
+
+
+_LOCAL_SNIPPET_CHARS = 150
+
+
+def _wire_text_cost(parts: Any) -> int:
+    return sum(estimate_tokens_cyrillic(text) for text in visible_wire_texts(parts))
+
+
+def _merge_local_summary(previous: str | None, recent: str) -> str | None:
+    if not previous:
+        return truncate_to_token_budget(recent, SUMMARY_BUDGET) if recent else None
+    old = previous.strip()
+    if not recent:
+        return old
+    suffix = "\n" + recent
+    if estimate_tokens_cyrillic(old + suffix) <= SUMMARY_BUDGET:
+        return old + suffix
+    anchor = old[:_LOCAL_SNIPPET_CHARS].partition("\n")[0]
+    prefix = anchor + "\n[…]\n"
+    if estimate_tokens_cyrillic(prefix + suffix) > SUMMARY_BUDGET:
+        return truncate_to_token_budget(recent, SUMMARY_BUDGET)
+    lo, hi = len(anchor), len(old)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if estimate_tokens_cyrillic(prefix + old[mid:] + suffix) <= SUMMARY_BUDGET:
+            hi = mid
+        else:
+            lo = mid + 1
+    return prefix + old[lo:] + suffix
 
 
 class ContextAssembler:
@@ -85,7 +116,8 @@ class ContextAssembler:
         budget = TokenBudget(total=token_budget)
 
         budget.system_prompt = estimate_tokens_cyrillic(system_instruction)
-        budget.user_message = estimate_tokens_cyrillic(user_message)
+        submitted_parts = self._current_parts(user_message, user_parts)
+        budget.user_message = _wire_text_cost(submitted_parts)
 
         if existing_summary:
             existing_summary = truncate_to_token_budget(existing_summary, SUMMARY_BUDGET)
@@ -100,7 +132,7 @@ class ContextAssembler:
             trimmed_history,
             new_summary,
             user_message,
-            user_parts=user_parts,
+            user_parts=submitted_parts,
         )
 
         final_history_tokens, audit_hash = self._measure_prompt(final_history, system_instruction)
@@ -111,7 +143,9 @@ class ContextAssembler:
         result = AssembledContext(
             history=final_history,
             system_instruction=system_instruction,
-            retained_history=[{**message, "parts": list(message.get("parts", []))} for message in trimmed_history],
+            retained_history=[
+                {**message, "parts": list(wire_parts(message.get("parts", ())))} for message in trimmed_history
+            ],
             summary=new_summary,
             budget=budget,
             was_truncated=was_truncated,
@@ -146,7 +180,7 @@ class ContextAssembler:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, bool]:
         """Split canonical turns, counting their tokens once before provider role merging."""
         available = budget.available_for_history
-        weights = [estimate_tokens_cyrillic(self._extract_text(message)) for message in history]
+        weights = [_wire_text_cost(message.get("parts", ())) for message in history]
         total = sum(weights)
         if total <= available:
             return history, [], 0, False
@@ -193,16 +227,15 @@ class ContextAssembler:
                 snippets = assistant_points
             else:
                 continue
-            text = self._extract_text(msg)
+            text = extract_summary_text(msg).strip()
             if text:
-                snippets.append(text[:150].strip() + ("..." if len(text) > 150 else ""))
+                snippets.append(
+                    text[:_LOCAL_SNIPPET_CHARS].strip() + ("..." if len(text) > _LOCAL_SNIPPET_CHARS else "")
+                )
             if len(user_questions) == 5 and len(assistant_points) == 3:
                 break
 
         parts: list[str] = []
-
-        if existing_summary:
-            parts.append(existing_summary.strip())
 
         if user_questions:
             parts.append("Темы пользователя: " + " | ".join(reversed(user_questions)))
@@ -210,19 +243,23 @@ class ContextAssembler:
         if assistant_points:
             parts.append("Ключевые ответы: " + " | ".join(reversed(assistant_points)))
 
-        summary = "\n".join(parts) if parts else None
-
-        if summary and estimate_tokens_cyrillic(summary) > SUMMARY_BUDGET:
-            summary = truncate_to_token_budget(summary, SUMMARY_BUDGET)
-
-        return summary
+        return _merge_local_summary(existing_summary, "\n".join(parts))
 
     @staticmethod
     def _summary_token_cost(summary: str) -> int:
         """Count the controlled wrapper and acknowledgement as provider input too."""
-        return estimate_tokens_cyrillic(
-            render_prompt_text(get_prompt_text("context.summary.preamble"), summary=summary)
-        ) + estimate_tokens_cyrillic(get_prompt_text("context.summary.ack"))
+        return _wire_text_cost(
+            (
+                render_prompt_text(get_prompt_text("context.summary.preamble"), summary=summary),
+                get_prompt_text("context.summary.ack"),
+            )
+        )
+
+    @staticmethod
+    def _current_parts(user_message: str | None, user_parts: list[Any] | None) -> list[Any]:
+        if user_message is None:
+            return []
+        return user_parts if user_parts is not None else [user_message.strip() or "..."]
 
     def _build_final_history(
         self,
@@ -256,9 +293,7 @@ class ContextAssembler:
         context.extend(trimmed_history)
 
         if user_message is not None:
-            msg_text = user_message.strip() if user_message else ""
-            parts = list(user_parts) if user_parts is not None else [msg_text or "..."]
-            context.append({"role": "user", "parts": parts})
+            context.append({"role": "user", "parts": list(self._current_parts(user_message, user_parts))})
 
         context = self._fix_role_alternation(context)
 
@@ -274,7 +309,7 @@ class ContextAssembler:
         if len(history) <= 1:
             return history
 
-        fixed: list[dict[str, Any]] = [{**history[0], "parts": list(history[0].get("parts", []))}]
+        fixed: list[dict[str, Any]] = [{**history[0], "parts": list(wire_parts(history[0].get("parts", ())))}]
         owns_parts = True
         for msg in history[1:]:
             if msg.get("role") == fixed[-1].get("role"):
@@ -285,24 +320,19 @@ class ContextAssembler:
                     fixed[-1]["parts"] = fixed[-1]["parts"] + new_parts
                     owns_parts = False
             else:
-                fixed.append({**msg, "parts": list(msg.get("parts", []))})
+                fixed.append({**msg, "parts": list(wire_parts(msg.get("parts", ())))})
                 owns_parts = True
 
         return fixed
 
-    @staticmethod
-    def _extract_text(msg: dict[str, Any]) -> str:
-        """Extract text content from a message dict."""
-        return extract_text(msg)
-
     def _measure_prompt(self, history: list[dict[str, Any]], system_instruction: str) -> tuple[int, str]:
-        """Measure and hash the exact post-merge provider text without retaining a joined copy."""
+        """Estimate each visible wire text part; the text-only digest excludes image data."""
         digest = hashlib.sha256(system_instruction.encode("utf-8"))
         tokens = 0
         for msg in history:
-            text = self._extract_text(msg)
-            tokens += estimate_tokens_cyrillic(text)
-            digest.update(f"|{msg.get('role', '')}:{text}".encode())
+            texts = tuple(visible_wire_texts(msg.get("parts", ())))
+            tokens += sum(estimate_tokens_cyrillic(text) for text in texts)
+            digest.update(f"|{msg.get('role', '')}:{' '.join(texts)}".encode())
         return tokens, digest.hexdigest()[:12]
 
 

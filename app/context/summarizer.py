@@ -229,7 +229,7 @@ def split_into_chunks(messages: list[dict[str, Any]]) -> list[str]:
     for msg in messages:
         role = msg.get("role", "unknown")
         text = _extract_text(msg)
-        if not text:
+        if not text.strip():
             continue
 
         line = f"{role}: {text}"
@@ -285,19 +285,18 @@ def _split_text_to_token_limit(text: str, token_limit: int) -> list[str]:
 
 def _extract_text(msg: dict[str, Any]) -> str:
     """Extract text content from a message dict."""
-    parts = msg.get("parts", [])
-    if not parts:
-        content = msg.get("content", "")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return " ".join(str(p) for p in content)
-        return str(content)
+    parts = msg.get("parts") or msg.get("content", ())
+    if isinstance(parts, str):
+        return parts
+    if isinstance(parts, dict):
+        parts = (parts,)
+    if not isinstance(parts, list | tuple):
+        return ""
 
     text_parts: list[str] = []
     for part in parts:
+        if isinstance(part, dict):
+            part = part.get("text") if part.get("type") in (None, "text", "input_text", "output_text") else None
         if isinstance(part, str):
             text_parts.append(part)
-        elif isinstance(part, dict) and "text" in part:
-            text_parts.append(part["text"])
     return " ".join(text_parts)

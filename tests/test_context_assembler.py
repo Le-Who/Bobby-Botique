@@ -51,6 +51,21 @@ def isolated_summary_settings(monkeypatch):
     )
 
 
+async def typed_text_cost(ctx) -> int:
+    from app.providers.request_factory import generation_request_from_history
+    from app.providers.stream_types import TextPart
+
+    request = await generation_request_from_history(
+        models=("gemini-fixture",), history=ctx.history, system_instruction=ctx.system_instruction
+    )
+    return sum(
+        estimate_tokens_cyrillic(part.text)
+        for turn in request.turns
+        for part in turn.parts
+        if isinstance(part, TextPart)
+    )
+
+
 def make_msg(role: str, text: str) -> dict:
     """Create a message dict."""
     return {"role": role, "parts": [text]}
@@ -86,7 +101,7 @@ def test_summary_context_uses_controlled_preamble_and_ack_without_reexpanding_da
 
 
 @pytest.mark.parametrize("cost", [29_999, 30_000, 30_001])
-def test_dropped_tokens_and_digest_measure_different_views_of_the_turn(cost):
+async def test_dropped_tokens_and_digest_measure_different_views_of_the_turn(cost):
     import hashlib
 
     history = [make_msg("user", "Q" * (3 * cost)), *(make_msg("model", "ю") for _ in range(4))]
@@ -96,9 +111,7 @@ def test_dropped_tokens_and_digest_measure_different_views_of_the_turn(cost):
     text = [" ".join(m["parts"]) for m in result.history]
     full = result.system_instruction + "".join(f"|{m['role']}:{t}" for m, t in zip(result.history, text, strict=True))
     assert result.audit_hash == hashlib.sha256(full.encode()).hexdigest()[:12]
-    assert result.budget.history + result.budget.summary + result.budget.user_message == sum(
-        estimate_tokens_cyrillic(t) for t in text
-    )
+    assert result.budget.history + result.budget.summary + result.budget.user_message == await typed_text_cost(result)
     assert result.retained_history == history[1:] and len(result.history) < len(result.retained_history) + 3
 
 
@@ -118,7 +131,7 @@ def test_summary_keeps_last_nonempty_snippets_per_role_in_chronological_order():
     assert result.retained_history == history[-4:]
 
 
-def test_edited_summary_wrapper_counts_toward_provider_context_budget():
+async def test_edited_summary_wrapper_counts_toward_provider_context_budget():
     from app.prompt_registry import prompt_scope
 
     assembler = ContextAssembler()
@@ -130,9 +143,7 @@ def test_edited_summary_wrapper_counts_toward_provider_context_budget():
             system_instruction="Assist.",
             token_budget=18_000,
         )
-    final_tokens = estimate_tokens_cyrillic(result.system_instruction) + sum(
-        estimate_tokens_cyrillic(assembler._extract_text(message)) for message in result.history
-    )
+    final_tokens = estimate_tokens_cyrillic(result.system_instruction) + await typed_text_cost(result)
     assert final_tokens + result.budget.response_reserve <= 18_000
     assert result.budget.used == final_tokens + result.budget.response_reserve
 
@@ -755,7 +766,7 @@ class TestBudgetAccounting:
         assert result.budget.user_message > 0
         assert result.budget.user_message == estimate_tokens_cyrillic(msg)
 
-    def test_first_local_summary_cannot_push_prompt_over_budget(self):
+    async def test_first_local_summary_cannot_push_prompt_over_budget(self):
         history = [make_msg("user" if index % 2 == 0 else "model", "Ж" * 300) for index in range(40)]
         token_budget = 18_000
 
@@ -766,9 +777,7 @@ class TestBudgetAccounting:
             token_budget=token_budget,
         )
 
-        final_prompt_tokens = estimate_tokens_cyrillic(result.system_instruction) + sum(
-            estimate_tokens_cyrillic(self.assembler._extract_text(message)) for message in result.history
-        )
+        final_prompt_tokens = estimate_tokens_cyrillic(result.system_instruction) + await typed_text_cost(result)
         assert result.was_truncated
         assert result.budget.used <= token_budget
         assert final_prompt_tokens + result.budget.response_reserve <= token_budget
