@@ -1,9 +1,13 @@
 """Interface-level tests for Telegram rendering and Long Read fallback."""
 
+import asyncio
+from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import RetryAfter
 
 from app.response_delivery.renderer import (
     DeliveryKind,
@@ -257,27 +261,232 @@ async def test_send_only_transport_supports_deferred_delivery_without_placeholde
     bot.send_message.assert_awaited_once()
 
 
+@pytest.fixture
+def flood_clock(monkeypatch):
+    from app.response_delivery import renderer as module
+
+    monkeypatch.setenv("PTB_TIMEDELTA", "1")
+    clock = SimpleNamespace(now=100.0, waits=[])
+
+    async def sleep(delay):
+        clock.waits.append(delay)
+        clock.now += delay
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    return clock
+
+
+class FloodTransport(RecordingTransport):
+    def __init__(self, clock, *, edits=(), sends=()):
+        super().__init__()
+        self.clock = clock
+        self.errors = {"edit": iter(edits), "send": iter(sends)}
+        self.calls = []
+
+    def before(self, method, text):
+        self.calls.append((method, self.clock.now, text))
+        if error := next(self.errors[method], None):
+            raise error
+
+    async def edit(self, text, **kwargs):
+        self.before("edit", text)
+        return await super().edit(text, **kwargs)
+
+    async def send(self, text, **kwargs):
+        self.before("send", text)
+        return await super().send(text, **kwargs)
+
+
 @pytest.mark.asyncio
-async def test_final_edit_retries_telegram_flood_control_before_send_recovery():
-    class FloodTransport(RecordingTransport):
-        async def edit(self, text, *, parse_mode, reply_markup):
-            self.edits.append({"text": text, "parse_mode": parse_mode, "reply_markup": reply_markup})
-            if len(self.edits) < 3:
-                raise RuntimeError("429 Too Many Requests retry_after=1")
-
-    transport = FloodTransport()
-    renderer = TelegramRenderer(transport)
-
-    with patch("app.response_delivery.renderer.asyncio.sleep", new_callable=AsyncMock):
-        receipt = await renderer.open().finalize(
-            displayed_text="answer",
-            title="Answer",
-            actions=None,
+@pytest.mark.parametrize("timedelta_mode", [False, True])
+async def test_final_edit_waits_for_server_and_marks_text_only_after_delivery(flood_clock, monkeypatch, timedelta_mode):
+    monkeypatch.setenv("PTB_TIMEDELTA", "1" if timedelta_mode else "0")
+    error = RetryAfter(timedelta(seconds=5))
+    assert isinstance(error.retry_after, timedelta if timedelta_mode else int)
+    transport = FloodTransport(flood_clock, edits=[error])
+    session = TelegramRenderer(transport).open()
+    visible = []
+    with patch(
+        "app.response_delivery.renderer.record_first_visible_text",
+        side_effect=lambda: visible.append(flood_clock.now),
+    ):
+        receipt = await session.finalize(
+            displayed_text="answer", model_content="answer", title="Answer", actions=_actions()
         )
+    assert transport.calls == [("edit", 100.0, "answer"), ("edit", 105.0, "answer")]
+    assert flood_clock.waits == [5.0] and visible == [105.0]
+    assert receipt.message_ids == (1,) and transport.edits[0]["reply_markup"] == _actions()
 
+
+@pytest.mark.asyncio
+async def test_legacy_flood_hint_waits_until_retry_after_and_preserves_final(flood_clock):
+    transport = FloodTransport(flood_clock, edits=[RuntimeError("429 Too Many Requests retry_after=1")] * 2)
+    receipt = await TelegramRenderer(transport).open().finalize(displayed_text="answer", title="Answer", actions=None)
+    assert transport.calls == [("edit", t, "answer") for t in (100.0, 101.0, 102.0)]
     assert receipt.kind is DeliveryKind.MESSAGE
-    assert len(transport.edits) == 3
-    assert transport.sends == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("long_read", [False, True])
+async def test_blocked_preview_skips_status_and_final_fallback_without_publication(flood_clock, long_read):
+    transport = FloodTransport(flood_clock, edits=[RetryAfter(120)])
+    publisher = AsyncMock(return_value="https://example.test/article")
+    storage = AsyncMock(return_value=True)
+    session = TelegramRenderer(
+        transport,
+        message_limit=50,
+        webapp_base_url="https://example.test",
+        store_long_message=storage,
+        create_telegraph_page=publisher,
+        telegraph_publication_enabled=True,
+        debounce_seconds=0,
+        min_chunk_size=1,
+    ).open()
+    with patch("app.response_delivery.renderer.record_first_visible_text") as mark:
+        await session.append("preview")
+        await session.show_status("please wait")
+        await session.append("x" * 60)
+        with pytest.raises(TelegramDeliveryError):
+            await session.finalize(displayed_text="z" * (100 if long_read else 4), title="Answer", actions=None)
+    assert transport.calls == [("edit", 100.0, "preview ▌")]
+    assert flood_clock.waits == []
+    mark.assert_not_called()
+    storage.assert_not_awaited()
+    publisher.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("errors", "times"),
+    [((3, 3), [100.0, 103.0]), ((1, 1, 1), [100.0, 101.0, 102.0])],
+)
+async def test_final_flood_is_bounded_without_new_send_split_or_publication(flood_clock, errors, times):
+    transport = FloodTransport(flood_clock, edits=[RetryAfter(x) for x in errors])
+    publisher = AsyncMock()
+    storage = AsyncMock(return_value=True)
+    session = TelegramRenderer(
+        transport,
+        message_limit=50,
+        webapp_base_url="https://example.test",
+        store_long_message=storage,
+        create_telegraph_page=publisher,
+        telegraph_publication_enabled=True,
+    ).open()
+    with (
+        patch("app.response_delivery.renderer.record_first_visible_text") as mark,
+        pytest.raises(TelegramDeliveryError),
+    ):
+        await session.finalize(displayed_text="z" * 100, model_content="z", title="Answer", actions=None)
+    assert [(method, t) for method, t, text in transport.calls] == [("edit", t) for t in times]
+    storage.assert_awaited_once()
+    publisher.assert_not_awaited()
+    mark.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_deleted_placeholder_retry_repeats_only_rejected_send(flood_clock):
+    transport = FloodTransport(flood_clock, edits=[ValueError("placeholder removed")], sends=[RetryAfter(2)])
+    receipt = (
+        await TelegramRenderer(transport).open().finalize(displayed_text="final", title="Answer", actions=_actions())
+    )
+    assert [(m, t) for m, t, _ in transport.calls] == [("edit", 100.0), ("send", 100.0), ("send", 102.0)]
+    assert receipt.message_ids == (2,) and transport.sends[0]["reply_markup"] == _actions()
+
+
+@pytest.mark.asyncio
+async def test_split_retries_only_rejected_part_and_preserves_action_rows(flood_clock):
+    transport = FloodTransport(flood_clock, sends=[RetryAfter(2)])
+    session = TelegramRenderer(transport, message_limit=50, private_content=True).open()
+    receipt = await session.finalize(displayed_text="a" * 90, model_content="a", title="Answer", actions=_actions())
+    assert [(m, t) for m, t, _ in transport.calls] == [("edit", 100.0), ("send", 100.0), ("send", 102.0)]
+    assert transport.calls[1][2] == transport.calls[2][2]
+    assert receipt.message_ids == (1, 2)
+    assert transport.edits[0]["reply_markup"] is None and transport.sends[0]["reply_markup"] == _actions()
+
+
+@pytest.mark.asyncio
+async def test_preview_cooldown_can_expire_before_the_final_write(flood_clock):
+    transport = FloodTransport(flood_clock, edits=[RetryAfter(20)])
+    session = TelegramRenderer(transport, debounce_seconds=0, min_chunk_size=1).open()
+    await session.append("before")
+    flood_clock.now += 17
+    await session.append(" after")
+    with patch("app.response_delivery.renderer.record_first_visible_text") as mark:
+        receipt = await session.finalize(displayed_text="final", model_content="final", title="Answer", actions=None)
+    assert transport.calls == [("edit", 100.0, "before ▌"), ("edit", 120.0, "final")]
+    assert flood_clock.waits == [3.0] and receipt.message_ids == (1,)
+    mark.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_split_shares_its_budget_and_does_not_replay_visible_parts(flood_clock):
+    transport = FloodTransport(flood_clock, sends=[RetryAfter(3), None, RetryAfter(3)])
+    session = TelegramRenderer(transport, message_limit=50, private_content=True).open()
+    with (
+        patch("app.response_delivery.renderer.record_first_visible_text") as mark,
+        pytest.raises(TelegramDeliveryError),
+    ):
+        await session.finalize(displayed_text="a" * 120, model_content="a", title="Answer", actions=_actions())
+    assert [(m, t) for m, t, _ in transport.calls] == [
+        ("edit", 100.0),
+        ("send", 100.0),
+        ("send", 103.0),
+        ("send", 103.0),
+    ]
+    assert len(transport.edits) == len(transport.sends) == 1 and flood_clock.waits == [3.0]
+    mark.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_rejected_telegraph_link_is_not_replaced_with_a_split_message(flood_clock):
+    transport = FloodTransport(flood_clock, edits=[RetryAfter(120)])
+    publish = AsyncMock(return_value="https://example.test/article")
+    session = TelegramRenderer(
+        transport,
+        message_limit=50,
+        webapp_base_url="",
+        create_telegraph_page=publish,
+        telegraph_publication_enabled=True,
+    ).open()
+    with pytest.raises(TelegramDeliveryError):
+        await session.finalize(displayed_text="a" * 90, title="Answer", actions=None)
+    publish.assert_awaited_once()
+    assert [method for method, _, _ in transport.calls] == ["edit"]
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_send_failure_is_not_replayed(flood_clock):
+    transport = FloodTransport(
+        flood_clock, edits=[RuntimeError("deleted")], sends=[TimeoutError("lost ack for chat 429")]
+    )
+    session = TelegramRenderer(transport).open()
+    with pytest.raises(TelegramDeliveryError):
+        await session.finalize(displayed_text="x", title="Answer", actions=None)
+    assert transport.calls == [("edit", 100.0, "x"), ("send", 100.0, "x")]
+    assert flood_clock.waits == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_server_flood_wait_does_not_send_a_fallback(flood_clock, monkeypatch):
+    from app.response_delivery import renderer as module
+
+    sleeping = asyncio.Event()
+
+    async def wait(_):
+        sleeping.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(module.asyncio, "sleep", wait)
+    transport = FloodTransport(flood_clock, edits=[RetryAfter(2)])
+    task = asyncio.create_task(
+        TelegramRenderer(transport).open().finalize(displayed_text="x", title="Answer", actions=None)
+    )
+    await asyncio.wait_for(sleeping.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert transport.calls == [("edit", 100.0, "x")]
 
 
 @pytest.mark.asyncio

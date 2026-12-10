@@ -11,10 +11,12 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from telegram.error import RetryAfter
 
 from app.observability.events import emit, record_exception
 from app.observability.request_metrics import observe_transport, record_first_visible_text
@@ -42,6 +44,15 @@ class RendererProtocolError(RuntimeError):
 
 class TelegramDeliveryError(RuntimeError):
     pass
+
+
+class _TelegramFloodWait(TelegramDeliveryError):
+    pass
+
+
+@dataclass(slots=True)
+class _FloodWaitBudget:
+    remaining: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,14 +256,46 @@ class TelegramRenderer:
         self._private_content = private_content
         self._debounce_seconds = debounce_seconds
         self._min_chunk_size = min_chunk_size
+        self._retry_at = 0.0
 
     def open(self) -> TelegramRenderSession:
         return TelegramRenderSession(self)
 
-    @staticmethod
-    def _is_rate_limited(error: Exception) -> bool:
-        message = str(error).lower()
-        return any(marker in message for marker in ("429", "flood", "too many requests", "retry_after"))
+    async def _wait_for_flood(self, budget: _FloodWaitBudget | None) -> None:
+        while self._retry_at > (now := time.monotonic()):
+            delay = self._retry_at - now
+            if budget is None or delay > budget.remaining:
+                raise _TelegramFloodWait("Telegram flood wait exceeds the remaining delivery budget")
+            try:
+                await asyncio.sleep(delay)
+            finally:
+                budget.remaining = max(0.0, budget.remaining - (time.monotonic() - now))
+
+    async def _write_with_retry[T](
+        self, write: Callable[[], Awaitable[T]], budget: _FloodWaitBudget | None, *, legacy_edit: bool = False
+    ) -> T:
+        attempts = 0
+        while True:
+            await self._wait_for_flood(budget)
+            try:
+                return await write()
+            except Exception as error:
+                if isinstance(error, RetryAfter):
+                    hint = error.retry_after
+                    delay = hint.total_seconds() if isinstance(hint, timedelta) else float(hint)
+                else:
+                    message = str(error).lower()
+                    if not legacy_edit or not any(
+                        x in message for x in ("429", "flood", "too many requests", "retry_after")
+                    ):
+                        raise
+                    explicit = re.search(r"\bretry_after\s*[:=]\s*(\d+(?:\.\d+)?)", message)
+                    delay = float(explicit[1]) if explicit else 0.5 * 2**attempts + random.uniform(0, 0.3)
+                self._retry_at = max(self._retry_at, time.monotonic() + delay)
+                self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
+                attempts += 1
+                if budget is None or attempts == 3:
+                    raise _TelegramFloodWait("Telegram did not accept this write before the retry limit") from error
 
     async def _edit_with_retry(
         self,
@@ -260,31 +303,24 @@ class TelegramRenderer:
         *,
         parse_mode: str | None,
         reply_markup: InlineKeyboardMarkup | None,
-        max_attempts: int = 3,
+        budget: _FloodWaitBudget | None = None,
     ) -> None:
-        """Bounded retry for Telegram flood control; other failures stay recoverable."""
-        last_error: Exception | None = None
-        for attempt in range(max_attempts):
-            try:
-                await self._transport.edit(
-                    text,
-                    parse_mode=parse_mode,
-                    reply_markup=reply_markup,
-                )
-                return
-            except asyncio.CancelledError:
+        try:
+            await self._write_with_retry(
+                lambda: self._transport.edit(text, parse_mode=parse_mode, reply_markup=reply_markup),
+                budget,
+                legacy_edit=True,
+            )
+        except Exception as error:
+            if "not modified" not in str(error).lower():
                 raise
-            except Exception as error:
-                if "not modified" in str(error).lower():
-                    return
-                last_error = error
-                if not self._is_rate_limited(error) or attempt == max_attempts - 1:
-                    raise
-                backoff = (0.5 * (2**attempt)) + random.uniform(0, 0.3)
-                self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
-                await asyncio.sleep(backoff)
-        assert last_error is not None
-        raise last_error
+
+    async def _send_with_retry(
+        self, text: str, *, parse_mode: str | None, reply_markup: InlineKeyboardMarkup | None, budget: _FloodWaitBudget
+    ) -> TelegramMessageRef:
+        return await self._write_with_retry(
+            lambda: self._transport.send(text, parse_mode=parse_mode, reply_markup=reply_markup), budget
+        )
 
     async def _replace_or_send(
         self,
@@ -292,6 +328,7 @@ class TelegramRenderer:
         *,
         parse_mode: str | None,
         reply_markup: InlineKeyboardMarkup | None,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> tuple[TelegramMessageRef, bool]:
         try:
@@ -299,11 +336,12 @@ class TelegramRenderer:
                 text,
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
+                budget=budget,
             )
             if on_visible_text is not None:
                 on_visible_text()
             return self._transport.current_ref, False
-        except asyncio.CancelledError:
+        except _TelegramFloodWait, asyncio.CancelledError:
             raise
         except Exception as edit_error:
             edit_error_id = record_exception(
@@ -323,15 +361,16 @@ class TelegramRenderer:
                 error_id=edit_error_id,
             )
             try:
-                ref = await self._transport.send(
+                ref = await self._send_with_retry(
                     text,
                     parse_mode=parse_mode,
                     reply_markup=reply_markup,
+                    budget=budget,
                 )
                 if on_visible_text is not None:
                     on_visible_text()
                 return ref, True
-            except asyncio.CancelledError:
+            except _TelegramFloodWait, asyncio.CancelledError:
                 raise
             except Exception as send_error:
                 raise TelegramDeliveryError(f"Telegram edit and send recovery failed: {send_error}") from send_error
@@ -341,6 +380,7 @@ class TelegramRenderer:
         displayed_text: str,
         actions: InlineKeyboardMarkup | None,
         *,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt:
         html = _formatted_html(displayed_text)
@@ -354,18 +394,20 @@ class TelegramRenderer:
             parts[0],
             parse_mode="HTML",
             reply_markup=first_markup,
+            budget=budget,
             on_visible_text=on_visible_text,
         )
         refs.append(first_ref)
         for index, part in enumerate(parts[1:], start=1):
             markup = actions if index == len(parts) - 1 else None
             try:
-                ref = await self._transport.send(
+                ref = await self._send_with_retry(
                     part,
                     parse_mode="HTML",
                     reply_markup=markup,
+                    budget=budget,
                 )
-            except asyncio.CancelledError:
+            except _TelegramFloodWait, asyncio.CancelledError:
                 raise
             except Exception as exc:
                 raise TelegramDeliveryError(f"Telegram split failed on part {index + 1}: {exc}") from exc
@@ -391,6 +433,7 @@ class TelegramRenderer:
         displayed_text: str,
         actions: InlineKeyboardMarkup | None,
         title: str,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt | None:
         try:
@@ -424,8 +467,11 @@ class TelegramRenderer:
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
+        except _TelegramFloodWait:
+            raise
         except TelegramDeliveryError as exc:
             logging.warning("Reader presentation failed for uid=%s: %s", uid, exc)
             return None
@@ -460,6 +506,7 @@ class TelegramRenderer:
         displayed_text: str,
         actions: InlineKeyboardMarkup | None,
         title: str,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt | None:
         if not self._telegraph_publication_enabled:
@@ -484,8 +531,11 @@ class TelegramRenderer:
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
+        except _TelegramFloodWait:
+            raise
         except TelegramDeliveryError as exc:
             logging.warning("Telegraph presentation failed: %s", exc)
             return None
@@ -504,12 +554,15 @@ class TelegramRenderer:
         actions: InlineKeyboardMarkup | None,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt:
+        budget = _FloodWaitBudget()
+        await self._wait_for_flood(budget)
         formatted = _formatted_html(displayed_text)
         if fits_telegram_html(formatted, self._message_limit):
             ref, _ = await self._replace_or_send(
                 formatted,
                 parse_mode="HTML",
                 reply_markup=actions,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             return DeliveryReceipt(
@@ -532,6 +585,7 @@ class TelegramRenderer:
                 displayed_text=displayed_text,
                 actions=actions,
                 title=title,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             if reader is not None:
@@ -550,6 +604,7 @@ class TelegramRenderer:
                 displayed_text=displayed_text,
                 actions=actions,
                 title=title,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             if telegraph is not None:
@@ -562,7 +617,7 @@ class TelegramRenderer:
             reason_code="private_or_publication_unavailable",
             private_content=self._private_content,
         )
-        return await self._split(displayed_text, actions, on_visible_text=on_visible_text)
+        return await self._split(displayed_text, actions, budget=budget, on_visible_text=on_visible_text)
 
 
 class TelegramRenderSession:
