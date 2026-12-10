@@ -27,7 +27,6 @@ def shared_reply_parts(message, user_id: int, text: str) -> list[str] | None:
     previous = shared_audience(reply, user_id)
     if previous is None or previous[0] != scope[0]:
         return None
-    # A Telegram forum topic starter may itself carry no message_thread_id.
     if previous[1] != scope[1] and not (
         previous[1] is None and scope[1] is not None and getattr(reply, "message_id", None) == scope[1]
     ):

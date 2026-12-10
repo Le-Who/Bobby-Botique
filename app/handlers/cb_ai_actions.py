@@ -754,8 +754,6 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                     _chat_state = chat_state
                     assert _chat_state is not None
                     if shared:
-                        # Only this participant's original input and the text delivered for this particular reply.
-                        # Never infer a group topic from the sender's DM or from another visible button.
                         assert request is not None and request.shared_partial is not None
                         _chat_state.history = [
                             {"role": "user", "parts": list(request.text_parts or (request.user_text,))},

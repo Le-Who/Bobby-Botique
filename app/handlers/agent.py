@@ -72,7 +72,6 @@ async def process_long_request(
         else:
             text = ""
 
-        # Regular group text is a separate audience, not the sender's personal DM.
         ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
         chat_state = (
             await state_for_turn(user_id, effective_msg, get_user_chat)

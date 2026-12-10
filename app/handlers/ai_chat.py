@@ -263,7 +263,6 @@ async def _handle_regular_chat(
             await placeholder_message.edit_text(t("error.generic", detect_language(user_message)))
             return
     elif scope is not None:
-        # Reused call sites (voice, retries) may supply a personal snapshot.
         chat_state = await get_shared_turn_state(user_id, scope)
     if not private_turn:
         capture_text_memory = False
