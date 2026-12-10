@@ -566,3 +566,31 @@ async def test_database_update_cannot_promote_previously_unranked_result(db_conn
     )
     assert updated.recordable is False
     assert (await repo.get_result(8111777, DAY)).recordable is False
+
+
+async def test_history_signatures_do_not_hydrate_old_spawn_sequences(db_conn, monkeypatch):
+    puzzle = repo.build_default_puzzle(DAY)
+    await repo.upsert_puzzle(
+        DAY,
+        board=puzzle.board,
+        goal_type=puzzle.goal_type,
+        goal_value=puzzle.goal_value,
+        spawn_sequence=puzzle.spawn_sequence,
+        seed=puzzle.seed,
+        par_moves=puzzle.par_moves,
+        target_seconds=puzzle.target_seconds,
+        status="ready",
+        expected_revision=0,
+    )
+    normalized = []
+    original = repo.normalize_spawn_sequence
+
+    def observed(raw):
+        result = original(raw)
+        normalized.extend(result)
+        return result
+
+    monkeypatch.setattr(repo, "normalize_spawn_sequence", observed)
+    assert await repo.get_existing_puzzle_signatures() == {repo.puzzle_signature(puzzle)}
+    assert not normalized
+    assert (await repo.get_puzzle(DAY)).spawn_sequence == normalized == puzzle.spawn_sequence

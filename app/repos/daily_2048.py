@@ -364,8 +364,7 @@ async def get_puzzle(puzzle_date: date) -> Daily2048Puzzle | None:
 async def get_existing_puzzle_signatures(*, limit: int = DEFAULT_SIGNATURE_LOOKBACK) -> set[str]:
     rows = await db.db_query(
         """
-        SELECT puzzle_date, board, goal_type, goal_value, spawn_sequence, seed,
-               par_moves, target_seconds, status, solution_moves, prepared_at
+        SELECT puzzle_date, board, goal_type, goal_value, par_moves, target_seconds
         FROM public.daily_2048_puzzles
         WHERE status <> 'disabled'
         ORDER BY puzzle_date DESC
