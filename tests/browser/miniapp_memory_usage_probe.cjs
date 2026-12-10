@@ -94,7 +94,6 @@ const {html, scenario} = JSON.parse(fs.readFileSync(0, 'utf8'));
       await page.clock.runFor(60000);
       assert.equal(stats.length,2, 'typing, scrolling and a minute of idle do not poll statistics');
     } else {
-      // This delayed server view already includes the pending first DELETE. Do not subtract twice.
       await send(1); await pending(writes,0);
       await respond(0,{total_memories:2,limit:10}); await usage('- / -',0);
       await finish(0,1); await respond(1,{total_memories:2,limit:10}); await usage('2 / 10',20);

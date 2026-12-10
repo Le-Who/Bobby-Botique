@@ -695,7 +695,6 @@ async function loadMemoryUsage() {
     if (usageRead === read && !signal.aborted && Number.isSafeInteger(s?.total_memories) && s.total_memories >= 0 &&
         Number.isSafeInteger(s.limit) && s.limit > 0) paintMemoryUsage(s.total_memories, s.limit);
   } catch {
-    // A failed read is not an empty archive; keep the last confirmed count, if any.
   } finally { read.pending = false; }
 }
 
@@ -1009,7 +1008,6 @@ function scheduleDelete(id, cardNode) {
     clearTimeout(operation.timer);
     operation.retireUndo();
     activeMemoryDeletes++;
-    // The server may have counted an in-flight deletion; refresh once the batch settles.
     if (usageRead?.pending) usageRead = null;
     if (isFetching) { leaveMemories(); deferredMemoryVisit = memoryVisit; updateMemoryMore(); }
     try {
