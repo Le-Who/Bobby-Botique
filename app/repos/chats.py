@@ -22,6 +22,7 @@ from app.database import (
     set_user_context,
 )
 from app.providers.base import is_freetheai_model, is_opencode_model, is_openrouter_model
+from app.utils.json_compat import json
 from app.utils.logging_config import timed_operation
 
 
@@ -42,48 +43,52 @@ def _extract_message_content(msg: dict) -> str:
     return ""
 
 
-from app.utils.json_compat import json
+_CHAT_READ = """
+SELECT
+    u.is_deep_dive,
+    u.deep_dive_thread_id,
+    c.model,
+    c.token_count,
+    c.search_enabled,
+    c.system_prompt,
+    c.context_summary,
+    c.thinking_level,
+    c.ltm_enabled,
+    c.memory_epoch,
+    c.private_data_blocked,
+    c.branch_id,
+    c.temperature,
+    c.voice_id,
+    c.tts_temperature,
+    c.live_voice_name,
+    c.live_thinking_level,
+    c.live_connection_mode{history}
+FROM public.users u
+LEFT JOIN public.chats c ON u.user_id = c.user_id
+WHERE u.user_id = $1
+"""
+_CHAT_METADATA_READ = _CHAT_READ.format(history="")
+_CHAT_HISTORY_READ = _CHAT_READ.format(
+    history=""",
+COALESCE(
+    (SELECT jsonb_agg(jsonb_build_object('role', role, 'content', content) ORDER BY id ASC)
+     FROM public.active_chat_messages
+     WHERE user_id = u.user_id),
+    '[]'::jsonb
+) AS messages"""
+)
 
 
 @timed_operation("get_user_chat")
-async def get_user_chat(user_id: int) -> ChatState | None:
-    """Load the active chat state for a user from the database."""
+async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatState | None:
+    """Load a chat snapshot, omitting history only for metadata-only operations."""
     if not db_manager.is_connected:
         await reconnect_database()
 
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(user_id, False, conn=conn)
         try:
-            query = """
-                SELECT
-                    u.is_deep_dive,
-                    u.deep_dive_thread_id,
-                    c.model,
-                    c.token_count,
-                    c.search_enabled,
-                    c.system_prompt,
-                    c.context_summary,
-                    c.thinking_level,
-                    c.ltm_enabled,
-                    c.memory_epoch,
-                    c.private_data_blocked,
-                    c.branch_id,
-                    c.temperature,
-                    c.voice_id,
-                    c.tts_temperature,
-                    c.live_voice_name,
-                    c.live_thinking_level,
-                    c.live_connection_mode,
-                    COALESCE(
-                        (SELECT jsonb_agg(jsonb_build_object('role', role, 'content', content) ORDER BY id ASC)
-                         FROM public.active_chat_messages
-                         WHERE user_id = u.user_id),
-                        '[]'::jsonb
-                    ) as messages
-                FROM public.users u
-                LEFT JOIN public.chats c ON u.user_id = c.user_id
-                WHERE u.user_id = $1
-            """
+            query = _CHAT_HISTORY_READ if include_history else _CHAT_METADATA_READ
             result = await db_query(query, (user_id,), conn=conn)
 
             if not result:

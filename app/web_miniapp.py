@@ -1150,7 +1150,7 @@ async def api_update_settings(user_id: int):
     try:
         from app.repos.chats import get_user_chat, update_user_chat
 
-        chat_state = await get_user_chat(user_id)
+        chat_state = await get_user_chat(user_id, include_history=False)
         if not chat_state:
             return jsonify({"error": "no_chat"}), 404
 
@@ -1260,7 +1260,7 @@ async def api_update_settings(user_id: int):
             from app import state
 
             async with state.get_user_lock(user_id):
-                current = await get_user_chat(user_id)
+                current = await get_user_chat(user_id, include_history=False)
                 if current is None:
                     return jsonify({"error": "state_changed"}), 409
                 if "thinking_level" in changed_fields:
