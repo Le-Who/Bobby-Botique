@@ -4,6 +4,7 @@ const { chromium } = require('playwright');
 const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 (async () => {
   if (payload.scenario.startsWith('delete_cursor_')) return require('./miniapp_memory_cursor_probe.cjs')(payload);
+  if (payload.scenario === 'memory_swipe_ownership') return require('./miniapp_memory_swipe_probe.cjs')(payload);
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext();
