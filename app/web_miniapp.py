@@ -31,6 +31,7 @@ from telegram.error import TelegramError
 
 from app.bot_instance import get_bot
 from app.config import GEMINI_LIVE_MODEL, GEMINI_LIVE_VOICE_NAME, settings
+from app.errors import DatabaseConnectionError
 from app.games import crocodile_runtime as _croc_runtime
 from app.natal.city_catalog import find_city_by_id, search_cities, search_countries
 from app.natal.models import BirthInput, ReportType, TimePrecision
@@ -1013,6 +1014,8 @@ async def api_list_memories(user_id: int):
 
         offset = request.args.get("offset", 0, type=int)
         limit = min(request.args.get("limit", 20, type=int), 50)
+        if not 0 <= offset < 2**63 or limit < 0:
+            return jsonify({"error": "invalid_pagination"}), 400
 
         memories = await list_memories(user_id, offset=offset, limit=limit)
 
@@ -1021,8 +1024,11 @@ async def api_list_memories(user_id: int):
                 m["created_at"] = m["created_at"].isoformat()
 
         return jsonify({"memories": memories, "offset": offset, "limit": limit})
+    except DatabaseConnectionError:
+        logger.warning("Mini App memory storage unavailable")
+        return jsonify({"error": "temporarily_unavailable"}), 503
     except Exception as e:
-        logger.error("Mini App list memories error: %s", e, exc_info=True)
+        logger.error("Mini App list memories failed: %s", type(e).__name__)
         return jsonify({"error": "internal_error"}), 500
 
 

@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 
+import asyncpg
 from cachetools import TTLCache
 from google.genai import types
 
@@ -24,6 +25,7 @@ from app.database import (
     db_query,
     set_user_context,
 )
+from app.errors import TRANSIENT_DATABASE_ERRORS, DatabaseConnectionError
 from app.observability.events import emit
 from app.observability.workload_events import start_workload_attempt
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
@@ -1715,34 +1717,34 @@ async def list_memories(
     offset: int = 0,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """List memories for a user, ordered by newest first (for /memory UI)."""
+    """List nonexpired owner records; a storage outage is not an empty page."""
+    pool = db_manager.pool
+    if pool is None:
+        raise DatabaseConnectionError("Memory storage unavailable")
     try:
-        async with db_manager.pool.acquire() as conn, conn.transaction():
+        async with pool.acquire() as conn, conn.transaction():
             await set_user_context(user_id, False, conn=conn)
-            results = await db_query(
+            return await db_query(
                 """
-                    SELECT id, content, source_type, created_at
-                    FROM long_term_memory
-                    WHERE user_id = $1
-                      AND (expires_at IS NULL OR expires_at > now())
-                    ORDER BY created_at DESC
-                    LIMIT $2 OFFSET $3
-                    """,
+                SELECT id, content, source_type, created_at
+                FROM long_term_memory
+                WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > now())
+                ORDER BY created_at DESC LIMIT $2 OFFSET $3
+                """,
                 (user_id, limit, offset),
                 conn=conn,
             )
-            return [
-                {
-                    "id": r["id"],
-                    "content": r["content"],
-                    "source_type": r["source_type"],
-                    "created_at": r["created_at"],
-                }
-                for r in (results or [])
-            ]
-    except Exception as e:
-        logging.error("Failed to list memories for user %d: %s", user_id, e, exc_info=True)
-        return []
+    except asyncpg.InterfaceError as exc:
+        if not pool.is_closing():
+            raise
+        raise DatabaseConnectionError("Memory storage unavailable") from exc
+    except (
+        *TRANSIENT_DATABASE_ERRORS,
+        asyncpg.InsufficientResourcesError,
+        asyncpg.TransactionRollbackError,
+        asyncpg.QueryCanceledError,
+    ) as exc:
+        raise DatabaseConnectionError("Memory storage unavailable") from exc
 
 
 async def cleanup_expired_memories() -> int:
