@@ -194,8 +194,63 @@ def _progress_delayed_html(bot_name: str, lang: str) -> str:
     return t("inline.delayed", lang, bot_name=_html.escape(bot_name))
 
 
-def _get_loading_keyboard(lang: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton(t("inline.loading", lang), callback_data="inline_noop")]])
+def _get_loading_keyboard(
+    lang: str, label: str = "inline.loading", callback: str = "inline_noop"
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(t(label, lang), callback_data=callback)]])
+
+
+def _article(
+    result_id: str,
+    title: str,
+    description: str,
+    text: str | InputTextMessageContent,
+    keyboard: InlineKeyboardMarkup | None = None,
+    *,
+    plain: bool = False,
+) -> InlineQueryResultArticle:
+    if isinstance(text, str):
+        text = InputTextMessageContent(text) if plain else InputTextMessageContent(text, parse_mode="HTML")
+    return InlineQueryResultArticle(
+        id=result_id, title=title, description=description, input_message_content=text, reply_markup=keyboard
+    )
+
+
+def _tarot_choices(question: str, lang: str) -> list[InlineQueryResultArticle]:
+    keyboard = _get_loading_keyboard(lang, "inline.tarot_btn")
+
+    def spread(kind: str) -> InlineQueryResultArticle:
+        key = f"inline.tarot_{kind}"
+        return _article(
+            f"tarot_{kind}",
+            t(f"{key}_title", lang),
+            question[:80] or t(f"{key}_desc", lang),
+            t(f"{key}_init", lang),
+            keyboard,
+        )
+
+    results = [] if question else [spread("daily")]
+    results.extend(
+        (
+            spread("yesno"),
+            spread("love"),
+            _article(
+                "tarot",
+                f"Таро: {question[:40]}" if question else t("inline.tarot_classic_title", lang),
+                t("inline.tarot_desc", lang),
+                t("inline.tarot_init", lang),
+                keyboard,
+            ),
+            spread("celtic"),
+            _article(
+                "tarot_fortune",
+                t("inline.tarot_fortune_title", lang),
+                t("inline.tarot_fortune_desc", lang),
+                _build_fortune_cookie_html(),
+            ),
+        )
+    )
+    return results
 
 
 _RETRY_TTL_S = 300.0
@@ -276,79 +331,32 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
     bot_name = context.bot.first_name or "Bot"
     placeholder = _placeholder_html(bot_name, lang)
 
+    async def answer(*results: InlineQueryResultArticle) -> None:
+        await query.answer(list(results), cache_time=0, is_personal=True)
+
     if not user_query:
-        await query.answer(
-            results=[
-                InlineQueryResultArticle(
-                    id="hint",
-                    title=t("inline.hint_title", lang),
-                    description=t("inline.hint_desc", lang),
-                    input_message_content=InputTextMessageContent(
-                        message_text=placeholder,
-                        parse_mode="HTML",
-                    ),
-                    reply_markup=_get_loading_keyboard(lang),
-                )
-            ],
-            cache_time=0,
-            is_personal=True,
+        await answer(
+            _article(
+                "hint",
+                t("inline.hint_title", lang),
+                t("inline.hint_desc", lang),
+                placeholder,
+                _get_loading_keyboard(lang),
+            )
         )
         return
 
     followup = _parse_inline_followup_query(user_query)
     if followup:
-        token, followup_question = followup
+        token, question = followup
         inline_ctx = await get_inline_context(token)
-        if inline_ctx is None:
-            await query.answer(
-                results=[
-                    InlineQueryResultArticle(
-                        id="ctx_expired",
-                        title=t("inline.followup_title", lang),
-                        description=t("inline.followup_expired", lang),
-                        input_message_content=InputTextMessageContent(
-                            message_text=t("inline.followup_expired", lang),
-                        ),
-                    )
-                ],
-                cache_time=0,
-                is_personal=True,
-            )
-            return
-
-        if not followup_question:
-            await query.answer(
-                results=[
-                    InlineQueryResultArticle(
-                        id="ctx_hint",
-                        title=t("inline.followup_title", lang),
-                        description=t("inline.followup_hint", lang),
-                        input_message_content=InputTextMessageContent(
-                            message_text=t("inline.followup_hint", lang),
-                        ),
-                    )
-                ],
-                cache_time=0,
-                is_personal=True,
-            )
-            return
-
-        await query.answer(
-            results=[
-                InlineQueryResultArticle(
-                    id="ctx_followup",
-                    title=t("inline.followup_title", lang),
-                    description=followup_question[:120],
-                    input_message_content=InputTextMessageContent(
-                        message_text=placeholder,
-                        parse_mode="HTML",
-                    ),
-                    reply_markup=_get_loading_keyboard(lang),
-                )
-            ],
-            cache_time=0,
-            is_personal=True,
-        )
+        title = t("inline.followup_title", lang)
+        if inline_ctx is None or not question:
+            expired = inline_ctx is None
+            hint = t("inline.followup_expired" if expired else "inline.followup_hint", lang)
+            await answer(_article("ctx_expired" if expired else "ctx_hint", title, hint, hint, plain=True))
+        else:
+            await answer(_article("ctx_followup", title, question[:120], placeholder, _get_loading_keyboard(lang)))
         return
 
     from app.natal.compatibility import (
@@ -366,23 +374,21 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
         try:
             pair = parse_compatibility_query(user_query)
         except CompatibilityQueryError:
-            result = InlineQueryResultArticle(
-                id="compatibility_hint",
-                title=t("compat.guide_title", compatibility_lang),
-                description=t("compat.inline_description", compatibility_lang),
-                input_message_content=InputTextMessageContent(t("compat.guide", compatibility_lang), parse_mode="HTML"),
+            result = _article(
+                "compatibility_hint",
+                t("compat.guide_title", compatibility_lang),
+                t("compat.inline_description", compatibility_lang),
+                t("compat.guide", compatibility_lang),
             )
         else:
-            result = InlineQueryResultArticle(
-                id="compatibility",
-                title=t("compat.title", compatibility_lang),
-                description=t("compat.inline_description", compatibility_lang),
-                input_message_content=InputTextMessageContent(
-                    build_sign_compatibility_html(pair, lang=compatibility_lang), parse_mode="HTML"
-                ),
-                reply_markup=compatibility_keyboard(pair, bot_username=context.bot.username, lang=compatibility_lang),
+            result = _article(
+                "compatibility",
+                t("compat.title", compatibility_lang),
+                t("compat.inline_description", compatibility_lang),
+                build_sign_compatibility_html(pair, lang=compatibility_lang),
+                compatibility_keyboard(pair, bot_username=context.bot.username, lang=compatibility_lang),
             )
-        await query.answer([result], cache_time=0, is_personal=True)
+        await answer(result)
         return
 
     parsed = parse_inline_query(user_query)
@@ -453,185 +459,54 @@ async def _handle_inline_query_impl(update: Update, context: ContextTypes.DEFAUL
 
     if _BOARD_PREFIX_RE.match(user_query):
         topic = _BOARD_PREFIX_RE.sub("", user_query).strip() or user_query
-        board_init_html = t("inline.board_init", lang, topic=_html.escape(topic))
-        board_keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t("inline.loading", lang), callback_data="board_link:pending")]]
-        )
-        results_board = [
-            InlineQueryResultArticle(
-                id="board",
-                title=t("inline.board_topic", lang, topic=topic[:60]),
-                description=t("inline.board_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=board_init_html,
-                    parse_mode="HTML",
-                ),
-                reply_markup=board_keyboard,
+        await answer(
+            _article(
+                "board",
+                t("inline.board_topic", lang, topic=topic[:60]),
+                t("inline.board_desc", lang),
+                t("inline.board_init", lang, topic=_html.escape(topic)),
+                _get_loading_keyboard(lang, callback="board_link:pending"),
             )
-        ]
-        await query.answer(results_board, cache_time=0, is_personal=True)
+        )
         return
 
     if _CROC_PREFIX_RE.match(user_query):
         arg = _CROC_PREFIX_RE.sub("", user_query).strip()
-        is_custom = arg.startswith("=")
-        if is_custom:
+        if arg.startswith("="):
             label = t("inline.croc_custom", lang)
             desc = t("inline.croc_custom_desc", lang)
         else:
-            cat = arg or "разное"
-            label = t("inline.croc_category", lang, cat=cat[:40])
+            label = t("inline.croc_category", lang, cat=(arg or "разное")[:40])
             desc = t("inline.croc_cat_desc", lang)
-        croc_init_html = t("inline.croc_init", lang)
-        croc_keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t("inline.croc_loading", lang), callback_data="inline_noop")]]
-        )
-        results_croc = [
-            InlineQueryResultArticle(
-                id="croc",
-                title=label,
-                description=desc,
-                input_message_content=InputTextMessageContent(
-                    message_text=croc_init_html,
-                    parse_mode="HTML",
-                ),
-                reply_markup=croc_keyboard,
+        await answer(
+            _article(
+                "croc", label, desc, t("inline.croc_init", lang), _get_loading_keyboard(lang, "inline.croc_loading")
             )
-        ]
-        await query.answer(results_croc, cache_time=0, is_personal=True)
+        )
         return
 
     if _HOROSCOPE_PREFIX_RE.match(user_query):
-        arg = _HOROSCOPE_PREFIX_RE.sub("", user_query).strip()
-        if not arg:
-            arg = "Овен на сегодня"
-        horoscope_init_html = t("inline.horoscope_init", lang, arg=arg)
-        horoscope_keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t("inline.horoscope_btn", lang), callback_data="inline_noop")]]
-        )
-        results_horo = [
-            InlineQueryResultArticle(
-                id="horoscope",
-                title=f"✨ Гороскоп: {arg[:40]}",
-                description=t("inline.horoscope_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=horoscope_init_html,
-                    parse_mode="HTML",
-                ),
-                reply_markup=horoscope_keyboard,
+        arg = _HOROSCOPE_PREFIX_RE.sub("", user_query).strip() or "Овен на сегодня"
+        await answer(
+            _article(
+                "horoscope",
+                f"✨ Гороскоп: {arg[:40]}",
+                t("inline.horoscope_desc", lang),
+                t("inline.horoscope_init", lang, arg=arg),
+                _get_loading_keyboard(lang, "inline.horoscope_btn"),
             )
-        ]
-        await query.answer(results_horo, cache_time=0, is_personal=True)
+        )
         return
 
     if _TAROT_PREFIX_RE.match(user_query):
-        arg = _TAROT_PREFIX_RE.sub("", user_query).strip()
-        has_question = bool(arg)
-
-        if not arg:
-            arg = "Без вопроса"
-
-        loading_keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(t("inline.tarot_btn", lang), callback_data="inline_noop")]]
-        )
-        results_tarot = []
-
-        if not has_question:
-            results_tarot.append(
-                InlineQueryResultArticle(
-                    id="tarot_daily",
-                    title=t("inline.tarot_daily_title", lang),
-                    description=t("inline.tarot_daily_desc", lang),
-                    input_message_content=InputTextMessageContent(
-                        message_text=t("inline.tarot_daily_init", lang),
-                        parse_mode="HTML",
-                    ),
-                    reply_markup=loading_keyboard,
-                )
-            )
-
-        results_tarot.append(
-            InlineQueryResultArticle(
-                id="tarot_yesno",
-                title=t("inline.tarot_yesno_title", lang),
-                description=arg[:80] if has_question else t("inline.tarot_yesno_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=t("inline.tarot_yesno_init", lang),
-                    parse_mode="HTML",
-                ),
-                reply_markup=loading_keyboard,
-            )
-        )
-
-        results_tarot.append(
-            InlineQueryResultArticle(
-                id="tarot_love",
-                title=t("inline.tarot_love_title", lang),
-                description=arg[:80] if has_question else t("inline.tarot_love_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=t("inline.tarot_love_init", lang),
-                    parse_mode="HTML",
-                ),
-                reply_markup=loading_keyboard,
-            )
-        )
-
-        results_tarot.append(
-            InlineQueryResultArticle(
-                id="tarot",
-                title=(f"Таро: {arg[:40]}" if has_question else t("inline.tarot_classic_title", lang)),
-                description=t("inline.tarot_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=t("inline.tarot_init", lang),
-                    parse_mode="HTML",
-                ),
-                reply_markup=loading_keyboard,
-            )
-        )
-
-        results_tarot.append(
-            InlineQueryResultArticle(
-                id="tarot_celtic",
-                title=t("inline.tarot_celtic_title", lang),
-                description=arg[:80] if has_question else t("inline.tarot_celtic_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=t("inline.tarot_celtic_init", lang),
-                    parse_mode="HTML",
-                ),
-                reply_markup=loading_keyboard,
-            )
-        )
-
-        results_tarot.append(
-            InlineQueryResultArticle(
-                id="tarot_fortune",
-                title=t("inline.tarot_fortune_title", lang),
-                description=t("inline.tarot_fortune_desc", lang),
-                input_message_content=InputTextMessageContent(
-                    message_text=_build_fortune_cookie_html(),
-                    parse_mode="HTML",
-                ),
-            )
-        )
-
-        await query.answer(results_tarot, cache_time=0, is_personal=True)
+        await answer(*_tarot_choices(_TAROT_PREFIX_RE.sub("", user_query).strip(), lang))
         return
 
-    results = [
-        InlineQueryResultArticle(
-            id=tone_id,
-            title=label,
-            description=user_query[:120],
-            input_message_content=InputTextMessageContent(
-                message_text=placeholder,
-                parse_mode="HTML",
-            ),
-            reply_markup=_get_loading_keyboard(lang),
-        )
-        for tone_id, label, _ in _get_tones(lang)
-    ]
-
-    await query.answer(results, cache_time=0, is_personal=True)
+    loading = _get_loading_keyboard(lang)
+    content = InputTextMessageContent(placeholder, parse_mode="HTML")
+    await answer(
+        *(_article(tone_id, label, user_query[:120], content, loading) for tone_id, label, _ in _get_tones(lang))
+    )
 
 
 async def handle_chosen_inline_result(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
