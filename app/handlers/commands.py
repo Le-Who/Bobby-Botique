@@ -29,7 +29,7 @@ from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
-from app.repos.chats import append_chat_exchange, get_user_chat, update_user_chat
+from app.repos.chats import append_chat_exchange, get_chat_settings, get_user_chat, update_user_chat
 from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
@@ -185,7 +185,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await start_subscribe_horoscope(update, context)
         return
 
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
     await leave_tarot_for_chat(user_id, update.message)
     formatted_text, parse_mode, reply_markup = await menus.get_start_menu_content(chat_state, user_id=user_id)
 
@@ -329,7 +329,7 @@ async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
 
     formatted_text, parse_mode, reply_markup = menus.get_model_menu_content(chat_state, context)
 
@@ -617,7 +617,7 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
 
     model = menus.effective_chat_model(chat_state) or "(по умолчанию)"
     thinking = _thinking_display(chat_state)

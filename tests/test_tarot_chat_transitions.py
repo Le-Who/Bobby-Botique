@@ -59,7 +59,11 @@ async def test_ordinary_chat_action_clears_persisted_tarot(module, handler_name,
     with (
         patch("app.repos.users.load_user_state", new=AsyncMock(return_value=persisted)),
         patch("app.utils.decorators.is_authorized", new=AsyncMock(return_value=True)),
-        patch.object(module, "get_user_chat", new=AsyncMock(return_value=chat_state)),
+        patch.object(
+            module,
+            "get_chat_settings" if handler_name == "start_command" else "get_user_chat",
+            new=AsyncMock(return_value=chat_state),
+        ),
         patch.object(module, "update_user_chat", new=AsyncMock()),
         patch.object(module, "menus", menus),
         patch.object(module, "_is_user_busy", return_value=False, create=True),

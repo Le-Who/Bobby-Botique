@@ -37,7 +37,7 @@ from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
-from app.repos.chats import get_user_chat, set_ltm_enabled, update_user_chat
+from app.repos.chats import get_chat_settings, get_user_chat, set_ltm_enabled, update_user_chat
 from app.utils.formatting import TelegramFormatter
 
 
@@ -191,7 +191,7 @@ async def model_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await query.answer()
     user_id = query.from_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
     formatted_text, parse_mode, reply_markup = menus.get_model_menu_content(chat_state, context)
     with contextlib.suppress(telegram.error.BadRequest):
         await query.edit_message_text(formatted_text, parse_mode=parse_mode, reply_markup=reply_markup)

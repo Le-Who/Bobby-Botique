@@ -34,7 +34,9 @@ async def test_openai_reasoning_is_readonly_even_for_forged_controls_and_stale_h
         message=message,
         callback_query=query,
     )
-    monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(
+        commands, "get_chat_settings" if action == "settings" else "get_user_chat", AsyncMock(return_value=chat)
+    )
     monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=chat))
     monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _: False)
     save = AsyncMock()

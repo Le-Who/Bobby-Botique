@@ -169,7 +169,7 @@ class TestModelMenuCallback:
 
         with (
             patch(
-                "app.handlers.cb_navigation.get_user_chat",
+                "app.handlers.cb_navigation.get_chat_settings",
                 new_callable=AsyncMock,
                 return_value=mock_chat_state,
             ),
