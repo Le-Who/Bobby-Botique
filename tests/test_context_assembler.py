@@ -334,6 +334,75 @@ class TestRoleAlternation:
                 f"Consecutive same roles at index {i - 1} and {i}: {result.history[i - 1]['role']}"
             )
 
+    def test_assembled_groups_preserve_boundaries_parts_and_caller_owned_lists(self):
+        shared = ["ещё 🐈", {"text": "общая часть"}]
+        opaque = {"inline_data": {"data": b"\x00\xa0", "mime_type": "image/png"}}
+        user_parts = [opaque, "последний"]
+        original = [
+            {"role": "user", "parts": shared, "marker": 1},
+            {"role": "user", "parts": []},
+            {"role": "user", "parts": shared, "marker": 2},
+            {"role": "model", "parts": ["ответ"]},
+            {"role": "tool", "parts": ["событие"]},
+            {"role": "tool", "parts": ["результат"]},
+            {"role": "user", "parts": ["первый"]},
+        ]
+        expected = [
+            {"role": "user", "parts": shared * 2, "marker": 1},
+            {"role": "model", "parts": ["ответ"]},
+            {"role": "tool", "parts": ["событие", "результат"]},
+            {"role": "user", "parts": ["первый", *user_parts]},
+        ]
+
+        result = self.assembler.assemble(original, "последний", "system", user_parts=user_parts)
+
+        assert result.history == expected
+        assert result.retained_history == original
+        assert result.history[-1]["parts"][1] is opaque
+        result.history[0]["parts"].append("новое")
+        result.history[-1]["parts"].clear()
+        assert shared == ["ещё 🐈", {"text": "общая часть"}]
+        assert user_parts == [opaque, "последний"]
+        assert result.retained_history[0]["parts"] == shared
+        assert original[-1]["parts"] == ["первый"]
+
+    def test_assembled_adjacent_parts_preserve_custom_addition_dispatch(self):
+        class LoggedParts(list):
+            def __add__(self, other):
+                return [*self, "left dispatch", *other]
+
+        class ExportParts(list):
+            def __radd__(self, other):
+                return LoggedParts([*other, "right dispatch", *self])
+
+        history = [
+            make_msg("user", "first"),
+            {"role": "user", "parts": ExportParts(["second"])},
+        ]
+        result = self.assembler.assemble(history, "third", "S")
+        assert result.history == [
+            {"role": "user", "parts": ["first", "right dispatch", "second", "left dispatch", "third"]},
+        ]
+        assert history[0]["parts"] == ["first"]
+        assert history[1]["parts"] == ["second"]
+
+    def test_custom_addition_can_return_caller_owned_plain_list(self):
+        shared = ["owned elsewhere"]
+
+        class BorrowedParts(list):
+            def __radd__(self, other):
+                return shared
+
+        history = [make_msg("user", "first"), {"role": "user", "parts": BorrowedParts(["second"])}]
+        result = self.assembler.assemble(history, "third", "S")
+        assert result.history == [{"role": "user", "parts": ["owned elsewhere", "third"]}]
+        assert shared == ["owned elsewhere"]
+
+    @pytest.mark.parametrize("invalid_parts", ["not-parts", ("part",), {"text": "not a parts list"}])
+    def test_adjacent_invalid_parts_do_not_silently_turn_into_elements(self, invalid_parts):
+        with pytest.raises(TypeError):
+            self.assembler.assemble([make_msg("user", "first"), {"role": "user", "parts": invalid_parts}], "new", "S")
+
     def test_proper_alternation_with_summary(self):
         result = self.assembler.assemble(
             history=[make_msg("user", "Hi"), make_msg("model", "Hello")],

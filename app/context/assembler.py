@@ -324,12 +324,18 @@ class ContextAssembler:
             return history
 
         fixed: list[dict[str, Any]] = [{**history[0], "parts": list(history[0].get("parts", []))}]
+        owns_parts = True
         for msg in history[1:]:
             if msg.get("role") == fixed[-1].get("role"):
                 new_parts = msg.get("parts", [])
-                fixed[-1]["parts"] = fixed[-1]["parts"] + new_parts
+                if owns_parts and type(new_parts) is list:
+                    fixed[-1]["parts"].extend(new_parts)
+                else:
+                    fixed[-1]["parts"] = fixed[-1]["parts"] + new_parts
+                    owns_parts = False
             else:
                 fixed.append({**msg, "parts": list(msg.get("parts", []))})
+                owns_parts = True
 
         return fixed
 
