@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from telegram import Chat
 from telegram.error import RetryAfter
 
 from app import metrics
@@ -41,7 +42,7 @@ def boundary(monkeypatch):
     message = SimpleNamespace(
         message_id=25,
         message_thread_id=None,
-        chat=user,
+        chat=Chat(id=user.id, type="private"),
         chat_id=user.id,
         text="question",
         get_bot=lambda: None,
@@ -50,6 +51,7 @@ def boundary(monkeypatch):
     )
     original = make_original_message(caption="describe", user_id=user.id)
     original.from_user = user
+    original.chat = message.chat
     original.reply_text = reply
     message.reply_to_message = original
     collector = metrics.MetricsCollector()

@@ -39,10 +39,13 @@ async def test_e2e_happy_path_conversation(db_conn_with_key, force_test_db_conn)
     conn, key_hash = db_conn_with_key
     user_id = 999999
 
-    update = make_update(user_id=user_id, message_text="What is the capital of France?")
+    update = make_update(user_id=user_id, chat_id=user_id, message_text="What is the capital of France?")
     context = make_context()
 
     placeholder_msg = make_context().bot.send_message.return_value
+    placeholder_msg.chat = update.effective_chat
+    placeholder_msg.chat_id = user_id
+    placeholder_msg.message_id = 1001
     placeholder_msg.edit_text = AsyncMock()
     placeholder_msg.get_bot = MagicMock(return_value=context.bot)
     update.message.reply_text.return_value = placeholder_msg

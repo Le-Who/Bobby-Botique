@@ -67,7 +67,7 @@ class Message:
     def __init__(self):
         self.message_id = 1100
         self.chat_id = 11
-        self.chat = SimpleNamespace(id=11, type="private")
+        self.chat = SimpleNamespace(id=11, type="private", send_action=AsyncMock())
         self.reply_to_message = None
         self.message_thread_id = None
         self.visible = {"text": "thinking", "reply_markup": None}
@@ -269,6 +269,7 @@ async def request_flow(monkeypatch):
 
     def update(text="hello", *, edited=False):
         incoming = SimpleNamespace(
+            chat=message.chat,
             text=text,
             caption=None,
             photo=(),
@@ -281,7 +282,7 @@ async def request_flow(monkeypatch):
         return SimpleNamespace(
             update_id=len(owners) + 1,
             effective_user=SimpleNamespace(id=11),
-            effective_chat=SimpleNamespace(id=11, type="private", send_action=AsyncMock()),
+            effective_chat=incoming.chat,
             effective_message=incoming,
             message=None if edited else incoming,
             edited_message=incoming if edited else None,

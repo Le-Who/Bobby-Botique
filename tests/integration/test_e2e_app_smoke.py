@@ -106,7 +106,9 @@ async def test_integration_full_message_flow(db_conn, mock_db_manager, mock_exte
 
     mock_thinking_msg = MagicMock()
     mock_thinking_msg.edit_text = AsyncMock()
-    mock_thinking_msg.id = 123
+    mock_thinking_msg.id = mock_thinking_msg.message_id = 123
+    mock_thinking_msg.chat = mock_chat
+    mock_thinking_msg.chat_id = mock_chat.id
     mock_message.reply_text = AsyncMock(return_value=mock_thinking_msg)
 
     mock_update.message = mock_message
