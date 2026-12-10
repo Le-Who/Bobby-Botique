@@ -96,7 +96,7 @@ async def test_user_cancellation_awaits_cleanup_and_preserves_other_users(
             assert child.cancelled()
         assert not unrelated.done()
         assert autosave._inflight_memory_tasks == {unrelated}
-        assert autosave._inflight_memory_tasks_by_user == {12: {unrelated}}
+        assert autosave._inflight_memory_tasks_by_user == {12: {unrelated: None}}
     finally:
         release_cleanup.set()
         await _checkpoint()
@@ -104,3 +104,33 @@ async def test_user_cancellation_awaits_cleanup_and_preserves_other_users(
             if not task.done():
                 task.cancel()
         await asyncio.gather(owner, child, unrelated, return_exceptions=True)
+
+
+async def test_local_epoch_cutoff_keeps_same_and_newer_jobs_but_erase_still_cancels_all(memory_tasks):
+    jobs = {}
+    try:
+        for name, user, epoch in (
+            ("old", 11, 0),
+            ("legacy", 11, None),
+            ("same", 11, 2),
+            ("after", 11, 3),
+            ("peer", 12, 0),
+        ):
+            started = asyncio.Event()
+
+            async def wait(event=started):
+                event.set()
+                await asyncio.Event().wait()
+
+            jobs[name] = asyncio.create_task(wait())
+            autosave.register_memory_task(jobs[name], user, expected_epoch=epoch)
+            await started.wait()
+        assert await autosave.cancel_user_memory_tasks(11, before_epoch=2) == 2
+        assert {name for name, task in jobs.items() if task.cancelled()} == {"old", "legacy"}
+        assert await autosave.cancel_user_memory_tasks(11) == 2
+        assert {name for name, task in jobs.items() if task.cancelled()} == {"old", "legacy", "same", "after"}
+        assert not jobs["peer"].done()
+    finally:
+        for task in jobs.values():
+            task.cancel()
+        await asyncio.gather(*jobs.values(), return_exceptions=True)

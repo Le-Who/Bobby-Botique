@@ -308,7 +308,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
                 return _store()
 
-            submit_memory_task(user_id, _bg_doc_ltm, retry=2)
+            submit_memory_task(user_id, _bg_doc_ltm, expected_epoch=_memory_epoch, retry=2)
 
     except Exception as e:
         logging.error("Error processing document for user %s: %s", user_id, e, exc_info=True)

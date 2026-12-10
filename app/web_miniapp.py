@@ -1253,10 +1253,6 @@ async def api_update_settings(user_id: int):
             )
             original_chat.memory_epoch = chat_state.memory_epoch
             original_chat.ltm_enabled = requested_ltm_enabled
-            if not requested_ltm_enabled:
-                from app.repos.memory_autosave import cancel_user_memory_tasks
-
-                await cancel_user_memory_tasks(user_id)
 
         if changed_fields:
             from app import state

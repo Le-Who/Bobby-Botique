@@ -107,7 +107,7 @@ async def test_overlapping_owners_join_one_uninterrupted_cleanup(
             assert not child.done()
             assert all(not owner.done() for owner in owners.values())
             assert child in autosave._inflight_memory_tasks
-            assert autosave._inflight_memory_tasks_by_user[11] == {child}
+            assert autosave._inflight_memory_tasks_by_user[11] == {child: None}
             if unrelated is not None:
                 assert not unrelated.done()
                 assert unrelated.cancelling() == 0
@@ -143,7 +143,7 @@ async def test_overlapping_owners_join_one_uninterrupted_cleanup(
         await _checkpoint()
         remaining = {unrelated} if unrelated is not None else set()
         assert autosave._inflight_memory_tasks == remaining
-        assert autosave._inflight_memory_tasks_by_user == ({12: remaining} if remaining else {})
+        assert autosave._inflight_memory_tasks_by_user == ({12: dict.fromkeys(remaining)} if remaining else {})
         assert not memory_tasks._tasks
         assert asyncio.all_tasks() == tasks_before | remaining, "every completion join must finish with its owners"
     finally:
@@ -180,7 +180,7 @@ async def test_user_owner_joins_already_cancelling_child_without_interrupting_cl
         assert child.cancelling() == 1, "joining an existing cancellation must not send a second signal"
         assert not child.done()
         assert not owner.done()
-        assert autosave._inflight_memory_tasks_by_user == {11: {child}}
+        assert autosave._inflight_memory_tasks_by_user == {11: {child: None}}
         release_cleanup.set()
         assert await owner == 1
         assert cleanup_finished.is_set()

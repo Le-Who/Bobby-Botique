@@ -363,10 +363,6 @@ async def toggle_ltm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     from app.state import clear_retry_request
 
     clear_retry_request(user_id)
-    if not chat_state.ltm_enabled:
-        from app.repos.memory_autosave import cancel_user_memory_tasks
-
-        await cancel_user_memory_tasks(user_id)
 
     lang = _lang(update)
     formatted_text, parse_mode, keyboard = _build_settings_view(chat_state, lang)

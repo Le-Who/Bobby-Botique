@@ -234,7 +234,7 @@ def _store_memory_in_background(
 
         from app.repos.memory_autosave import submit_memory_task
 
-        submit_memory_task(user_id, _bg_store, retry=3)
+        submit_memory_task(user_id, _bg_store, expected_epoch=expected_epoch, retry=3)
     except Exception:
         pass
 

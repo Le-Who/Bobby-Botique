@@ -509,25 +509,27 @@ class VoiceReplyManager:
         finally:
             self._refresh_tasks.pop(user_id, None)
 
-    async def purge_user_jobs(self, user_id: int, *, ltm_only: bool = False) -> int:
+    async def purge_user_jobs(self, user_id: int, *, ltm_only: bool = False, before_epoch: int | None = None) -> int:
         """Cancel owned processing and scrub selected input after a privacy barrier."""
+
+        def selected(job: VoiceJob) -> bool:
+            return (not ltm_only or job.require_ltm) and (before_epoch is None or job.expected_epoch < before_epoch)
+
         removed = []
         async with self._lock:
             processing = [
-                task
-                for task, job in self._prefetch_tasks.items()
-                if job.user_id == user_id and (not ltm_only or job.require_ltm)
+                task for task, job in self._prefetch_tasks.items() if job.user_id == user_id and selected(job)
             ]
             retained: deque[VoiceJob] = deque()
             for job in self._queues.pop(user_id, ()):
-                if not ltm_only or job.require_ltm:
+                if selected(job):
                     removed.append(job)
                 else:
                     retained.append(job)
             if retained:
                 self._queues[user_id] = retained
             active = self._active_jobs.get(user_id)
-            if active is not None and (not ltm_only or active.require_ltm):
+            if active is not None and selected(active):
                 removed.append(active)
                 task = self._job_tasks.get(user_id)
                 if task is not None:

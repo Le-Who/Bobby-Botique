@@ -487,6 +487,7 @@ def _queue_voice_memory(user_id: int, audio: bytes, voice, ltm_epoch: int | None
         lambda: process_media_for_memory(
             audio, user_id, media_type="voice", telegram_file_id=file_id, expected_epoch=ltm_epoch
         ),
+        expected_epoch=ltm_epoch,
         retry=2,
     )
 

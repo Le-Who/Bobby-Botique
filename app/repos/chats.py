@@ -607,9 +607,11 @@ async def set_ltm_enabled(user_id: int, enabled: bool) -> int:
             before_epoch=memory_epoch,
             ltm_only=True,
         )
+        from app.repos.memory_autosave import cancel_user_memory_tasks
         from app.voice_engine import get_voice_reply_manager
 
-        await get_voice_reply_manager().purge_user_jobs(user_id, ltm_only=True)
+        await get_voice_reply_manager().purge_user_jobs(user_id, ltm_only=True, before_epoch=memory_epoch)
+        await cancel_user_memory_tasks(user_id, before_epoch=memory_epoch)
     return memory_epoch
 
 

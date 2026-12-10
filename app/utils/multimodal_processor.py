@@ -758,6 +758,7 @@ async def process_media_for_memory(
                 telegram_file_id=telegram_file_id,
                 expected_epoch=expected_epoch,
             ),
+            expected_epoch=expected_epoch,
             retry=0,
         )
 

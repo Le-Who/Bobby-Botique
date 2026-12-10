@@ -26,7 +26,7 @@ def manager(monkeypatch):
     return instance, owner
 
 
-def enqueue(manager, key="one", text="safe text", user_id=1):
+def enqueue(manager, key="one", text="safe text", user_id=1, *, epoch=1, ltm=False):
     bot = SimpleNamespace(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=100)),
         edit_message_text=AsyncMock(),
@@ -41,7 +41,8 @@ def enqueue(manager, key="one", text="safe text", user_id=1):
         reply_to_message_id=1,
         response_text=text,
         source_key=key,
-        expected_epoch=1,
+        expected_epoch=epoch,
+        require_ltm=ltm,
     )
 
 
@@ -701,3 +702,32 @@ async def test_oversized_aggregate_is_incomplete_audio_for_model_fallback(monkey
     monkeypatch.setattr("app.providers.tts_audio.MAX_TTS_AUDIO_BYTES", 3)
     monkeypatch.setattr(voice_engine, "_generate_single_chunk_gemini", AsyncMock(return_value=b"12"))
     assert await voice_engine._run_gemini_pipeline(["one", "two"], "Aoede", 1, require_complete=True) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_epoch", [1, 2])
+async def test_late_optout_purges_only_older_private_voice_jobs(manager, active_epoch):
+    instance, task_owner = manager
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    played = []
+
+    async def process(job):
+        started.set()
+        await finish.wait()
+        played.append(job.source_key)
+
+    instance._process_job = process
+    try:
+        assert (await enqueue(instance, "active", "first", epoch=active_epoch, ltm=True)).queued
+        await asyncio.wait_for(started.wait(), 2)
+        for key, epoch, ltm in [("old", 0, True), ("current", 2, True), ("future", 3, True), ("ordinary", 0, False)]:
+            assert (await enqueue(instance, key, key, epoch=epoch, ltm=ltm)).queued
+        assert await instance.purge_user_jobs(1, ltm_only=True, before_epoch=2) == 1 + int(active_epoch < 2)
+        finish.set()
+        await instance.wait_until_idle(1, timeout=2)
+        assert played == (["active"] if active_epoch == 2 else []) + ["current", "future", "ordinary"]
+    finally:
+        finish.set()
+        await instance.close()
+        await task_owner.drain(timeout=2)

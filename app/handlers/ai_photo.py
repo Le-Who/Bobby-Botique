@@ -357,7 +357,7 @@ async def _handle_photo_leased_impl(
 
                 return _store()
 
-            submit_memory_task(user_id, _bg_photo_ltm, retry=2)
+            submit_memory_task(user_id, _bg_photo_ltm, expected_epoch=_memory_epoch, retry=2)
 
     except TelegramFloodWait:
         mark_operation_failed()
