@@ -561,6 +561,8 @@ class MemoryQueueStore:
         key = hashlib.sha256(f"{actor}:{operation_id}".encode()).hexdigest()
         fingerprint = json.dumps(body, sort_keys=True)
         old = self.operations.get(key)
+        if old and old[2] <= self.clock():
+            old = None
         if old and old[0] != fingerprint:
             raise QueueConflict("operation_id_conflict")
         return key, fingerprint, old[1] if old else None
@@ -579,16 +581,18 @@ class MemoryQueueStore:
     ) -> JobSnapshot:
         self._sweep()
         key, fp, previous = self._command(actor, operation_id, ["cancel", task_id, expected_revision])
-        if previous:
-            return _snapshot(self.jobs[task_id], "local")
         m = self.jobs.get(task_id)
+        if previous:
+            if m and previous == (task_id, m["sequence"]):
+                return _snapshot(m, "local")
+            raise QueueConflict("revision_conflict")
         if not m or m["revision"] != expected_revision:
             raise QueueConflict("revision_conflict")
         if m["state"] in {"running", "cancel_requested"}:
             m.update(state="cancel_requested", revision=m["revision"] + 1, reason_code="cancel_requested")
         elif m["state"] in _ACTIVE:
             self._terminal(m, "cancelled", "cancel_requested")
-        self.operations[key] = (fp, task_id, self._retain(self.clock()))
+        self.operations[key] = (fp, (task_id, m["sequence"]), self._retain(self.clock()))
         return _snapshot(m, "local")
 
     async def retry_job(
@@ -649,7 +653,11 @@ class MemoryQueueStore:
             self._release_conflicts(m)
             for identity in m.get("identity_aliases", [m["identity"]]):
                 self.identities.pop(identity, None)
-        self.operations = {key: value for key, value in self.operations.items() if value[1] not in identifiers}
+        self.operations = {
+            key: value
+            for key, value in self.operations.items()
+            if (value[1][0] if isinstance(value[1], tuple) else value[1]) not in identifiers
+        }
 
     async def read_lane(self, lane: str) -> LaneSnapshot:
         if lane not in LANE_WORKERS:
