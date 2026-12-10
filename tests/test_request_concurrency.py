@@ -98,7 +98,8 @@ async def test_request_rejects_busy_user_then_accepts_after_cleanup(monkeypatch,
     events = []
     uid = request_boundary.user_id
 
-    async def process(placeholder, update, context, *, text_override, reply_with_voice):
+    async def process(placeholder, update, context, *, text_override, reply_with_voice, forwarded_photos):
+        assert forwarded_photos is None, "ordinary text must not inherit another request’s forwarded media"
         assert state.get_user_lock(uid).locked()
         assert reply_with_voice is False
         events.append(("start", text_override))
