@@ -251,7 +251,7 @@ async def test_public_recall_recovers_exact_keyword_after_transient_pg_trgm_prob
         VALUES($1,$2,'contract',$3::halfvec) RETURNING id""",
         USER,
         keyword,
-        str([1, -1] + [0] * 766),  # orthogonal to the uniform query embedding
+        str([1, -1] + [0] * 766),
     )
     clock = [100.0]
     probes = 0

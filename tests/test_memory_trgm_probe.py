@@ -47,7 +47,7 @@ async def test_concurrent_probes_fall_back_then_recover_without_a_restart(cold_p
     healthy = True
     cold_probe[0] += 1
     assert not await memory._check_trgm_available()
-    assert calls == 1  # concurrent and hot outage reads do not hammer PostgreSQL
+    assert calls == 1
     cold_probe[0] += 120
     await wave(True)
     assert await memory._check_trgm_available()
