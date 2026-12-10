@@ -206,7 +206,7 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
             f'<button class="code-action" onclick="downloadCode(this)" data-lang="{lang_display}">↓</button>'
             f'<button class="code-action" onclick="copyCode(this)">Копия</button>'
             f"</div></div>"
-            f'<pre><code class="language-{lang_display}" data-code="{html.escape(m.group(2))}">'
+            f'<pre><code class="language-{lang_display}" data-code="{code}">'
             f"{code}"
             f"</code></pre>"
             f"</div>"
