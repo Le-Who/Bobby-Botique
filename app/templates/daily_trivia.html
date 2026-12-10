@@ -385,6 +385,16 @@
       window.scrollTo({ top: 0, behavior: scrollBehavior });
     });
 
+    function restoreAnswers(stored, target) {
+      if (!Array.isArray(stored)) return;
+      stored.forEach(function (a) {
+        const qi = a.question_index;
+        if (qi >= 0 && qi < target.length) {
+          target[qi] = { selectedIdx: a.selected_index, isCorrect: a.is_correct };
+        }
+      });
+    }
+
     async function defInit(completedLane = null) {
       const controller = new AbortController();
       const timeout = setTimeout(function () { controller.abort(); }, 15000);
@@ -424,17 +434,7 @@
         if (userSuperResult) {
           superDeltaScore = userSuperResult.delta_score || 0;
           superCorrectCount = userSuperResult.correct_count || 0;
-          if (Array.isArray(userSuperResult.answers)) {
-            userSuperResult.answers.forEach(function (a) {
-              const qi = a.question_index;
-              if (qi >= 0 && qi < superQuestions.length) {
-                superPlayerAnswers[qi] = {
-                  selectedIdx: a.selected_index,
-                  isCorrect: a.is_correct
-                };
-              }
-            });
-          }
+          restoreAnswers(userSuperResult.answers, superPlayerAnswers);
         }
 
         if (data.user_result) {
@@ -442,17 +442,7 @@
           totalScore = r.final_score || 0;
           correctCount = r.correct_count || 0;
 
-          if (Array.isArray(r.answers)) {
-            r.answers.forEach(function (a) {
-              const qi = a.question_index;
-              if (qi >= 0 && qi < questions.length) {
-                playerAnswers[qi] = {
-                  selectedIdx: a.selected_index,
-                  isCorrect: a.is_correct
-                };
-              }
-            });
-          }
+          restoreAnswers(r.answers, playerAnswers);
 
           if (r.status === 'completed') {
             showFinishScreen(true );
@@ -763,103 +753,116 @@
       window.scrollTo({ top: 0, behavior: scrollBehavior });
     }
 
+    function reviewQuestion(q, answer, idx, superGame) {
+      const isCorrect = answer && answer.isCorrect;
+      const selectedIdx = answer ? answer.selectedIdx : -1;
+      const bodyId = `review-${superGame ? 'super' : 'main'}-${idx}`;
+
+      const item = document.createElement('div');
+      item.className = 'accordion-item ' + (isCorrect ? 'correct-item' : 'wrong-item');
+
+      if (superGame) item.style.borderColor = isCorrect ? '#396d5c' : '#70434e';
+
+      const trigger = document.createElement('button');
+      trigger.className = 'accordion-trigger';
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.setAttribute('aria-controls', bodyId);
+
+      const icon = document.createElement('span');
+      icon.className = 'accordion-icon ' + (isCorrect ? 'icon-correct' : 'icon-wrong');
+      icon.innerText = isCorrect ? '✓' : '✗';
+
+      const qText = document.createElement('span');
+      qText.className = 'accordion-question-text';
+      qText.innerText = superGame ? `[⚡] ${q.question}` : q.question;
+
+      const chevron = document.createElement('span');
+      chevron.className = 'accordion-chevron';
+      chevron.innerHTML = '&#9660;';
+
+      trigger.appendChild(icon);
+      trigger.appendChild(qText);
+      trigger.appendChild(chevron);
+      trigger.addEventListener('click', function () {
+        trigger.setAttribute('aria-expanded', String(item.classList.toggle('open')));
+      });
+
+      const body = document.createElement('div');
+      body.className = 'accordion-body';
+      body.id = bodyId;
+
+      const optsList = document.createElement('div');
+      optsList.className = 'review-options';
+
+      q.options.forEach(function (optText, optIdx) {
+        const opt = document.createElement('div');
+        opt.className = 'review-option';
+        if (optIdx === q.correct_index) {
+          opt.classList.add('ro-correct');
+          opt.innerText = '✓ ' + optText;
+        } else if (optIdx === selectedIdx && !isCorrect) {
+          opt.classList.add('ro-wrong-selected');
+          opt.innerText = '✗ ' + optText;
+        } else {
+          opt.classList.add('ro-neutral');
+          opt.innerText = optText;
+        }
+        optsList.appendChild(opt);
+      });
+      body.appendChild(optsList);
+
+      if (q.explanation) {
+        const factBox = document.createElement('div');
+        factBox.className = 'review-fact';
+        const factLabel = document.createElement('div');
+        factLabel.className = 'review-fact-label';
+        if (superGame) {
+          factBox.style.borderColor = '#665634';
+          factBox.style.background = '#2a2b22';
+          factLabel.style.color = 'var(--amber)';
+        }
+        factLabel.innerText = '💡 Знаете ли вы?';
+        const factBody = document.createElement('div');
+        factBody.className = 'review-fact-body';
+        factBody.innerText = q.explanation;
+        factBox.appendChild(factLabel);
+        factBox.appendChild(factBody);
+        body.appendChild(factBox);
+      }
+
+      if (BOT_USERNAME && puzzleDate) {
+        const deepLink = 'https://t.me/' + BOT_USERNAME + '?start=trivia_q_' + puzzleDate.replace(/-/g, '') + (superGame ? '_s' : '_') + idx;
+        const aiBtn = document.createElement('a');
+        aiBtn.href = deepLink;
+        aiBtn.className = 'btn-ai-more';
+        if (superGame) {
+          aiBtn.style.borderColor = '#396d5c';
+          aiBtn.style.color = 'var(--amber)';
+        }
+        aiBtn.target = '_blank';
+        aiBtn.rel = 'noopener noreferrer';
+        aiBtn.innerHTML = '🤖 Узнать больше';
+        aiBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          if (tg && tg.openTelegramLink) {
+            tg.openTelegramLink(deepLink);
+          } else {
+            window.open(deepLink, '_blank');
+          }
+        });
+        body.appendChild(aiBtn);
+      }
+
+      item.appendChild(trigger);
+      item.appendChild(body);
+      return item;
+    }
+
     function buildAccordion() {
       const container = document.getElementById('reviewAccordion');
       container.innerHTML = '';
 
-      questions.forEach(function (q, idx) {
-        const answer = playerAnswers[idx];
-        const isCorrect = answer && answer.isCorrect;
-        const selectedIdx = answer ? answer.selectedIdx : -1;
-
-        const item = document.createElement('div');
-        item.className = 'accordion-item ' + (isCorrect ? 'correct-item' : 'wrong-item');
-
-        const trigger = document.createElement('button');
-        trigger.className = 'accordion-trigger';
-        trigger.setAttribute('aria-expanded', 'false');
-        trigger.setAttribute('aria-controls', `review-main-${idx}`);
-
-        const icon = document.createElement('span');
-        icon.className = 'accordion-icon ' + (isCorrect ? 'icon-correct' : 'icon-wrong');
-        icon.innerText = isCorrect ? '✓' : '✗';
-
-        const qText = document.createElement('span');
-        qText.className = 'accordion-question-text';
-        qText.innerText = q.question;
-
-        const chevron = document.createElement('span');
-        chevron.className = 'accordion-chevron';
-        chevron.innerHTML = '&#9660;';
-
-        trigger.appendChild(icon);
-        trigger.appendChild(qText);
-        trigger.appendChild(chevron);
-        trigger.addEventListener('click', function () {
-          trigger.setAttribute('aria-expanded', String(item.classList.toggle('open')));
-        });
-
-        const body = document.createElement('div');
-        body.className = 'accordion-body';
-        body.id = `review-main-${idx}`;
-
-        const optsList = document.createElement('div');
-        optsList.className = 'review-options';
-
-        q.options.forEach(function (optText, optIdx) {
-          const opt = document.createElement('div');
-          opt.className = 'review-option';
-          if (optIdx === q.correct_index) {
-            opt.classList.add('ro-correct');
-            opt.innerText = '✓ ' + optText;
-          } else if (optIdx === selectedIdx && !isCorrect) {
-            opt.classList.add('ro-wrong-selected');
-            opt.innerText = '✗ ' + optText;
-          } else {
-            opt.classList.add('ro-neutral');
-            opt.innerText = optText;
-          }
-          optsList.appendChild(opt);
-        });
-        body.appendChild(optsList);
-
-        if (q.explanation) {
-          const factBox = document.createElement('div');
-          factBox.className = 'review-fact';
-          const factLabel = document.createElement('div');
-          factLabel.className = 'review-fact-label';
-          factLabel.innerText = '💡 Знаете ли вы?';
-          const factBody = document.createElement('div');
-          factBody.className = 'review-fact-body';
-          factBody.innerText = q.explanation;
-          factBox.appendChild(factLabel);
-          factBox.appendChild(factBody);
-          body.appendChild(factBox);
-        }
-
-        if (BOT_USERNAME && puzzleDate) {
-          const deepLink = 'https://t.me/' + BOT_USERNAME + '?start=trivia_q_' + puzzleDate.replace(/-/g, '') + '_' + idx;
-          const aiBtn = document.createElement('a');
-          aiBtn.href = deepLink;
-          aiBtn.className = 'btn-ai-more';
-          aiBtn.target = '_blank';
-          aiBtn.rel = 'noopener noreferrer';
-          aiBtn.innerHTML = '🤖 Узнать больше';
-          aiBtn.addEventListener('click', function (e) {
-            e.preventDefault();
-            if (tg && tg.openTelegramLink) {
-              tg.openTelegramLink(deepLink);
-            } else {
-              window.open(deepLink, '_blank');
-            }
-          });
-          body.appendChild(aiBtn);
-        }
-
-        item.appendChild(trigger);
-        item.appendChild(body);
-        container.appendChild(item);
-      });
+      questions.forEach((q, idx) => container.appendChild(reviewQuestion(q, playerAnswers[idx], idx, false)));
 
       const divContainer = document.createElement('div');
       divContainer.className = 'super-divider';
@@ -886,105 +889,7 @@
         lockBox.appendChild(lockBtn);
         container.appendChild(lockBox);
       } else {
-        superQuestions.forEach(function (sq, sIdx) {
-          const answer = superPlayerAnswers[sIdx];
-          const isCorrect = answer && answer.isCorrect;
-          const selectedIdx = answer ? answer.selectedIdx : -1;
-
-          const item = document.createElement('div');
-          item.className = 'accordion-item ' + (isCorrect ? 'correct-item' : 'wrong-item');
-          item.style.borderColor = isCorrect ? '#396d5c' : '#70434e';
-
-          const trigger = document.createElement('button');
-          trigger.className = 'accordion-trigger';
-          trigger.setAttribute('aria-expanded', 'false');
-          trigger.setAttribute('aria-controls', `review-super-${sIdx}`);
-
-          const icon = document.createElement('span');
-          icon.className = 'accordion-icon ' + (isCorrect ? 'icon-correct' : 'icon-wrong');
-          icon.innerText = isCorrect ? '✓' : '✗';
-
-          const qText = document.createElement('span');
-          qText.className = 'accordion-question-text';
-          qText.innerText = `[⚡] ${sq.question}`;
-
-          const chevron = document.createElement('span');
-          chevron.className = 'accordion-chevron';
-          chevron.innerHTML = '&#9660;';
-
-          trigger.appendChild(icon);
-          trigger.appendChild(qText);
-          trigger.appendChild(chevron);
-          trigger.addEventListener('click', function () {
-            trigger.setAttribute('aria-expanded', String(item.classList.toggle('open')));
-          });
-
-          const body = document.createElement('div');
-          body.className = 'accordion-body';
-          body.id = `review-super-${sIdx}`;
-
-          const optsList = document.createElement('div');
-          optsList.className = 'review-options';
-
-          sq.options.forEach(function (optText, optIdx) {
-            const opt = document.createElement('div');
-            opt.className = 'review-option';
-            if (optIdx === sq.correct_index) {
-              opt.classList.add('ro-correct');
-              opt.innerText = '✓ ' + optText;
-            } else if (optIdx === selectedIdx && !isCorrect) {
-              opt.classList.add('ro-wrong-selected');
-              opt.innerText = '✗ ' + optText;
-            } else {
-              opt.classList.add('ro-neutral');
-              opt.innerText = optText;
-            }
-            optsList.appendChild(opt);
-          });
-          body.appendChild(optsList);
-
-          if (sq.explanation) {
-            const factBox = document.createElement('div');
-            factBox.className = 'review-fact';
-            factBox.style.borderColor = '#665634';
-            factBox.style.background = '#2a2b22';
-            const factLabel = document.createElement('div');
-            factLabel.className = 'review-fact-label';
-            factLabel.style.color = 'var(--amber)';
-            factLabel.innerText = '💡 Знаете ли вы?';
-            const factBody = document.createElement('div');
-            factBody.className = 'review-fact-body';
-            factBody.innerText = sq.explanation;
-            factBox.appendChild(factLabel);
-            factBox.appendChild(factBody);
-            body.appendChild(factBox);
-          }
-
-          if (BOT_USERNAME && puzzleDate) {
-            const deepLink = 'https://t.me/' + BOT_USERNAME + '?start=trivia_q_' + puzzleDate.replace(/-/g, '') + '_s' + sIdx;
-            const aiBtn = document.createElement('a');
-            aiBtn.href = deepLink;
-            aiBtn.className = 'btn-ai-more';
-            aiBtn.style.borderColor = '#396d5c';
-            aiBtn.style.color = 'var(--amber)';
-            aiBtn.target = '_blank';
-            aiBtn.rel = 'noopener noreferrer';
-            aiBtn.innerHTML = '🤖 Узнать больше';
-            aiBtn.addEventListener('click', function (e) {
-              e.preventDefault();
-              if (tg && tg.openTelegramLink) {
-                tg.openTelegramLink(deepLink);
-              } else {
-                window.open(deepLink, '_blank');
-              }
-            });
-            body.appendChild(aiBtn);
-          }
-
-          item.appendChild(trigger);
-          item.appendChild(body);
-          container.appendChild(item);
-        });
+        superQuestions.forEach((q, idx) => container.appendChild(reviewQuestion(q, superPlayerAnswers[idx], idx, true)));
       }
     }
 

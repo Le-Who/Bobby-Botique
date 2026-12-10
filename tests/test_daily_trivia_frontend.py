@@ -356,3 +356,69 @@ def test_trivia_reopens_supergame_without_resetting_saved_delta():
     assert.equal(submissions[0].body.question_index, 1);
     assert.equal(submissions[0].body.revision_id, 42);
     """)
+
+
+@pytest.mark.browser
+def test_review_restores_separate_rounds_options_and_opens_the_correct_daily_link():
+    _run_browser(
+        r"""
+    payload.data.date = '2031-01-02';
+    payload.data.questions[0].question = '<Медь> или сталь?';
+    payload.data.user_result.answers = [
+      {question_index: 0, selected_index: 2, is_correct: false},
+      {question_index: 0, selected_index: 0, is_correct: true},
+      {question_index: -1, selected_index: 1, is_correct: true},
+      {question_index: 9, selected_index: 0, is_correct: true}
+    ];
+    payload.data.user_super_result.answers = [{question_index: 0, selected_index: 1, is_correct: false}];
+    payload.data.super_questions[0].question = 'Второй раунд';
+    payload.data.super_questions[0].explanation = '';
+    await page.reload();
+    await page.locator('#superReviewBtn').click();
+    const main = page.locator('.accordion-item').filter({has:page.locator('#review-main-0')});
+    const harder = page.locator('.accordion-item').filter({has:page.locator('#review-super-0')});
+    assert.equal(await page.locator('.accordion-trigger').count(), 8);
+    assert.match(await main.getAttribute('class'), /correct-item/);
+    assert.match(await harder.getAttribute('class'), /wrong-item/);
+    assert.equal(await main.locator('.accordion-question-text').innerText(), '<Медь> или сталь?');
+    assert.equal(await harder.locator('.accordion-question-text').innerText(), '[⚡] Второй раунд');
+    assert.equal(await harder.locator('.review-fact').count(), 0);
+    assert.equal(await main.locator('.review-fact').count(), 1);
+    assert.equal(await main.locator('.ro-wrong-selected').count(), 0);
+    assert.equal(await harder.locator('.ro-wrong-selected').textContent(), '✗ Венера');
+    assert.equal(await page.locator('#review-main-1 .ro-wrong-selected').count(), 0);
+    assert.equal(await main.locator('a').getAttribute('href'), 'https://t.me/test_bot?start=trivia_q_20310102_0');
+    assert.equal(await harder.locator('a').getAttribute('href'), 'https://t.me/test_bot?start=trivia_q_20310102_s0');
+    await page.evaluate(() => { window.Telegram.WebApp.openTelegramLink = href => { window.openedReviewLink = href; }; });
+    const trigger = harder.locator('.accordion-trigger');
+    await trigger.focus(); await page.keyboard.press('Enter');
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+    await harder.locator('a').click();
+    assert.equal(await page.evaluate(() => window.openedReviewLink), 'https://t.me/test_bot?start=trivia_q_20310102_s0');
+    assert.equal(submissions.length, 0);
+    """,
+        completed=True,
+    )
+
+
+@pytest.mark.browser
+def test_review_hides_unplayed_round_and_drops_old_answers_and_links_without_a_date():
+    _run_browser(
+        r"""
+    await page.locator('#superReviewBtn').click();
+    assert.equal(await page.locator('#review-main-0 .btn-ai-more').count(), 1);
+    payload.data.date = '';
+    payload.data.user_result.answers = null;
+    payload.data.user_super_result = {status:'active', answers:[{question_index:0,selected_index:2,is_correct:false}]};
+    await page.reload();
+    await page.locator('#reviewBtn').click();
+    assert.equal(await page.locator('.accordion-item.correct-item').count(), 0);
+    assert.equal(await page.locator('.accordion-item.wrong-item').count(), 5);
+    assert.equal(await page.locator('.accordion-item .btn-ai-more').count(), 0);
+    assert.equal(await page.locator('[id^="review-super-"]').count(), 0);
+    await page.locator('.super-locked-box button').click();
+    assert.match(await page.locator('#qCounter').innerText(), /2\/3/);
+    assert.equal(submissions.length, 0);
+    """,
+        completed=True,
+    )
