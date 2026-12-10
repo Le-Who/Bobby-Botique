@@ -387,3 +387,67 @@ async def test_offer_filter_explains_invalid_user_id_and_recovers_without_mutati
     assert.deepEqual(writes, []);
 """,
     )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_latest_offer_search_owns_table_after_out_of_order_responses():
+    _run_browser_regression(
+        await _payload(),
+        r"""
+    page.setDefaultTimeout(3000);
+    await page.addInitScript(() => {
+      const listen = EventTarget.prototype.addEventListener;
+      window.doneSearches = [];
+      EventTarget.prototype.addEventListener = function(type, fn, opts) {
+        if (type !== 'click' || this.id !== 'btn-load-offers') return listen.call(this, type, fn, opts);
+        return listen.call(this, type, function(event) {
+          const filter = document.getElementById('offer-filter-uid').value;
+          const run = fn.call(this, event);
+          return Promise.resolve(run).finally(() => window.doneSearches.push(filter));
+        }, opts);
+      };
+    });
+    const queued = [], writes = [];
+    await page.route('**/api/**', route => {
+      const req = route.request(), url = new URL(req.url());
+      if (req.method() !== 'GET') { writes.push(req.method()); return route.abort('blockedbyclient'); }
+      if (url.pathname.endsWith('/offer-history') && queued.length) {
+        const [expected, resolve] = queued.shift();
+        assert.equal(url.searchParams.get('user_id'), expected);
+        resolve(route); return;
+      }
+      return route.fulfill({json:{rows:[],total:0,channels:[],days:[]}});
+    });
+    await page.goto('http://natal.test/admin_daily#broadcast');
+    const field = page.locator('#offer-filter-uid'), tbody = page.locator('#offer-tbody');
+    async function start(id) {
+      const pending = new Promise(resolve => queued.push([id, resolve]));
+      await field.fill(id); await page.locator('#btn-load-offers').click();
+      return pending;
+    }
+    async function finish(route, id) {
+      if (id === 'lost') await route.abort('failed');
+      else if (id === 'oops') await route.fulfill({status:400,json:{error:'invalid_user_id'}});
+      else await route.fulfill({json:{rows:[{user_id:Number(id),channel:'tarot',display_name:id}],total:1}});
+      await page.waitForFunction(value => window.doneSearches.includes(value), id);
+    }
+    async function view() {
+      return [await tbody.innerText(), await page.locator('#offer-count-label').innerText(),
+        await page.locator('#offer-prev').isDisabled(), await page.locator('#offer-next').isDisabled()];
+    }
+    for (const [older, latest] of [['95','oops'],['oops','77'],['95','77'],['lost','77']]) {
+      await page.evaluate(() => { window.doneSearches = []; });
+      const first = await start(older), last = await start(latest);
+      await finish(last, latest);
+      const result = await view();
+      if (latest === 'oops') assert.match(result[0], /Введите числовой ID/);
+      else assert.equal(await tbody.locator('.offer-row-chk').getAttribute('value'), latest);
+      await finish(first, older);
+      assert.equal(await field.inputValue(), latest);
+      assert.deepEqual(await view(), result);
+      assert.deepEqual(await page.evaluate(() => window.doneSearches), [latest, older]);
+    }
+    assert.deepEqual(writes, []);
+""",
+    )
