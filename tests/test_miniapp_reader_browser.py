@@ -68,7 +68,7 @@ def _run_page(page_name: str, scenario: str, **fixtures) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("scenario", ["graph_navigation", "graph_dismiss"])
+@pytest.mark.parametrize("scenario", ["graph_navigation", "graph_dismiss", "graph_drag", "graph_keyboard"])
 @pytest.mark.asyncio
 async def test_graph_opens_from_memory_and_returns_without_stale_work(scenario, monkeypatch):
     from app import database

@@ -33,7 +33,52 @@ module.exports = async function checkGraph(page, context, scenario, graph) {
   const first = await responses[0].promise;
   await page.locator('#graph-open-btn').evaluate(el => el.click());
   assert.equal(count, 1);
-  if (scenario === 'graph_navigation') {
+  if (scenario === 'graph_drag' || scenario === 'graph_keyboard') {
+    await first.fulfill({json:graph});
+    await svg.locator('.graph-link').waitFor({state:'attached'});
+    const one = svg.locator('.graph-node').first(), two = svg.locator('.graph-node').last();
+    if (scenario === 'graph_keyboard') {
+      assert.deepEqual(await svg.locator('.graph-node').evaluateAll(els => els.map(el => el.tabIndex)), [0, -1]);
+      await one.focus();
+      await one.press('ArrowRight');
+      assert.equal(await isFocused(two), true);
+      await two.press('Space');
+      assert.equal(await page.locator('#graph-tooltip').textContent(), 'Two (location)');
+      assert.equal(await two.getAttribute('role'), 'button');
+      await two.press('Home');
+      assert.equal(await isFocused(one), true);
+      await one.press('Enter');
+      assert.equal(await page.locator('#graph-tooltip').textContent(), 'One (person)');
+    } else {
+      await zoom.click();
+      await page.waitForFunction(() => Math.abs(document.getElementById('graph-g').getScreenCTM().a - 1.3) < .001);
+      const circle = one.locator('circle'), before = await circle.boundingBox();
+      const x = before.x + before.width / 2, y = before.y + before.height / 2;
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x + 40, y + 12);
+      const after = await circle.boundingBox();
+      assert.ok(Math.abs(after.x-before.x-40)<1 && Math.abs(after.y-before.y-12)<1, JSON.stringify({before,after}));
+      const moved = await one.getAttribute('transform');
+      const other = {pointerId:7, pointerType:'touch', buttons:1, clientX:x+70, clientY:y+40};
+      await one.dispatchEvent('pointermove', other);
+      assert.equal(await one.getAttribute('transform'), moved);
+      await one.dispatchEvent('pointercancel', {pointerId:1});
+      await one.dispatchEvent('pointermove', {...other, pointerId:1, buttons:0});
+      assert.equal(await one.getAttribute('transform'), moved);
+      await page.mouse.up();
+      await page.mouse.move(after.x+after.width/2, after.y+after.height/2);
+      await page.mouse.down();
+      await one.evaluate(el => el.releasePointerCapture(1));
+      await page.mouse.move(after.x + after.width/2 + 2, after.y + after.height/2);
+      await one.dispatchEvent('pointermove', {...other, pointerId:1, buttons:1});
+      assert.equal(await one.getAttribute('transform'), moved);
+      await page.mouse.up();
+    }
+    await back.press('Enter');
+    await returned();
+    assert.equal(count, 1);
+  } else if (scenario === 'graph_navigation') {
     await first.fulfill({json:graph});
     await svg.locator('.graph-link').waitFor({state:'attached'});
     assert.deepEqual(await svg.locator('.graph-node text').allTextContents(), ['One', 'Two']);

@@ -347,7 +347,8 @@ body {
 .graph-btn:hover:not(:disabled) { background: var(--secondary-bg); }
 .graph-btn:active { transform: scale(0.92); }
 .graph-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.graph-node { cursor: pointer; }
+.graph-node { cursor: pointer; touch-action: none; }
+.graph-node:focus-visible circle { stroke: var(--link); stroke-width: 4; }
 .graph-node circle { stroke-width: 2; transition: r .1s; }
 .graph-node:hover circle { filter: brightness(1.15); }
 .graph-node text { font-size: 10px; fill: var(--text); pointer-events: none; text-anchor: middle; dy: -12; }
@@ -1599,7 +1600,7 @@ async function loadGraph(signal) {
     const height = canvas.clientHeight;
     
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.innerHTML = '<g id="graph-g"></g>';
+    svg.innerHTML = '<g id="graph-g" role="group" aria-label="Граф знаний: переключение узлов стрелками"></g>';
     const g = svg.querySelector('#graph-g');
     
     nodeArr.forEach((n, i) => {
@@ -1632,10 +1633,17 @@ async function loadGraph(signal) {
       g.appendChild(line);
     });
     
-    nodeArr.forEach(n => {
+    const byElement = new Map();
+    nodeArr.forEach((n, index) => {
       const gNode = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       gNode.classList.add('graph-node');
       gNode.dataset.id = n.id;
+      gNode.setAttribute('role', 'button');
+      gNode.setAttribute('aria-label', `${n.name} (${n.type || 'unknown'})`);
+      gNode.tabIndex = index === 0 ? 0 : -1;
+      n.element = gNode;
+      n.index = index;
+      byElement.set(gNode, n);
       
       const r = nodeRadius(n);
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -1653,31 +1661,75 @@ async function loadGraph(signal) {
       text.textContent = (n.name || '').substring(0, 18);
       gNode.appendChild(text);
       
-      gNode.addEventListener('click', () => {
-        if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-        const tip = document.getElementById('graph-tooltip');
-        tip.textContent = `${n.name} (${n.type || 'unknown'})`;
-        tip.style.left = (n.x + 20) + 'px';
-        tip.style.top = (n.y - 10) + 'px';
-        tip.style.opacity = '1';
-        setTimeout(() => tip.style.opacity = '0', 2500);
-      });
-      
-      let dragging = false, dragX, dragY;
-      gNode.addEventListener('pointerdown', e => {
-        dragging = true; dragX = e.clientX - n.x; dragY = e.clientY - n.y;
-        gNode.setPointerCapture(e.pointerId);
-      });
-      gNode.addEventListener('pointermove', e => {
-        if (!dragging) return;
-        n.x = e.clientX - dragX; n.y = e.clientY - dragY;
-        updateGraphPositions();
-      });
-      gNode.addEventListener('pointerup', () => dragging = false);
-      
       g.appendChild(gNode);
     });
-    
+
+    let focusNode = nodeArr[0], tooltipTimer;
+    const targetNode = e => byElement.get(e.target.closest('.graph-node'));
+    function inspectNode(n) {
+      if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+      const tip = canvas.querySelector('#graph-tooltip');
+      const pin = n.element.firstElementChild.getBoundingClientRect();
+      const bounds = canvas.getBoundingClientRect();
+      tip.textContent = n.element.getAttribute('aria-label');
+      tip.style.left = Math.max(0, Math.min(canvas.clientWidth - tip.offsetWidth, pin.right - bounds.left + 8)) + 'px';
+      tip.style.top = Math.max(0, Math.min(canvas.clientHeight - tip.offsetHeight, pin.top - bounds.top)) + 'px';
+      tip.style.opacity = '1';
+      clearTimeout(tooltipTimer);
+      tooltipTimer = setTimeout(() => { tip.style.opacity = '0'; }, 2500);
+    }
+    signal.addEventListener('abort', () => clearTimeout(tooltipTimer), {once:true});
+    g.addEventListener('focusin', e => {
+      const n = targetNode(e);
+      if (!n) return;
+      focusNode.element.tabIndex = -1;
+      n.element.tabIndex = 0;
+      focusNode = n;
+    });
+    g.addEventListener('click', e => { const n = targetNode(e); if (n) inspectNode(n); });
+    g.addEventListener('keydown', e => {
+      const n = targetNode(e);
+      if (!n || e.altKey || e.metaKey || e.ctrlKey) return;
+      const i = n.index, length = nodeArr.length;
+      if (e.key === 'Enter' || e.key === ' ') inspectNode(n);
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nodeArr[(i + length - 1) % length].element.focus();
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nodeArr[(i + 1) % length].element.focus();
+      else if (e.key === 'Home' || e.key === 'End') nodeArr[e.key === 'Home' ? 0 : length - 1].element.focus();
+      else return;
+      e.preventDefault();
+    });
+
+    const drags = new Map();
+    const graphPoint = e => {
+      const matrix = g.getScreenCTM();
+      return matrix && new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+    };
+    g.addEventListener('pointerdown', e => {
+      const n = targetNode(e);
+      if (!n || n.pointerId !== undefined || e.button !== 0) return;
+      const p = graphPoint(e);
+      if (!p) return;
+      n.element.setPointerCapture(e.pointerId);
+      n.pointerId = e.pointerId;
+      drags.set(e.pointerId, {n, dx:p.x - n.x, dy:p.y - n.y});
+    });
+    g.addEventListener('pointermove', e => {
+      const drag = drags.get(e.pointerId);
+      if (!drag) return;
+      if (!e.buttons || !drag.n.element.hasPointerCapture(e.pointerId)) return finishDrag(e);
+      const p = graphPoint(e);
+      if (!p) return;
+      drag.n.x = p.x - drag.dx; drag.n.y = p.y - drag.dy;
+      updateGraphPositions();
+    });
+    function finishDrag(e) {
+      const drag = drags.get(e.pointerId);
+      if (!drag) return;
+      delete drag.n.pointerId;
+      drags.delete(e.pointerId);
+    }
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) g.addEventListener(type, finishDrag);
+
     function simulate(iterations) {
       for (let i = 0; i < iterations; i++) {
         for (let a = 0; a < nodeArr.length; a++) {
