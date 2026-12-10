@@ -819,11 +819,9 @@
   "WEBHOOK_URL": {
     "readers": [
       "app/games/crocodile_telegram.py",
+      "app/games/daily_entry_keyboard.py",
       "app/handlers/commands.py",
       "app/handlers/compatibility.py",
-      "app/handlers/daily_2048.py",
-      "app/handlers/daily_crocodile.py",
-      "app/handlers/daily_trivia.py",
       "app/handlers/inline.py",
       "app/handlers/menus.py",
       "app/handlers/natal_chart.py",
