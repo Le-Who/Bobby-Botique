@@ -101,6 +101,62 @@ class TestNewTopicCallback:
         mock_update.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "data", "initial_answer"),
+    [
+        ("new_topic_callback", "new_topic", "..."),
+        ("new_chat_callback", "new_chat", None),
+        ("deep_dive_callback", "deepdive:new_topic", ""),
+        ("deep_dive_callback", "deepdive:exit_search", ""),
+        ("toggle_search_callback", "toggle_search", None),
+    ],
+)
+@pytest.mark.parametrize(
+    ("language", "alert"),
+    [
+        ("ru", "Не удалось сохранить изменения. Попробуйте ещё раз."),
+        ("en", "Could not save the change. Please try again."),
+    ],
+)
+async def test_stale_chat_write_preserves_menu_and_retry(handler, data, initial_answer, language, alert, monkeypatch):
+    from telegram import Message
+
+    from app.handlers import cb_navigation
+
+    update, query = _make_update(data)
+    update.effective_user.language_code = language
+    query.message = MagicMock(spec=Message, is_accessible=True)
+    query.message.reply_text = AsyncMock()
+    snapshot = SimpleNamespace(history=[{"role": "user"}], search_enabled=True, thinking_level="low", model=None)
+    save = AsyncMock(return_value=False)
+    clear_retry = MagicMock()
+    leave_tarot = AsyncMock()
+    menu = AsyncMock(return_value=("menu", "HTML", None))
+    monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(cb_navigation, "update_user_chat", save)
+    monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", leave_tarot)
+    monkeypatch.setattr(cb_navigation.state, "clear_retry_request", clear_retry)
+    monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _user_id: False)
+    monkeypatch.setattr(cb_navigation.menus, "get_start_menu_content", menu)
+
+    await getattr(cb_navigation, handler)(update, SimpleNamespace())
+
+    save.assert_awaited_once_with(42, snapshot)
+    if initial_answer is None:
+        query.answer.assert_awaited_once_with(alert, show_alert=True)
+        query.message.reply_text.assert_not_awaited()
+    else:
+        args = (initial_answer,) if initial_answer else ()
+        query.answer.assert_awaited_once_with(*args)
+        query.message.reply_text.assert_awaited_once_with(alert)
+    query.edit_message_text.assert_not_awaited()
+    query.edit_message_reply_markup.assert_not_awaited()
+    clear_retry.assert_not_called()
+    leave_tarot.assert_not_awaited()
+    menu.assert_not_awaited()
+
+
 class TestModelMenuCallback:
     @pytest.mark.asyncio
     async def test_edits_message_with_menu(self):

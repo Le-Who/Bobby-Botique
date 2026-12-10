@@ -934,6 +934,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "⬅️ Меню",
         "en": "⬅️ Menu",
     },
+    "chat.save_failed": {
+        "ru": "Не удалось сохранить изменения. Попробуйте ещё раз.",
+        "en": "Could not save the change. Please try again.",
+    },
     "chat.new_topic": {
         "ru": "✅ Новый чат создан. История и системная инструкция сброшены.",
         "en": "✅ New chat created. History and system prompt have been reset.",
