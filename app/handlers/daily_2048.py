@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-import os
 from datetime import UTC, datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,6 +11,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from app.config import settings
+from app.games import daily_entry_keyboard as entry
 from app.games.daily_2048_telegram import _get_cover_photo, _remember_cover_file_id
 from app.games.daily_telegram_delivery import is_unreachable_chat_error, retire_unreachable_daily_recipient
 from app.repos import crocodile_daily as daily_delivery_repo
@@ -21,38 +21,16 @@ from app.utils.decorators import safe_handler
 logger = logging.getLogger(__name__)
 
 
-def _webapp_base() -> str:
-    base = getattr(settings, "WEBAPP_BASE_URL", "").strip().rstrip("/")
-    if base:
-        return base
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
-    return webhook_url.split("/webhook")[0].rstrip("/")
-
-
 def daily2048_game_url() -> str:
-    base = _webapp_base()
-    return f"{base}/webapp/daily2048" if base else ""
+    return entry.game_url(getattr(settings, "WEBAPP_BASE_URL", ""), "/webapp/daily2048")
 
 
 def daily2048_play_button(label: str = "Открыть 2048") -> InlineKeyboardButton:
-    from app.bot_instance import get_bot
-
-    miniapp_short = getattr(settings, "MINIAPP_SHORT_NAME", "").strip()
-    bot = get_bot()
-    bot_username = getattr(bot, "username", "") if bot else ""
-    if miniapp_short and bot_username:
-        url = f"https://t.me/{bot_username}/{miniapp_short}?startapp=daily2048"
-    else:
-        url = daily2048_game_url() or "https://t.me"
-    return InlineKeyboardButton(label, url=url)
+    return entry.play_button(label, getattr(settings, "MINIAPP_SHORT_NAME", ""), "daily2048", daily2048_game_url)
 
 
 def daily2048_entry_keyboard(*, include_subscribe: bool = True) -> InlineKeyboardMarkup:
-    rows = [[daily2048_play_button("Открыть 2048")]]
-    rows.append([InlineKeyboardButton("Выбрать другую игру", callback_data="dailycroc:choose")])
-    if include_subscribe:
-        rows.append([InlineKeyboardButton("Получать каждый день", callback_data="dailycroc:subscribe:2048")])
-    return InlineKeyboardMarkup(rows)
+    return entry.keyboard(daily2048_play_button("Открыть 2048"), "2048", include_subscribe=include_subscribe)
 
 
 def _entry_caption(puzzle_date) -> str:

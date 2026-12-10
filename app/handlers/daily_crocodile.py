@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import UTC, date, datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
@@ -11,6 +10,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from app.config import settings
+from app.games import daily_entry_keyboard as entry
 from app.repos import crocodile_daily as repo
 from app.repos.daily_2048 import get_active_daily_game_mode, resolve_daily_game_mode
 from app.repos.settings_repo import get_global_setting
@@ -49,63 +49,20 @@ async def _get_placeholder_file_id() -> str | InputFile | None:
     return await cover_photo.get_cover_photo("dailycroc")
 
 
-def _webapp_base() -> str:
-    base = getattr(settings, "WEBAPP_BASE_URL", "").strip().rstrip("/")
-    if base:
-        return base
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
-    return webhook_url.split("/webhook")[0].rstrip("/")
-
-
 def daily_game_url() -> str:
-    base = _webapp_base()
-    return f"{base}/webapp/game?mode=daily" if base else ""
+    return entry.game_url(getattr(settings, "WEBAPP_BASE_URL", ""), "/webapp/game?mode=daily")
 
 
 def _play_button(label: str = "Играть") -> InlineKeyboardButton:
-    """Build the "Play" button for the daily Crocodile prompt.
-
-    Uses a ``t.me`` deep link (``https://t.me/BOT/APP?startapp=daily``)
-    so Telegram opens the page inside its Mini App viewer and injects
-    ``initData`` — required by the WS auth layer.
-
-    A plain ``url=`` would open a regular browser tab where
-    ``tg.initData`` is empty → WS close 4003 "initData required".
-
-    NOTE: ``web_app=WebAppInfo(...)`` is NOT used because Telegram
-    rejects that button type when the message is later edited via a
-    CallbackQuery that carries ``inline_message_id``
-    (error ``Button_type_invalid``).
-    """
-    from app.bot_instance import get_bot
-
-    miniapp_short = getattr(settings, "MINIAPP_SHORT_NAME", "").strip()
-    bot = get_bot()
-    bot_username = getattr(bot, "username", "") if bot else ""
-    if miniapp_short and bot_username:
-        url = f"https://t.me/{bot_username}/{miniapp_short}?startapp=daily"
-    else:
-        url = daily_game_url() or "https://t.me"
-    return InlineKeyboardButton(label, url=url)
+    return entry.play_button(label, getattr(settings, "MINIAPP_SHORT_NAME", ""), "daily", daily_game_url)
 
 
 def daily_intro_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [_play_button("Открыть Крокодила")],
-            [InlineKeyboardButton("Выбрать другую игру", callback_data="dailycroc:choose")],
-            [InlineKeyboardButton("Получать каждый день", callback_data="dailycroc:subscribe:crocodile")],
-            [InlineKeyboardButton("Не напоминать 2 недели", callback_data="dailycroc:snooze")],
-        ]
-    )
+    return entry.keyboard(_play_button("Открыть Крокодила"), "crocodile", include_subscribe=True, snooze=True)
 
 
 def daily_play_keyboard(*, include_subscribe: bool = True) -> InlineKeyboardMarkup:
-    rows = [[_play_button("Открыть Крокодила")]]
-    rows.append([InlineKeyboardButton("Выбрать другую игру", callback_data="dailycroc:choose")])
-    if include_subscribe:
-        rows.append([InlineKeyboardButton("Получать каждый день", callback_data="dailycroc:subscribe:crocodile")])
-    return InlineKeyboardMarkup(rows)
+    return entry.keyboard(_play_button("Открыть Крокодила"), "crocodile", include_subscribe=include_subscribe)
 
 
 def daily_keyboard_for_game(game_mode: str, *, include_subscribe: bool = False) -> InlineKeyboardMarkup:
