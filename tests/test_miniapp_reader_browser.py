@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -14,7 +15,7 @@ from app.utils.reader_utils import extract_toc, markdown_to_reader_html
 pytestmark = pytest.mark.browser
 
 
-def _run_page(page_name: str, scenario: str) -> None:
+def _run_page(page_name: str, scenario: str, **fixtures) -> None:
     root = Path(__file__).resolve().parents[1]
     node = shutil.which("node")
     if node is None:
@@ -55,7 +56,7 @@ def _run_page(page_name: str, scenario: str) -> None:
     )
     result = subprocess.run(
         [node, "miniapp_reader_probe.cjs"],
-        input=json.dumps({"pageName": page_name, "scenario": scenario, "html": html}),
+        input=json.dumps({"pageName": page_name, "scenario": scenario, "html": html, **fixtures}),
         cwd=root / "tests/browser",
         capture_output=True,
         encoding="utf-8",
@@ -65,6 +66,28 @@ def _run_page(page_name: str, scenario: str) -> None:
         if os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") != "1":
             pytest.skip("UI regression needs locked Playwright dependencies")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("scenario", ["graph_navigation", "graph_dismiss"])
+@pytest.mark.asyncio
+async def test_graph_opens_from_memory_and_returns_without_stale_work(scenario, monkeypatch):
+    from app import database
+    from app.web import quart_app
+    from app.web_miniapp import _api_graph_data_leased
+    from tests.test_miniapp_authorization import _GraphConnection, _GraphPool
+
+    nodes = [
+        {"id": 1, "entity_name": "One", "entity_type": "person"},
+        {"id": 2, "entity_name": "Two", "entity_type": "location"},
+    ]
+    edges = [{"source_node": 1, "target_node": 2, "predicate": "visits", "weight": 0.7, "is_core": False}]
+    monkeypatch.setattr(database.db_manager, "pool", _GraphPool(_GraphConnection()))
+    monkeypatch.setattr(database, "set_user_context", AsyncMock())
+    monkeypatch.setattr(database, "db_query", AsyncMock(side_effect=[[{"ltm_enabled": True}], nodes, edges]))
+    async with quart_app.test_request_context("/webapp/api/graph?limit=150"):
+        response = await _api_graph_data_leased(42, 9)
+        snapshot = await response.get_json()
+    _run_page("miniapp", scenario, graph=snapshot)
 
 
 def test_memory_filter_follows_current_input_after_each_page_load():

@@ -15,7 +15,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       const noop = () => {};
       window.Telegram = { WebApp: { initData: 'synthetic-test-init', ready: noop, expand: noop,
         setHeaderColor: noop, setBackgroundColor: noop, onEvent: noop,
-        BackButton: { onClick: noop, show: noop, hide: noop },
+        BackButton: { onClick: cb => { window.telegramBack = cb; }, show: () => { window.backVisible = true; }, hide: () => { window.backVisible = false; } },
         MainButton: { onClick: noop, setText: noop, show: noop, hide: noop },
         HapticFeedback: { selectionChanged: noop, impactOccurred: noop, notificationOccurred: noop },
       } };
@@ -95,7 +95,9 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     });
     if (payload.pageName === 'miniapp') await page.clock.install();
     await page.goto('http://ui.test/page?tab=memories');
-    if (payload.scenario === 'filter_paging') {
+    if (payload.scenario.startsWith('graph_')) {
+      await require('./miniapp_graph_probe.cjs')(page, context, payload.scenario, payload.graph);
+    } else if (payload.scenario === 'filter_paging') {
       const row = (id, content) => ({id, content, created_at:'2026-10-10T12:00:00Z'});
       const rows = Array.from({length:50}, (_, i) => row(i + 1, i === 0 ? 'Alpha' : 'Beta ' + i));
       const input = page.locator('#search-input');

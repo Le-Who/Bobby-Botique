@@ -343,7 +343,8 @@ body {
   display: flex; align-items: center; justify-content: center;
   transition: background .15s, transform .1s;
 }
-.graph-btn:hover { background: var(--secondary-bg); }
+.graph-btn:disabled { opacity: .4; }
+.graph-btn:hover:not(:disabled) { background: var(--secondary-bg); }
 .graph-btn:active { transform: scale(0.92); }
 .graph-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .graph-node { cursor: pointer; }
@@ -353,7 +354,7 @@ body {
 .graph-edge line { stroke: var(--hint); stroke-opacity: 0.6; }
 .graph-edge text { font-size: 8px; fill: var(--hint); text-anchor: middle; }
 .graph-tooltip { position: absolute; background: var(--text); color: var(--bg); padding: 8px 12px; border-radius: 8px; font-size: 12px; pointer-events: none; z-index: 10; white-space: nowrap; opacity: 0; transition: opacity .2s; box-shadow: 0 4px 12px rgba(0,0,0,.2); }
-.graph-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--hint); }
+.graph-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--hint); }
 .graph-stats { position: absolute; bottom: 12px; left: 12px; font-size: 11px; color: var(--hint); background: var(--bg); padding: 4px 8px; border-radius: 6px; box-shadow: var(--shadow); z-index: 5; }
 .graph-hint { position: absolute; bottom: 12px; right: 12px; font-size: 10px; color: var(--hint); opacity: 0; transition: opacity 1s; }
 .graph-hint.show { opacity: 1; }
@@ -378,7 +379,7 @@ body {
 
 <div id="page-memories" class="page">
 <div class="search-header">
-    <button id="graph-open-btn" class="settings-btn" type="button" onclick="switchTab('graph')" title="Граф знаний" aria-label="Открыть граф знаний">🕸️</button>
+    <button id="graph-open-btn" class="settings-btn" type="button" onclick="openGraph()" title="Граф знаний" aria-label="Открыть граф знаний">🕸️</button>
     <input class="search-input" type="text" placeholder="Поиск по памяти…" id="search-input" aria-label="Поиск по памяти">
   </div>
   
@@ -496,16 +497,17 @@ body {
 
 <div id="page-graph" class="page">
   <div class="search-header" style="justify-content: center; gap: 12px;">
+    <button id="graph-back-btn" class="settings-btn" type="button" onclick="popPage()" aria-label="Назад к памяти">‹</button>
     <span style="font-size: 16px; font-weight: 600;">🕸️ Граф знаний</span>
   </div>
   <div id="graph-canvas">
     <div class="graph-tooltip" id="graph-tooltip"></div>
     <div class="graph-controls">
-      <button class="graph-btn" onclick="zoomGraph(1.3)" title="Увеличить" aria-label="Увеличить масштаб графа">➕</button>
-      <button class="graph-btn" onclick="zoomGraph(0.7)" title="Уменьшить" aria-label="Уменьшить масштаб графа">➖</button>
-      <button class="graph-btn" onclick="resetGraphZoom()" title="Сбросить" aria-label="Сбросить масштаб графа">⟳</button>
+      <button class="graph-btn" type="button" disabled onclick="zoomGraph(1.3)" title="Увеличить" aria-label="Увеличить масштаб графа">➕</button>
+      <button class="graph-btn" type="button" disabled onclick="zoomGraph(0.7)" title="Уменьшить" aria-label="Уменьшить масштаб графа">➖</button>
+      <button class="graph-btn" type="button" disabled onclick="resetGraphZoom()" title="Сбросить" aria-label="Сбросить масштаб графа">⟳</button>
     </div>
-    <div class="graph-stats" id="graph-stats"></div>
+    <div class="graph-stats" id="graph-stats" role="status"></div>
     <svg id="graph-svg" width="100%" height="100%"></svg>
   </div>
 </div>
@@ -555,6 +557,8 @@ const AUTH = 'tma ' + tg.initData;
 const API = '/webapp/api';
 
 let stack = [];
+let graphVisit = null;
+const graphShell = document.getElementById('graph-canvas').cloneNode(true);
 let allMemories = [];
 let renderedMemoryIds = new Set();
 let memoryOffset = 0;
@@ -634,6 +638,10 @@ function popPage() {
     tg.BackButton.hide();
   }
   
+  if (popped === 'page-graph') {
+    closeGraph();
+    document.getElementById('graph-open-btn').focus();
+  }
   if (popped === 'page-prompt') {
     const text = document.getElementById('s-prompt-area').value;
     document.getElementById('val-prompt-preview').textContent = text ? text.substring(0, 20) + '...' : 'Стандартная';
@@ -1488,10 +1496,10 @@ if (tabParam === 'memories' || tabParam === 'graph') {
 initObserver();
 
 function switchTab(tab) {
+  if (graphVisit) closeGraph();
   if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   const map = {
     'memories': 'page-memories',
-    'graph': 'page-graph',
     'settings': 'page-settings'
   };
   
@@ -1504,7 +1512,6 @@ function switchTab(tab) {
   document.getElementById('tab-' + tab).classList.add('active');
   
   if (tab === 'settings' && !settingsData) loadSettings();
-  if (tab === 'graph' && !graphLoaded) loadGraph();
   updateMainButton();
 }
 
@@ -1545,35 +1552,47 @@ function initChipsScroll(wrapId, leftArrowId, rightArrowId, fadeLeftId, fadeRigh
   mo.observe(wrap, { childList: true });
 }
 
-let graphLoaded = false;
-let graphSimulation = null;
-let graphZoomBehavior = null;
+function openGraph() {
+  if (graphVisit) return;
+  graphVisit = new AbortController();
+  pushPage('page-graph');
+  document.getElementById('graph-back-btn').focus();
+  loadGraph(graphVisit.signal);
+}
 
-async function loadGraph() {
+function closeGraph() {
+  graphVisit.abort();
+  graphVisit = null;
+  document.getElementById('graph-canvas').replaceWith(graphShell.cloneNode(true));
+  delete window.zoomGraph;
+  delete window.resetGraphZoom;
+}
+
+async function loadGraph(signal) {
   const canvas = document.getElementById('graph-canvas');
   const svg = document.getElementById('graph-svg');
+  const stats = document.getElementById('graph-stats');
+  stats.textContent = 'Загрузка…';
   
   try {
-    const data = await api('/graph?limit=150');
+    const data = await api('/graph?limit=150', { signal });
+    if (signal.aborted) return;
     const nodes = data.nodes || [];
     const edges = data.edges || [];
     
     if (nodes.length === 0) {
       svg.innerHTML = '';
-      canvas.querySelector('.graph-stats').textContent = '';
+      stats.textContent = '';
       const empty = document.createElement('div');
       empty.className = 'graph-empty';
       empty.innerHTML = '<div style="font-size:50px;opacity:.5">🕸️</div><div style="font-size:16px;font-weight:600;margin-top:12px">Граф пуст</div><div style="font-size:13px;margin-top:8px">Общайтесь с ботом, чтобы заполнить граф знаний</div>';
       canvas.appendChild(empty);
-      graphLoaded = true;
       return;
     }
     
-    document.getElementById('graph-stats').textContent = `${nodes.length} nodes · ${edges.length} edges`;
-    
     const nodeMap = new Map(nodes.map(n => [n.id, {...n, x: undefined, y: undefined}]));
-    const links = edges.filter(e => nodeMap.has(e.source_node_id) && nodeMap.has(e.target_node_id))
-                       .map(e => ({source: e.source_node_id, target: e.target_node_id, label: e.relation_type || '', weight: e.weight || 0.5}));
+    const links = edges.filter(e => nodeMap.has(e.source) && nodeMap.has(e.target));
+    stats.textContent = `Узлов: ${nodeMap.size} · связей: ${links.length}`;
     const nodeArr = Array.from(nodeMap.values());
     
     const width = canvas.clientWidth;
@@ -1600,8 +1619,8 @@ async function loadGraph() {
     function nodeRadius(n) { return Math.max(6, Math.min(16, 6 + (links.filter(l => l.source === n.id || l.target === n.id).length) * 1.5)); }
     
     links.forEach(l => {
-      const src = nodeMap.get(typeof l.source === 'object' ? l.source.id : l.source);
-      const tgt = nodeMap.get(typeof l.target === 'object' ? l.target.id : l.target);
+      const src = nodeMap.get(l.source);
+      const tgt = nodeMap.get(l.target);
       if (!src || !tgt) return;
       
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -1621,7 +1640,7 @@ async function loadGraph() {
       const r = nodeRadius(n);
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       circle.setAttribute('r', r);
-      circle.setAttribute('fill', nodeColor(n.entity_type));
+      circle.setAttribute('fill', nodeColor(n.type));
       circle.setAttribute('stroke', '#fff');
       circle.setAttribute('stroke-width', '1.5');
       gNode.appendChild(circle);
@@ -1637,7 +1656,7 @@ async function loadGraph() {
       gNode.addEventListener('click', () => {
         if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
         const tip = document.getElementById('graph-tooltip');
-        tip.textContent = `${n.name} (${n.entity_type || 'unknown'})`;
+        tip.textContent = `${n.name} (${n.type || 'unknown'})`;
         tip.style.left = (n.x + 20) + 'px';
         tip.style.top = (n.y - 10) + 'px';
         tip.style.opacity = '1';
@@ -1674,8 +1693,8 @@ async function loadGraph() {
           }
         }
         links.forEach(l => {
-          let src = nodeMap.get(typeof l.source === 'object' ? l.source.id : l.source);
-          let tgt = nodeMap.get(typeof l.target === 'object' ? l.target.id : l.target);
+          let src = nodeMap.get(l.source);
+          let tgt = nodeMap.get(l.target);
           if (!src || !tgt) return;
           let dx = tgt.x - src.x;
           let dy = tgt.y - src.y;
@@ -1767,10 +1786,11 @@ async function loadGraph() {
       setTimeout(() => graphHint.classList.remove('show'), 2500);
     }, { once: false });
     
-    graphLoaded = true;
+    canvas.querySelectorAll('.graph-btn').forEach(btn => { btn.disabled = false; });
   } catch(e) {
+    if (signal.aborted) return;
+    stats.textContent = 'Не удалось загрузить граф';
     console.error('Graph load failed:', e);
-    showToast('Ошибка загрузки графа');
   }
 }
 
