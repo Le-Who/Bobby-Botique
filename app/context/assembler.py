@@ -8,6 +8,7 @@ an ``AssembledContext`` ready for the provider.
 
 import hashlib
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from app.observability.events import emit
@@ -354,7 +355,7 @@ class ContextAssembler:
         tokens = known_tokens or 0
         for msg in history:
             if known_tokens is None:
-                texts = tuple(visible_wire_texts(msg.get("parts", ())))
+                texts: Iterable[str] = tuple(visible_wire_texts(msg.get("parts", ())))
                 tokens += sum(estimate_tokens_cyrillic(text) for text in texts)
             else:
                 texts = filter(str.strip, msg["parts"])
