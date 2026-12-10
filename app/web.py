@@ -1778,7 +1778,7 @@ async def api_admin_daily2048_generate_default():
 @require_auth
 async def api_admin_daily_mode():
     data = await request.get_json()
-    if not data:
+    if not isinstance(data, dict) or not data:
         return jsonify({"error": "invalid json"}), 400
     mode = str(data.get("mode") or "").strip().lower()
     if mode not in {
