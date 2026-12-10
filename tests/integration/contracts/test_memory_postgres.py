@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from uuid import uuid4
 
 import asyncpg
@@ -12,7 +13,13 @@ from app.database import set_user_context
 from app.repos import memory
 from app.repos import memory_consent as consent
 from app.repos.chats import replace_context_summary
-from app.repos.memory_graph_writer import GraphEdgeCandidate, GraphMutationPlan, GraphNodeCandidate, write_graph
+from app.repos.memory_graph_writer import (
+    GraphConflictClosure,
+    GraphEdgeCandidate,
+    GraphMutationPlan,
+    GraphNodeCandidate,
+    write_graph,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 USER = 83001
@@ -554,3 +561,52 @@ async def test_applied_graph_event_does_not_claim_caller_commit(db_conn, contrac
     assert len(finished) == 1 and finished[0].outcome == "applied"
     for table in ("long_term_memory", "memory_nodes", "memory_edges", "memory_node_sources", "memory_edge_sources"):
         assert await db_conn.fetchval(f"SELECT count(*) FROM {table}") == 0
+
+
+@pytest.mark.parametrize("with_closure", [False, True])
+async def test_multi_edge_write_preserves_ids_provenance_and_temporal_order(db_conn, with_closure):
+    await account(db_conn)
+    first, second = await source(db_conn, "Old source"), await source(db_conn, "New source")
+    async with db_conn.transaction():
+        await set_user_context(USER, conn=db_conn)
+        existing = await write_graph(db_conn, USER, plan(first))
+        (old_id,) = existing.affected_edge_ids
+        p = plan(second, weight=0.8, core=True)
+        (original,) = p.edges
+        new_edge = replace(
+            original,
+            predicate="visited",
+            close_conflicts=(GraphConflictClosure(old_id, original.predicate),) if with_closure else (),
+        )
+        duplicate = replace(original, weight=0.9)
+        batches = []
+
+        class WireProbe:
+            def __getattr__(self, name):
+                return getattr(db_conn, name)
+
+            async def fetchmany(self, query, bindings):
+                batches.append(len(bindings))
+                return await db_conn.fetchmany(query, bindings)
+
+        result = await write_graph(WireProbe(), USER, replace(p, edges=(original, new_edge, duplicate)))
+        assert batches == ([] if with_closure else [2])
+        assert result.edges_written == 2
+        rows = await db_conn.fetch(
+            "SELECT id, predicate, valid_to IS NOT NULL AS closed FROM memory_edges WHERE user_id=$1 ORDER BY id",
+            USER,
+        )
+        assert tuple(r["id"] for r in rows) == result.affected_edge_ids
+        assert [(r["predicate"], r["closed"]) for r in rows] == [("knows", with_closure), ("visited", False)]
+        assert rows[0]["id"] == old_id
+        attrs = await db_conn.fetch(
+            """SELECT edge_id, memory_id, weight, is_core FROM memory_edge_sources
+            WHERE user_id=$1 ORDER BY edge_id, memory_id""",
+            USER,
+        )
+        assert [(r["edge_id"], r["memory_id"], r["is_core"]) for r in attrs] == [
+            (old_id, first, False),
+            (old_id, second, True),
+            (rows[1]["id"], second, True),
+        ]
+        assert [r["weight"] for r in attrs] == pytest.approx([0.4, 0.9, 0.8])

@@ -315,37 +315,17 @@ async def _upsert_edges(
     if not prepared_edges:
         return (), 0
 
-    edge_ids: dict[tuple[int, int, str], int] = {}
-    for edge in prepared_edges:
-        for conflict in sorted(edge.close_conflicts, key=lambda item: (item.edge_id, item.predicate)):
-            await conn.execute(
-                """
-                UPDATE memory_edges
-                SET valid_to = now()
-                WHERE id = $1
-                  AND user_id = $2
-                  AND source_node = $3
-                  AND target_node = $4
-                  AND predicate = $5
-                  AND valid_to IS NULL
-                """,
-                conflict.edge_id,
-                user_id,
-                edge.source_id,
-                edge.target_id,
-                conflict.predicate,
-            )
-
-        row = await conn.fetchrow(
-            """
-            INSERT INTO memory_edges
-                (user_id, source_node, target_node, predicate,
-                 predicate_embedding, weight, is_core, source_memory_ids, valid_from)
-            VALUES ($1, $2, $3, $4, $5::halfvec, $6, $7, $8::bigint[], now())
-            ON CONFLICT (user_id, source_node, target_node, predicate) WHERE valid_to IS NULL
-            DO UPDATE SET updated_at = now()
-            RETURNING id
-            """,
+    insert_sql = """
+        INSERT INTO memory_edges
+            (user_id, source_node, target_node, predicate,
+             predicate_embedding, weight, is_core, source_memory_ids, valid_from)
+        VALUES ($1, $2, $3, $4, $5::halfvec, $6, $7, $8::bigint[], now())
+        ON CONFLICT (user_id, source_node, target_node, predicate) WHERE valid_to IS NULL
+        DO UPDATE SET updated_at = now()
+        RETURNING id
+        """
+    bindings = [
+        (
             user_id,
             edge.source_id,
             edge.target_id,
@@ -355,10 +335,44 @@ async def _upsert_edges(
             edge.is_core,
             sorted(edge.source_memory_ids),
         )
-        if not row:
+        for edge in prepared_edges
+    ]
+    # Without temporal closures these are the identical, ordered binds on the same transaction.
+    # Older supported asyncpg versions and conflict-bearing plans keep individual statements.
+    batch = getattr(conn, "fetchmany", None)
+    if len(prepared_edges) > 1 and batch is not None and not any(edge.close_conflicts for edge in prepared_edges):
+        rows = await batch(insert_sql, bindings)
+        if len(rows) != len(prepared_edges):
             raise RuntimeError("graph edge upsert returned no id")
-        edge_id = int(row["id"])
-        edge_ids[edge.source_id, edge.target_id, edge.predicate] = edge_id
+    else:
+        rows = []
+        for edge, params in zip(prepared_edges, bindings, strict=True):
+            for conflict in sorted(edge.close_conflicts, key=lambda item: (item.edge_id, item.predicate)):
+                await conn.execute(
+                    """
+                    UPDATE memory_edges
+                    SET valid_to = now()
+                    WHERE id = $1
+                      AND user_id = $2
+                      AND source_node = $3
+                      AND target_node = $4
+                      AND predicate = $5
+                      AND valid_to IS NULL
+                    """,
+                    conflict.edge_id,
+                    user_id,
+                    edge.source_id,
+                    edge.target_id,
+                    conflict.predicate,
+                )
+            row = await conn.fetchrow(insert_sql, *params)
+            if not row:
+                raise RuntimeError("graph edge upsert returned no id")
+            rows.append(row)
+    edge_ids = {
+        (edge.source_id, edge.target_id, edge.predicate): int(row["id"])
+        for edge, row in zip(prepared_edges, rows, strict=True)
+    }
 
     source_snapshots: dict[tuple[int, int], GraphEdgeCandidate] = {}
     for candidate in candidates:
