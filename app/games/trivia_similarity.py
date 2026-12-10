@@ -58,9 +58,13 @@ def _text_similarity(left_norm: str, right_norm: str) -> float:
     return 1.0 if token_score == 1.0 else max(token_score, SequenceMatcher(None, left_norm, right_norm).ratio())
 
 
-def _damerau_levenshtein(left: str, right: str) -> int:
-    """Restricted Damerau-Levenshtein copied from the Crocodile judge."""
+def _damerau_levenshtein(left: str, right: str, *, limit: int | None = None) -> int:
+    """Return the restricted edit distance, or limit + 1 for a distance beyond the cutoff."""
     rows, columns = len(left), len(right)
+    radius = max(rows, columns) if limit is None else limit
+    over = radius + 1
+    if abs(rows - columns) > radius:
+        return over
     if columns == 0:
         return rows
     if rows == 0:
@@ -71,10 +75,14 @@ def _damerau_levenshtein(left: str, right: str) -> int:
     current = [0] * (columns + 1)
 
     for row in range(1, rows + 1):
-        current[0] = row
+        start = max(1, row - radius)
+        end = min(columns, row + radius)
+        current[start - 1] = row if start == 1 else over
+        if end < columns:
+            current[end + 1] = over
         left_char = left[row - 1]
         left_previous_char = left[row - 2] if row > 1 else None
-        for column in range(1, columns + 1):
+        for column in range(start, end + 1):
             right_char = right[column - 1]
             cost = 0 if left_char == right_char else 1
             current[column] = min(
@@ -88,9 +96,11 @@ def _damerau_levenshtein(left: str, right: str) -> int:
                     previous_previous[column - 2] + cost,
                 )
 
+        if limit is not None and min(current[start - 1 : end + 1]) > radius:
+            return over
         previous_previous, previous, current = previous, current, previous_previous
 
-    return previous[columns]
+    return min(previous[columns], over)
 
 
 def _allowed_edits(length: int) -> int:
@@ -111,7 +121,7 @@ def _is_typo_equivalent(left_norm: str, right_norm: str) -> bool:
         return False
     if re.findall(r"\d+", left_norm) != re.findall(r"\d+", right_norm):
         return False
-    return _damerau_levenshtein(left_norm, right_norm) <= limit
+    return _damerau_levenshtein(left_norm, right_norm, limit=limit) <= limit
 
 
 @dataclass(frozen=True)

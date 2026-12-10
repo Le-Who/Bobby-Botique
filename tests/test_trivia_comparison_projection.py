@@ -86,3 +86,31 @@ async def test_publication_reports_first_conflict_and_stops_before_later_hash_ma
     assert conflict.existing is bank[1]
     assert conflict.match == SimilarityMatch(True, 0.73, "semantic_judge", "тот же факт")
     assert calls == [(candidate.canonical_claim, prior.identity.canonical_claim) for prior in bank[:2]]
+
+
+def test_bounded_distance_matches_exact_including_transpositions_on_band_edges():
+    from itertools import product
+
+    from app.games.trivia_similarity import _damerau_levenshtein
+
+    words = ["".join(chars) for n in range(5) for chars in product("ab", repeat=n)]
+    for a, b in product(words, repeat=2):
+        exact = _damerau_levenshtein(a, b)
+        for limit in range(3):
+            assert _damerau_levenshtein(a, b, limit=limit) == min(exact, limit + 1)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ("ab", "ba", 1),
+        ("ca", "abc", 3),
+        ("котик а" * 20, "коитк а" + "котик а" * 19, 1),
+        ("аб" * 80 + "де", "аб" * 80 + "ед", 1),
+        ("б" * 180, "а" * 180, 3),
+    ],
+)
+def test_bounded_distance_returns_exact_through_two_edits_else_three(a, b, expected):
+    from app.games.trivia_similarity import _damerau_levenshtein
+
+    assert _damerau_levenshtein(a, b, limit=2) == expected
