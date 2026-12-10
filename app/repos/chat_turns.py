@@ -112,9 +112,9 @@ async def save_chat_turn(
         preserve_summary = (new_summary or prefix > 0) and (
             None if owner["legacy"] else owner["context_summary"]
         ) != previous_summary
-        if not complete and not additions:
-            row = {"exact": True, "last_id": None}
-        else:
+        last_id: int | None = None
+        exact = True
+        if complete or additions:
             args = (
                 user_id,
                 roles,
@@ -132,18 +132,20 @@ async def save_chat_turn(
                 if to_prune or suffix
                 else await conn.fetchrow(_SAVE_APPEND, *args)
             )
-        if row is not None and chat._default_model_pending and not owner["legacy"]:
+            if row is None:
+                await clear_user_context(conn=conn, raise_on_error=True)
+                return "stale_retry" if end < n else "stale"
+            last_id, exact = row["last_id"], row["exact"]
+        if chat._default_model_pending and not owner["legacy"]:
             await conn.execute(
                 "UPDATE public.chats SET model=$2 WHERE user_id=$1 AND NULLIF(model,'') IS NULL",
                 user_id,
                 chat.model,
             )
         await clear_user_context(conn=conn, raise_on_error=True)
-    if row is None:
-        return "stale_retry" if end < n else "stale"
     chat._original_length = len(chat.history)
-    if row["last_id"] is not None:
-        chat._history_tail_id = row["last_id"]
+    if last_id is not None:
+        chat._history_tail_id = last_id
     chat._default_model_pending = False
     chat._legacy_chat_origin = False
-    return "kept_newer_summary" if preserve_summary or not row["exact"] else "saved"
+    return "kept_newer_summary" if preserve_summary or not exact else "saved"
