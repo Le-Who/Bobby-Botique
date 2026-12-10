@@ -86,10 +86,20 @@ def boundary(monkeypatch):
         monkeypatch.setattr(module, "ensure_chat_generation", AsyncMock(return_value=0))
     for module in (msg_document, ai_photo):
         monkeypatch.setattr(module, "get_user_chat", AsyncMock(return_value=state))
+    document_reads = []
+
+    def selected_field(name, value):
+        async def read(doc_id, user_id):
+            document_reads.append((name, doc_id, user_id, tuple(lease_events)))
+            return value if (doc_id, user_id) == (7, user.id) else None
+
+        return read
+
     monkeypatch.setattr(
-        "app.document_processor.get_document_by_id", AsyncMock(return_value={"id": 7, "filename": "sample"})
+        "app.document_processor.get_document_by_id", selected_field("metadata", {"id": 7, "filename": "sample"})
     )
-    monkeypatch.setattr("app.document_processor.get_document_content", AsyncMock(return_value="sample content"))
+    monkeypatch.setattr("app.documents.repository.has_document_content", selected_field("available", True))
+    monkeypatch.setattr("app.document_processor.get_document_content", selected_field("body", "sample content"))
     monkeypatch.setattr(ai_photo, "classify_vision_intent", AsyncMock(return_value="describe"))
     monkeypatch.setattr(ai_photo, "get_file_bytes", AsyncMock(return_value=b"img"))
     monkeypatch.setattr(ai_photo, "save_image_as_bytes", AsyncMock(return_value=b"img"))
@@ -111,6 +121,20 @@ def boundary(monkeypatch):
         persist=persist,
         leases=lease_events,
         collector=collector,
+        document_reads=document_reads,
+    )
+
+
+def assert_selected_document_reads(boundary, kind):
+    assert boundary.document_reads == (
+        [
+            ("metadata", 7, boundary.u.id, ()),
+            ("available", 7, boundary.u.id, ()),
+            ("metadata", 7, boundary.u.id, ("opened",)),
+            ("body", 7, boundary.u.id, ("opened",)),
+        ]
+        if kind == "document"
+        else []
     )
 
 
@@ -141,6 +165,7 @@ async def test_media_delivery_cooldown_stops_error_ui_and_success_side_effects(k
             await ai_photo.process_media_group_request(
                 b.p, SimpleNamespace(effective_user=b.u), None, [b.photo, b.photo], caption
             )
+    assert_selected_document_reads(b, kind)
     assert b.after == [("edit", ANSWER)]
     (owner,) = b.observed
     assert owner is not None and owner.outcome == "failed" and not owner.visible
@@ -188,6 +213,10 @@ async def test_real_media_attempt_respects_stage_cooldown(kind, mode, boundary, 
     assert writes[0][1] != ANSWER and not b.after
     assert b.leases == ["opened", "closed"]
     generation.assert_awaited_once()
+    assert_selected_document_reads(b, kind)
+    if kind == "document":
+        assert "sample content" in generation.await_args.kwargs["history"][0]["parts"][0]
+        assert not generation.await_args.kwargs["allow_deferred"]
     if mode == "short":
         assert [text for _, text in writes[1:]] == [ANSWER]
         assert writes[1][0] >= writes[0][0] + 1
