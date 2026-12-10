@@ -46,3 +46,30 @@ async def test_unary_post_honors_single_dispatch_and_protocol_error_boundary(mon
             assert extract_error_code(answer.text) == (ErrorCode.TIMEOUT if outcome == "timeout" else ErrorCode.GENERIC)
     assert len(posts) == 1 and posts[0].method == "POST"
     assert posts[0].url.path.endswith("/messages" if messages else "/chat/completions")
+
+
+@pytest.mark.parametrize(
+    "model", ["org/fixture", "cat/unlisted-chat-model", "opencode-go/glm-5", "opencode-go/minimax-m2.7"]
+)
+async def test_successful_legacy_attempt_finishes_under_same_provider(monkeypatch, caplog, model):
+    import logging
+
+    payload = {"choices": [{"message": {"content": "ok"}}], "content": [{"type": "text", "text": "ok"}], "usage": {}}
+    with caplog.at_level(logging.INFO, logger="api_logger"):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload)), trust_env=False
+        ) as client:
+            monkeypatch.setattr(openrouter, "_openrouter_http_client", client)
+            provider = get_provider_for_model(model, "fixture-identity")
+            answer = await provider._execute_request(
+                [{"role": "user", "parts": ["example"]}], model, None, None, None, 2
+            )
+    assert answer.success and answer.text == "ok"
+    events = [
+        r for r in caplog.records if getattr(r, "_event_name", None) in {"api.request_started", "api.request_finished"}
+    ]
+    assert [r._event_name for r in events] == ["api.request_started", "api.request_finished"]
+    assert events[0].attempt_id and events[0].attempt_id == events[1].attempt_id
+    assert [r.api for r in events] == [answer.provider, answer.provider]
+    assert [r.model for r in events] == [model, model]
+    assert events[0].key_fingerprint == events[1].key_fingerprint and all(r.key_suffix is None for r in events)

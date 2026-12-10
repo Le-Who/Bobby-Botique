@@ -510,7 +510,7 @@ class OpenRouterProvider(BaseAIProvider):
 
             if start_time is not None:
                 api_logger.log_response(
-                    "openrouter",
+                    self.provider_name,
                     start_time,
                     model=model_name,
                     response_length=len(response_text),
