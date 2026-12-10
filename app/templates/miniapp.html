@@ -579,6 +579,7 @@ let isFetching = false;
 let memoryVisit = new AbortController();
 let memoryPageFailed = false;
 let activeMemoryDeletes = 0, deferredMemoryVisit = null;
+let memoryUsage = null, usageRead = null;
 let observer = null;
 
 let settingsData = null;
@@ -678,7 +679,27 @@ function updateMemoryMore() {
   button.textContent = button.disabled ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
 }
 
+function paintMemoryUsage(total, limit) {
+  memoryUsage = {total, limit};
+  document.getElementById('mem-stats-text').textContent = `${total} / ${limit}`;
+  document.getElementById('mem-progress').style.width = Math.min(100, total / limit * 100) + '%';
+}
+
+async function loadMemoryUsage() {
+  if (stack.at(-1) !== 'page-memories' || activeMemoryDeletes || usageRead?.visit === memoryVisit) return;
+  const read = usageRead = {visit: memoryVisit, pending: true};
+  const {signal} = read.visit;
+  try {
+    const s = await api('/memories/stats', {signal});
+    if (usageRead === read && !signal.aborted && Number.isSafeInteger(s?.total_memories) && s.total_memories >= 0 &&
+        Number.isSafeInteger(s.limit) && s.limit > 0) paintMemoryUsage(s.total_memories, s.limit);
+  } catch {
+    // A failed read is not an empty archive; keep the last confirmed count, if any.
+  } finally { read.pending = false; }
+}
+
 function refreshMemoryPaging() {
+  loadMemoryUsage();
   updateMemoryMore();
   if (observer) {
     const el = document.getElementById('bottom-sentinel');
@@ -753,15 +774,6 @@ async function loadMemoriesBlock() {
   try {
     const listEl = document.getElementById('memory-list');
     if (memoryOffset === 0) listEl.innerHTML = '';
-    
-    if (memoryOffset === 0) {
-      api('/memories/stats', {signal}).then(s => {
-        if (signal.aborted) return;
-        document.getElementById('mem-stats-text').textContent = `${s.total_memories || 0} / ${s.limit || 500}`;
-        const pct = Math.min(100, ((s.total_memories || 0) / (s.limit || 500)) * 100);
-        document.getElementById('mem-progress').style.width = pct + '%';
-      }).catch(e => { if (!signal.aborted) console.error(e); });
-    }
     
     const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`, {signal});
     if (signal.aborted) return;
@@ -994,6 +1006,8 @@ function scheduleDelete(id, cardNode) {
     clearTimeout(operation.timer);
     operation.retireUndo();
     activeMemoryDeletes++;
+    // The server may have counted an in-flight deletion; refresh once the batch settles.
+    if (usageRead?.pending) usageRead = null;
     if (isFetching) { leaveMemories(); deferredMemoryVisit = memoryVisit; updateMemoryMore(); }
     try {
       await api(`/memories/${id}`, { method: 'DELETE', keepalive });
@@ -1001,11 +1015,7 @@ function scheduleDelete(id, cardNode) {
       operation.state = 'deleted';
       cardNode.remove();
       if (prevHeader) prevHeader.remove();
-      const st = document.getElementById('mem-stats-text');
-      const parts = st.textContent.split('/');
-      if (parts.length === 2) {
-        st.textContent = `${Math.max(0, parseInt(parts[0]) - 1)} / ${parts[1].trim()}`;
-      }
+      if (memoryUsage) paintMemoryUsage(Math.max(0, memoryUsage.total - 1), memoryUsage.limit);
       if (hasMoreMemories && allMemories.some(m => m.id === id)) memoryOffset--;
       allMemories = allMemories.filter(m => m.id !== id);
       renderMemoryWindow(memoryWindowStart, true);
@@ -1017,9 +1027,9 @@ function scheduleDelete(id, cardNode) {
       restoreCard();
     } finally {
       if (pendingDeletions[id] === operation) delete pendingDeletions[id];
-      if (--activeMemoryDeletes === 0 && deferredMemoryVisit === memoryVisit) {
-        deferredMemoryVisit = null;
-        loadMemoriesBlock();
+      if (--activeMemoryDeletes === 0) {
+        loadMemoryUsage();
+        if (deferredMemoryVisit === memoryVisit) { deferredMemoryVisit = null; loadMemoriesBlock(); }
       }
     }
   };
