@@ -29,7 +29,7 @@ _PRODUCTION_DATABASE_URL = os.getenv("GEMAIBOT_TEST_ORIGINAL_DATABASE_URL") or _
 
 
 if _database_target_is_forbidden(TEST_DATABASE_URL, _PRODUCTION_DATABASE_URL):
-    raise RuntimeError("TEST_DATABASE_URL resolves to the production database target")
+    raise RuntimeError("Unsafe database target: use an explicit disposable test database with a distinct name")
 
 
 def pytest_collection_modifyitems(config, items):

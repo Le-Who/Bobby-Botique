@@ -14,17 +14,18 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 import pytest
 
+from tests.database_safety import database_identity
+
 
 @pytest.fixture
 async def contract_database_url(test_db_url):
     if os.getenv("GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL", "").lower() != "true":
         pytest.skip("Real-commit contracts require an explicitly ephemeral test database")
+    target = database_identity(test_db_url)
+    if target is None or not target.literal_loopback(test_db_url):
+        pytest.fail("Disposable database contracts require an explicit local test database")
     parsed = urlsplit(test_db_url)
-    if parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        pytest.fail("Disposable database contracts require a local isolated test server")
-    template = parsed.path.removeprefix("/")
-    if not template or '"' in template or "\x00" in template:
-        pytest.fail("Invalid test database template name")
+    template = target.database
     owned_name = "gemaibot_test_contract_" + uuid.uuid4().hex
     admin_url = urlunsplit(parsed._replace(path="/postgres"))
     admin = await asyncpg.connect(admin_url, statement_cache_size=0)

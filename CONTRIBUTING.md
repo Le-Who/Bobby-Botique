@@ -159,9 +159,18 @@ also need isolated Redis. CI uses PostgreSQL 17 and Redis 7 service containers.
 uv run --locked pytest tests/ -m integration -n 0 --override-ini="addopts=" --timeout=30
 ```
 
-Set `TEST_DATABASE_URL` only to that test database. Production-target guards compare
-host, port and database, not just credentials. `GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL`
-is a narrowly checked CI/loopback exception, not a local bypass switch.
+Use an explicitly disposable `TEST_DATABASE_URL`: a single TCP `postgresql://`
+or `postgres://` URL with a DNS name, IPv4 or bracketed IPv6, optional port, and
+a nonempty database name (UTF-8 percent-encoding is supported). Only the optional
+`sslmode` query setting is accepted. The implicit port is `PGPORT`, or 5432.
+Socket, multi-host, service-file and query-selected targets are not supported.
+
+If a production URL is configured, give the test database a **different database
+name**. Different credentials, host aliases and ports alone do not prove cluster
+isolation. An unrecognized configured URL prevents tests from opening a connection.
+The only same-name exception requires the *same* literal host (`localhost`,
+`127.0.0.1`, or `[::1]`), port and database path spelling in both URLs, with
+both `GITHUB_ACTIONS` and `GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL` set to `true`.
 Tests may run destructive DDL/DML; transactional fixtures do not protect every
 test path. Do not report skipped integration tests as passed.
 
