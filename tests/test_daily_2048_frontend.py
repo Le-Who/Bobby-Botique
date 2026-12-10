@@ -673,6 +673,48 @@ def _fast_move_fixtures():
 
 
 @pytest.mark.browser
+def test_overdue_confirmations_settle_on_the_next_animation_service():
+    fixtures = _fast_move_fixtures()
+    _run_browser(
+        "    const fixtures = "
+        + json.dumps(fixtures)
+        + ";\n"
+        + r"""
+    const view = await page.evaluate(async points => {
+      const host = document.getElementById('board'), tiles = document.getElementById('tiles');
+      const frame = () => new Promise(requestAnimationFrame);
+      for (const [index, point] of points.entries()) {
+        const key = 'Arrow' + point.direction[0].toUpperCase() + point.direction.slice(1);
+        host.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
+        const move = sockets[0].sent.filter(item => item.type === 'move').at(-1);
+        sockets[0].receive({...point, event:'move_result', seq:index+2, pending_id:move.pending_id,
+          moved:true, status:'active', recordable:true, moves:index+1});
+      }
+      // Hold just the first real slides. The remaining confirmations already exist but cannot be presented.
+      const held = [...tiles.children].flatMap(node => node.getAnimations());
+      if (!held.length) throw new Error('the first accepted move must animate');
+      held.forEach(animation => animation.pause());
+      const start = document.timeline.currentTime;
+      while ((await frame()) - start < 450) { /* wait for an actual presentation opportunity */ }
+      held.forEach(animation => animation.finish());
+      await frame();
+      const cells = [...document.querySelectorAll('.grid .cell')].map(cell => cell.getBoundingClientRect());
+      return cells.map(cell => {
+        const tile = [...tiles.children].find(node => {
+          const box = node.getBoundingClientRect(), x = box.x + box.width/2, y = box.y + box.height/2;
+          return x >= cell.left && x <= cell.right && y >= cell.top && y <= cell.bottom &&
+            Number(getComputedStyle(node.querySelector('.tile-face')).opacity) >= 0.1;
+        });
+        return tile ? Number(tile.textContent) : 0;
+      });
+    }, fixtures);
+    assert.deepEqual(view, fixtures.at(-1).board.flat(), 'show the accepted board, not one old slide per new frame');
+    assert.equal((await moves()).length, fixtures.length);
+"""
+    )
+
+
+@pytest.mark.browser
 def test_fast_confirmed_moves_have_bounded_visible_catchup_then_resume_normal_sliding():
     fixtures = _fast_move_fixtures()
     _run_browser(
