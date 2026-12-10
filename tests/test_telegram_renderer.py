@@ -1,11 +1,13 @@
 """Interface-level tests for Telegram rendering and Long Read fallback."""
 
 import asyncio
+import html
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from markupsafe import Markup
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import RetryAfter
 
@@ -66,6 +68,111 @@ async def test_short_final_response_is_authoritative_and_contains_actions():
     assert receipt.final_message == TelegramMessageRef(chat_id=10, message_id=1)
     assert "Final" in transport.edits[-1]["text"]
     assert transport.edits[-1]["reply_markup"].inline_keyboard[0][0].callback_data == "action"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit", "chunks"),
+    [
+        (12, ["  ", "&", "<", "🙂", "!"]),
+        (16, ["  ", "Я", "\u00a0", "'", '"', "x"]),
+        (4096, ["x" * 4090, "&", "🙂", "!"]),
+        (5000, ["x" * 4090, "&", "<", "🙂", "🙂", "🙂", "🙂", "🙂", "🙂", "🙂"]),
+    ],
+)
+async def test_literal_draft_freezes_at_the_full_formatter_boundary(limit, chunks):
+    from app.utils.text_format import fits_telegram_html
+
+    transport = RecordingTransport()
+    renderer = TelegramRenderer(transport, message_limit=limit, min_chunk_size=1, debounce_seconds=0)
+    session = renderer.open()
+    prefix = ""
+    expected = []
+    frozen = False
+    for chunk in chunks:
+        prefix += chunk
+        await session.append(chunk)
+        if prefix.strip() and not frozen:
+            escaped = html.escape(prefix)
+            if fits_telegram_html(escaped, limit):
+                expected.append(escaped + " ▌")
+            else:
+                expected.append(
+                    renderer._summary(prefix) + "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
+                )
+                frozen = True
+        assert [edit["text"] for edit in transport.edits] == expected
+    assert frozen
+    assert all(edit["parse_mode"] == "HTML" for edit in transport.edits)
+
+
+@pytest.mark.asyncio
+async def test_literal_deltas_escape_the_full_draft_only_when_emitting_an_edit(monkeypatch):
+    from app.response_delivery import renderer as module
+
+    tick = SimpleNamespace(monotonic=lambda: 1.0)
+    escaped_lengths = []
+
+    def escape(text):
+        escaped_lengths.append(len(text))
+        return html.escape(text)
+
+    monkeypatch.setattr(module, "time", tick)
+    monkeypatch.setattr(module, "html", SimpleNamespace(escape=escape))
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, min_chunk_size=4, debounce_seconds=0.5, message_limit=4000).open()
+
+    for i in range(100):
+        await session.append("a&")
+        if i == 1:
+            assert transport.edits[0]["text"] == "a&amp;a&amp; ▌"
+
+    assert len(transport.edits) == 1
+    assert sum(escaped_lengths) <= 204
+
+
+@pytest.mark.asyncio
+async def test_literal_stream_preserves_str_subclass_concatenation_semantics():
+    from app.utils.text_format import fits_telegram_html
+
+    transport = RecordingTransport()
+    renderer = TelegramRenderer(transport, min_chunk_size=1, debounce_seconds=0)
+    session = renderer.open()
+    prefix = ""
+    expected = []
+    for chunk in ("&" * 400, Markup("данные"), "🙂", "&" * 80):
+        prefix += chunk
+        await session.append(chunk)
+        escaped = html.escape(prefix)
+        if fits_telegram_html(escaped, 4000):
+            expected.append(escaped + " ▌")
+        else:
+            expected.append(
+                renderer._summary(prefix) + "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
+            )
+            break
+    assert len(expected) == 2
+    assert [edit["text"] for edit in transport.edits] == expected
+
+
+@pytest.mark.asyncio
+async def test_literal_draft_spanning_deltas_switches_to_full_markdown_rendering():
+    from app.response_delivery.renderer import _formatted_html
+
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, min_chunk_size=1, debounce_seconds=0).open()
+    prefix = "Деталь & текст\n\n"
+    for chunk in (prefix, "-", "-", "-", "\n\n**после**"):
+        await session.append(chunk)
+
+    expected = [
+        html.escape(prefix) + " ▌",
+        html.escape(prefix + "-") + " ▌",
+        html.escape(prefix + "--") + " ▌",
+        _formatted_html(prefix + "---") + " ▌",
+        _formatted_html(prefix + "---\n\n**после**") + " ▌",
+    ]
+    assert [edit["text"] for edit in transport.edits] == expected
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,7 @@ from app.response_delivery.cooldown import TelegramWriteCooldown
 from app.response_delivery.normalization import strip_hallucinated_tool_trace
 from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
-from app.utils.text_format import fits_telegram_html, sanitize_html_tags, split_text_safe
+from app.utils.text_format import MAX_MESSAGE_LENGTH, fits_telegram_html, sanitize_html_tags, split_text_safe
 from app.utils.ux_improvements import wrap_in_expandable_blockquote
 
 _DRAFT_MARKDOWN = re.compile(r"[#*`_~>\\\[]|---")
@@ -632,6 +632,8 @@ class TelegramRenderSession:
         self._state = "open"
         self._draft_text = ""
         self._literal_draft = True
+        self._literal_chars: int | None = 0
+        self._literal_has_content = False
         self._pending_chars = 0
         self._last_edit = 0.0
         self._long_read_pending = False
@@ -649,11 +651,24 @@ class TelegramRenderSession:
         if self._literal_draft:
             start = max(0, len(self._draft_text) - len(text) - 2)
             self._literal_draft = _DRAFT_MARKDOWN.search(self._draft_text, start) is None
-        visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
-        if not visible_draft.strip():
-            return
-        formatted = html.escape(visible_draft) if self._literal_draft else _formatted_html(visible_draft)
-        if not fits_telegram_html(formatted, self._renderer._message_limit):
+        limit = self._renderer._message_limit
+        if type(text) is not str or limit > MAX_MESSAGE_LENGTH:
+            self._literal_chars = None
+        if self._literal_draft and self._literal_chars is not None:
+            self._literal_chars += len(html.escape(text))
+            self._literal_has_content = self._literal_has_content or bool(text.strip())
+            if not self._literal_has_content:
+                return
+            visible_draft = self._draft_text
+            formatted = None
+            fits = self._literal_chars <= limit
+        else:
+            visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
+            if not visible_draft.strip():
+                return
+            formatted = html.escape(visible_draft) if self._literal_draft else _formatted_html(visible_draft)
+            fits = fits_telegram_html(formatted, limit)
+        if not fits:
             self._long_read_pending = True
             frozen = self._renderer._summary(visible_draft)
             frozen += "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
@@ -675,7 +690,7 @@ class TelegramRenderSession:
         ):
             try:
                 await self._renderer._edit_with_retry(
-                    formatted + " ▌",
+                    (formatted if formatted is not None else html.escape(visible_draft)) + " ▌",
                     parse_mode="HTML",
                     reply_markup=None,
                 )
