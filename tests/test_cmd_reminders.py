@@ -20,120 +20,42 @@ def scheduled_boundary(monkeypatch):
     return state
 
 
-class TestParseReminderArgs:
-    """Test the bilingual time parser."""
-
-    def test_minutes_m(self):
-        delta, prompt = _parse_reminder_args("30m Проверить результаты")
-        assert delta == timedelta(minutes=30)
-        assert prompt == "Проверить результаты"
-
-    def test_minutes_min(self):
-        delta, prompt = _parse_reminder_args("15min Do something")
-        assert delta == timedelta(minutes=15)
-        assert prompt == "Do something"
-
-    def test_minutes_mins(self):
-        delta, prompt = _parse_reminder_args("5mins check logs")
-        assert delta == timedelta(minutes=5)
-        assert prompt == "check logs"
-
-    def test_hours_h(self):
-        delta, prompt = _parse_reminder_args("2h Написать отчёт")
-        assert delta == timedelta(hours=2)
-        assert prompt == "Написать отчёт"
-
-    def test_hours_hr(self):
-        delta, prompt = _parse_reminder_args("1hr meeting")
-        assert delta == timedelta(hours=1)
-        assert prompt == "meeting"
-
-    def test_hours_hours(self):
-        delta, prompt = _parse_reminder_args("3hours review PR")
-        assert delta == timedelta(hours=3)
-        assert prompt == "review PR"
-
-    def test_days_d(self):
-        delta, prompt = _parse_reminder_args("1d Созвон с командой")
-        assert delta == timedelta(days=1)
-        assert prompt == "Созвон с командой"
-
-    def test_days_day(self):
-        delta, prompt = _parse_reminder_args("2day followup")
-        assert delta == timedelta(days=2)
-        assert prompt == "followup"
-
-    def test_russian_мин(self):
-        delta, prompt = _parse_reminder_args("45мин проверить почту")
-        assert delta == timedelta(minutes=45)
-        assert prompt == "проверить почту"
-
-    def test_russian_минут(self):
-        delta, prompt = _parse_reminder_args("10минут тест")
-        assert delta == timedelta(minutes=10)
-        assert prompt == "тест"
-
-    def test_russian_час(self):
-        delta, prompt = _parse_reminder_args("1час обед")
-        assert delta == timedelta(hours=1)
-        assert prompt == "обед"
-
-    def test_russian_часа(self):
-        delta, prompt = _parse_reminder_args("2часа звонок")
-        assert delta == timedelta(hours=2)
-        assert prompt == "звонок"
-
-    def test_russian_часов(self):
-        delta, prompt = _parse_reminder_args("5часов подготовка")
-        assert delta == timedelta(hours=5)
-        assert prompt == "подготовка"
-
-    def test_russian_день(self):
-        delta, prompt = _parse_reminder_args("1день встреча")
-        assert delta == timedelta(days=1)
-        assert prompt == "встреча"
-
-    def test_russian_дня(self):
-        delta, prompt = _parse_reminder_args("3дня дедлайн")
-        assert delta == timedelta(days=3)
-        assert prompt == "дедлайн"
-
-    def test_russian_дней(self):
-        delta, prompt = _parse_reminder_args("7дней отчёт")
-        assert delta == timedelta(days=7)
-        assert prompt == "отчёт"
-
-    def test_whitespace_between_number_and_unit(self):
-        delta, prompt = _parse_reminder_args("30 m reminder text")
-        assert delta == timedelta(minutes=30)
-        assert prompt == "reminder text"
-
-    def test_invalid_format_returns_none(self):
-        delta, prompt = _parse_reminder_args("invalid input")
-        assert delta is None
-        assert prompt is None
-
-    def test_empty_string_returns_none(self):
-        delta, prompt = _parse_reminder_args("")
-        assert delta is None
-        assert prompt is None
-
-    def test_zero_amount_returns_none(self):
-        delta, prompt = _parse_reminder_args("0m some text")
-        assert delta is None
-        assert prompt is None
-
-    def test_huge_amount_returns_none(self):
-        """Amounts > 365*24 should be rejected."""
-        delta, prompt = _parse_reminder_args("999999h text")
-        assert delta is None
-        assert prompt is None
-
-    def test_prompt_preserves_content(self):
-        """The prompt portion should be preserved exactly."""
-        delta, prompt = _parse_reminder_args("1h   multi word prompt with  spaces ")
-        assert delta == timedelta(hours=1)
-        assert prompt == "multi word prompt with  spaces"
+@pytest.mark.parametrize(
+    ("raw", "delta", "prompt"),
+    [
+        pytest.param("30m Проверить результаты", timedelta(minutes=30), "Проверить результаты", id="minutes_m"),
+        pytest.param("15min Do something", timedelta(minutes=15), "Do something", id="minutes_min"),
+        pytest.param("5mins check logs", timedelta(minutes=5), "check logs", id="minutes_mins"),
+        pytest.param("2h Написать отчёт", timedelta(hours=2), "Написать отчёт", id="hours_h"),
+        pytest.param("1hr meeting", timedelta(hours=1), "meeting", id="hours_hr"),
+        pytest.param("3hours review PR", timedelta(hours=3), "review PR", id="hours_hours"),
+        pytest.param("1d Созвон с командой", timedelta(days=1), "Созвон с командой", id="days_d"),
+        pytest.param("2day followup", timedelta(days=2), "followup", id="days_day"),
+        pytest.param("45мин проверить почту", timedelta(minutes=45), "проверить почту", id="russian_мин"),
+        pytest.param("10минут тест", timedelta(minutes=10), "тест", id="russian_минут"),
+        pytest.param("1час обед", timedelta(hours=1), "обед", id="russian_час"),
+        pytest.param("2часа звонок", timedelta(hours=2), "звонок", id="russian_часа"),
+        pytest.param("5часов подготовка", timedelta(hours=5), "подготовка", id="russian_часов"),
+        pytest.param("1день встреча", timedelta(days=1), "встреча", id="russian_день"),
+        pytest.param("3дня дедлайн", timedelta(days=3), "дедлайн", id="russian_дня"),
+        pytest.param("7дней отчёт", timedelta(days=7), "отчёт", id="russian_дней"),
+        pytest.param(
+            "30 m reminder text", timedelta(minutes=30), "reminder text", id="whitespace_between_number_and_unit"
+        ),
+        pytest.param("invalid input", None, None, id="invalid_format_returns_none"),
+        pytest.param("", None, None, id="empty_string_returns_none"),
+        pytest.param("0m some text", None, None, id="zero_amount_returns_none"),
+        pytest.param("999999h text", None, None, id="huge_amount_returns_none"),
+        pytest.param(
+            "1h   multi word prompt with  spaces ",
+            timedelta(hours=1),
+            "multi word prompt with  spaces",
+            id="prompt_preserves_content",
+        ),
+    ],
+)
+def test_parse_reminder_args(raw, delta, prompt):
+    assert _parse_reminder_args(raw) == (delta, prompt)
 
 
 class TestClassifyReminderIntent:
