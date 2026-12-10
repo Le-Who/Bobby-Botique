@@ -33,7 +33,37 @@ module.exports = async function checkGraph(page, context, scenario, graph) {
   const first = await responses[0].promise;
   await page.locator('#graph-open-btn').evaluate(el => el.click());
   assert.equal(count, 1);
-  if (scenario === 'graph_drag' || scenario === 'graph_keyboard') {
+  if (scenario === 'graph_projection') {
+    await first.fulfill({json:graph});
+    const selected = svg.locator('.graph-node[data-id="150"] circle');
+    await selected.waitFor();
+    assert.equal(await selected.getAttribute('r'), '15');
+    assert.equal(await svg.locator('line').count(), 302);
+    const before = await svg.locator('.graph-node').evaluateAll(els => els.map(el => el.getAttribute('transform')));
+    await svg.evaluate(el => {
+      window.graphWrites = [];
+      const observer = new MutationObserver(records => window.graphWrites.push(...records.map(r => r.attributeName)));
+      observer.observe(el, {subtree:true, attributes:true, attributeFilter:['transform','x1','y1','x2','y2']});
+    });
+    const r = await selected.boundingBox();
+    const x = r.x + r.width/2, y = r.y + r.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+8,y+6);
+    await page.mouse.up();
+    assert.deepEqual(await svg.locator('.graph-node').evaluateAll(els => els.slice(0,-1).map(el => el.getAttribute('transform'))), before.slice(0,-1));
+    assert.notEqual(await svg.locator('.graph-node').last().getAttribute('transform'), before.at(-1));
+    const coherent = await svg.evaluate(el => {
+      const points = new Map([...el.querySelectorAll('.graph-node')].map(n => [n.dataset.id,n.transform.baseVal.getItem(0).matrix]));
+      return [...el.querySelectorAll('line')].every(edge => [[edge.dataset.src,1],[edge.dataset.tgt,2]].every(([id,k]) =>
+        Math.abs(+edge.getAttribute('x'+k)-points.get(id).e)<.001 && Math.abs(+edge.getAttribute('y'+k)-points.get(id).f)<.001));
+    });
+    assert.equal(coherent, true);
+    assert.equal(await page.evaluate(() => window.graphWrites.length), 15);
+    await back.press('Enter');
+    await returned();
+    assert.equal(count, 1);
+  } else if (scenario === 'graph_drag' || scenario === 'graph_keyboard') {
     await first.fulfill({json:graph});
     await svg.locator('.graph-link').waitFor({state:'attached'});
     const one = svg.locator('.graph-node').first(), two = svg.locator('.graph-node').last();

@@ -1591,8 +1591,9 @@ async function loadGraph(signal) {
       return;
     }
     
-    const nodeMap = new Map(nodes.map(n => [n.id, {...n, x: undefined, y: undefined}]));
-    const links = edges.filter(e => nodeMap.has(e.source) && nodeMap.has(e.target));
+    const nodeMap = new Map(nodes.map(n => [n.id, {...n, outgoing:[], incoming:[], degree:0}]));
+    const links = edges.map(e => ({src:nodeMap.get(e.source), tgt:nodeMap.get(e.target), weight:e.weight}))
+                       .filter(l => l.src && l.tgt);
     stats.textContent = `Узлов: ${nodeMap.size} · связей: ${links.length}`;
     const nodeArr = Array.from(nodeMap.values());
     
@@ -1617,19 +1618,23 @@ async function loadGraph(signal) {
       'EVENT': '#E67E22', 'PRODUCT': '#3498DB', 'DEFAULT': '#7F8C8D'
     };
     function nodeColor(type) { return typeColors[(type||'').toUpperCase()] || typeColors.DEFAULT; }
-    function nodeRadius(n) { return Math.max(6, Math.min(16, 6 + (links.filter(l => l.source === n.id || l.target === n.id).length) * 1.5)); }
+    simulate(120);
     
-    links.forEach(l => {
-      const src = nodeMap.get(l.source);
-      const tgt = nodeMap.get(l.target);
-      if (!src || !tgt) return;
+    function endpoint(line, side, n) {
+      line.setAttribute('x' + side, n.x); line.setAttribute('y' + side, n.y);
+    }
+    links.forEach(({src, tgt, weight}) => {
       
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
       line.classList.add('graph-link');
       line.setAttribute('stroke', 'var(--hint)');
-      line.setAttribute('stroke-opacity', Math.max(0.15, l.weight));
-      line.setAttribute('stroke-width', Math.max(0.5, l.weight * 2));
+      line.setAttribute('stroke-opacity', Math.max(0.15, weight));
+      line.setAttribute('stroke-width', Math.max(0.5, weight * 2));
       line.dataset.src = src.id; line.dataset.tgt = tgt.id;
+      endpoint(line, 1, src); endpoint(line, 2, tgt);
+      src.outgoing.push(line); tgt.incoming.push(line);
+      src.degree++;
+      if (src !== tgt) tgt.degree++;
       g.appendChild(line);
     });
     
@@ -1645,7 +1650,8 @@ async function loadGraph(signal) {
       n.index = index;
       byElement.set(gNode, n);
       
-      const r = nodeRadius(n);
+      gNode.setAttribute('transform', `translate(${n.x},${n.y})`);
+      const r = Math.min(16, 6 + n.degree * 1.5);
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       circle.setAttribute('r', r);
       circle.setAttribute('fill', nodeColor(n.type));
@@ -1719,8 +1725,11 @@ async function loadGraph(signal) {
       if (!e.buttons || !drag.n.element.hasPointerCapture(e.pointerId)) return finishDrag(e);
       const p = graphPoint(e);
       if (!p) return;
-      drag.n.x = p.x - drag.dx; drag.n.y = p.y - drag.dy;
-      updateGraphPositions();
+      const n = drag.n;
+      n.x = p.x - drag.dx; n.y = p.y - drag.dy;
+      n.element.setAttribute('transform', `translate(${n.x},${n.y})`);
+      for (const line of n.outgoing) endpoint(line, 1, n);
+      for (const line of n.incoming) endpoint(line, 2, n);
     });
     function finishDrag(e) {
       const drag = drags.get(e.pointerId);
@@ -1744,10 +1753,7 @@ async function loadGraph(signal) {
             nodeArr[b].vy += (dy/d) * force;
           }
         }
-        links.forEach(l => {
-          let src = nodeMap.get(l.source);
-          let tgt = nodeMap.get(l.target);
-          if (!src || !tgt) return;
+        links.forEach(({src, tgt}) => {
           let dx = tgt.x - src.x;
           let dy = tgt.y - src.y;
           let d = Math.sqrt(dx*dx + dy*dy) || 1;
@@ -1767,24 +1773,6 @@ async function loadGraph(signal) {
         });
       }
     }
-    
-    function updateGraphPositions() {
-      g.querySelectorAll('.graph-link').forEach(line => {
-        const src = nodeMap.get(parseInt(line.dataset.src));
-        const tgt = nodeMap.get(parseInt(line.dataset.tgt));
-        if (src && tgt) {
-          line.setAttribute('x1', src.x); line.setAttribute('y1', src.y);
-          line.setAttribute('x2', tgt.x); line.setAttribute('y2', tgt.y);
-        }
-      });
-      g.querySelectorAll('.graph-node').forEach(gNode => {
-        const n = nodeMap.get(parseInt(gNode.dataset.id));
-        if (n) gNode.setAttribute('transform', `translate(${n.x},${n.y})`);
-      });
-    }
-    
-    simulate(120);
-    updateGraphPositions();
     
     let currentZoom = 1;
     let panX = 0, panY = 0;

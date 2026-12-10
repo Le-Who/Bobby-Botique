@@ -68,7 +68,9 @@ def _run_page(page_name: str, scenario: str, **fixtures) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("scenario", ["graph_navigation", "graph_dismiss", "graph_drag", "graph_keyboard"])
+@pytest.mark.parametrize(
+    "scenario", ["graph_navigation", "graph_dismiss", "graph_drag", "graph_keyboard", "graph_projection"]
+)
 @pytest.mark.asyncio
 async def test_graph_opens_from_memory_and_returns_without_stale_work(scenario, monkeypatch):
     from app import database
@@ -81,6 +83,11 @@ async def test_graph_opens_from_memory_and_returns_without_stale_work(scenario, 
         {"id": 2, "entity_name": "Two", "entity_type": "location"},
     ]
     edges = [{"source_node": 1, "target_node": 2, "predicate": "visits", "weight": 0.7, "is_core": False}]
+    if scenario == "graph_projection":
+        nodes = [{"id": i, "entity_name": f"Node {i}", "entity_type": "person"} for i in range(1, 151)]
+        endpoints = [(i, (i - 1 + step) % 150 + 1) for i in range(1, 151) for step in (1, 2)]
+        endpoints.extend([(150, 150), (150, 1), (999, 1)])
+        edges = [{**edges[0], "source_node": src, "target_node": tgt} for src, tgt in endpoints]
     monkeypatch.setattr(database.db_manager, "pool", _GraphPool(_GraphConnection()))
     monkeypatch.setattr(database, "set_user_context", AsyncMock())
     monkeypatch.setattr(database, "db_query", AsyncMock(side_effect=[[{"ltm_enabled": True}], nodes, edges]))
