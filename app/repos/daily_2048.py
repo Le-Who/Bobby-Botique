@@ -116,6 +116,17 @@ async def _locked_puzzle(conn, puzzle_date: date, *, for_player: bool = False) -
     return puzzle
 
 
+async def _require_available_for_progress(conn, puzzle_date: date) -> None:
+    row = await conn.fetchrow(
+        "SELECT status FROM public.daily_2048_puzzles WHERE puzzle_date = $1 FOR SHARE", puzzle_date
+    )
+    if row is None:
+        raise DailyPuzzleConflict(0)
+    status = str(row["status"] or "ready")
+    if status != "ready":
+        raise DailyPuzzleUnavailable(status)
+
+
 @dataclass
 class Daily2048Result:
     user_id: int
@@ -639,10 +650,7 @@ async def update_result_after_move(
     conn=None,
 ) -> Daily2048Result:
     async with _transaction(conn) as acquired:
-        puzzle = await _locked_puzzle(acquired, puzzle_date, for_player=True)
-        if puzzle is None:
-            raise DailyPuzzleConflict(0)
-        require_available(puzzle)
+        await _require_available_for_progress(acquired, puzzle_date)
         from app.games.crocodile_runtime import ensure_game_mutation_owned
 
         ensure_game_mutation_owned()
@@ -702,10 +710,7 @@ async def update_result_elapsed(
     conn=None,
 ) -> Daily2048Result | None:
     async with _transaction(conn) as acquired:
-        puzzle = await _locked_puzzle(acquired, puzzle_date, for_player=True)
-        if puzzle is None:
-            raise DailyPuzzleConflict(0)
-        require_available(puzzle)
+        await _require_available_for_progress(acquired, puzzle_date)
         rows = await db.db_query(
             """
             UPDATE public.daily_2048_results
