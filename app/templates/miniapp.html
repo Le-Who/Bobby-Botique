@@ -61,6 +61,7 @@ body {
 .settings-btn:active { transform: scale(0.92); }
 .settings-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
+#memory-more:not([hidden]) { display: block; margin: 12px auto; }
 .memory-list { padding: 0; }
 .timeline-date { padding: 16px 16px 4px; font-size: 12px; font-weight: 600; color: var(--hint); text-transform: uppercase; letter-spacing: 0.5px; position: sticky; top: 65px; background: rgba(var(--secondary-bg), 0.95); backdrop-filter: blur(4px); z-index: 5; }
 .memory-card { position: relative; overflow: hidden; background: var(--bg); margin: 0; border-bottom: .5px solid var(--secondary-bg); }
@@ -402,6 +403,7 @@ body {
       <div class="skeleton" style="height: 100px;"></div>
     </div>
   </div>
+  <button id="memory-more" class="chip" type="button" hidden onclick="loadMemoriesBlock()">Искать дальше</button>
   <div class="bottom-sentinel" id="bottom-sentinel"></div>
 </div>
 
@@ -568,6 +570,8 @@ const MEMORY_PAGE = 50;
 const DOM_LIMIT = 100;
 let hasMoreMemories = true;
 let isFetching = false;
+let memoryVisit = new AbortController();
+let memoryPageFailed = false;
 let observer = null;
 
 let settingsData = null;
@@ -606,6 +610,7 @@ const MODEL_DISPLAY_NAMES = {
 let pendingDeletions = {};
 
 function pushPage(pageId) {
+  if (stack.at(-1) === 'page-memories') leaveMemories();
   if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   if (stack.length > 0) {
     document.getElementById(stack[stack.length - 1]).classList.remove('active');
@@ -641,6 +646,7 @@ function popPage() {
     tg.BackButton.hide();
   }
   
+  if (stack.at(-1) === 'page-memories') refreshMemoryPaging();
   if (popped === 'page-graph') {
     closeGraph();
     document.getElementById('graph-open-btn').focus();
@@ -656,9 +662,33 @@ function popPage() {
 
 tg.BackButton.onClick(() => popPage());
 
+function memoryFilter() { return document.getElementById('search-input').value.trim(); }
+
+function updateMemoryMore() {
+  const button = document.getElementById('memory-more');
+  button.hidden = !(hasMoreMemories && (memoryPageFailed || (memoryOffset && memoryFilter())));
+  button.disabled = isFetching;
+  button.textContent = isFetching ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
+}
+
+function refreshMemoryPaging() {
+  updateMemoryMore();
+  if (observer) {
+    const el = document.getElementById('bottom-sentinel');
+    observer.unobserve(el);
+    observer.observe(el);
+  }
+}
+
+function leaveMemories() {
+  memoryVisit.abort();
+  memoryVisit = new AbortController();
+  isFetching = false;
+}
+
 function initObserver() {
   observer = new IntersectionObserver((entries) => {
-    if (entries[0].isIntersecting && hasMoreMemories && !isFetching) {
+    if (entries[0].isIntersecting && !memoryPageFailed && (!memoryOffset || !memoryFilter())) {
       loadMemoriesBlock();
     }
   }, { rootMargin: '200px' });
@@ -707,28 +737,38 @@ function showUndoToast(msg, onUndo) {
 }
 
 async function loadMemoriesBlock() {
+  if (stack.at(-1) !== 'page-memories' || !hasMoreMemories || isFetching) return;
+  const {signal} = memoryVisit;
   isFetching = true;
+  updateMemoryMore();
   try {
     const listEl = document.getElementById('memory-list');
     if (memoryOffset === 0) listEl.innerHTML = '';
     
     if (memoryOffset === 0) {
-      api('/memories/stats').then(s => {
+      api('/memories/stats', {signal}).then(s => {
+        if (signal.aborted) return;
         document.getElementById('mem-stats-text').textContent = `${s.total_memories || 0} / ${s.limit || 500}`;
         const pct = Math.min(100, ((s.total_memories || 0) / (s.limit || 500)) * 100);
         document.getElementById('mem-progress').style.width = pct + '%';
-      }).catch(console.error);
+      }).catch(e => { if (!signal.aborted) console.error(e); });
     }
     
-    const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`);
-    const newItems = data.memories || [];
+    const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`, {signal});
+    if (signal.aborted) return;
+    const newItems = data?.memories;
+    if (!Array.isArray(newItems) || newItems.length > MEMORY_PAGE || !newItems.every(m =>
+      Number.isSafeInteger(m?.id) && m.id > 0 && typeof m.content === 'string' &&
+      typeof m.created_at === 'string' && Number.isFinite(Date.parse(m.created_at)) &&
+      (m.source_type == null || typeof m.source_type === 'string'))) throw new Error('Invalid memory page');
+    memoryPageFailed = false;
     
     if (newItems.length < MEMORY_PAGE) hasMoreMemories = false;
     memoryOffset += MEMORY_PAGE;
     
     allMemories = allMemories.concat(newItems);
     
-    const query = document.getElementById('search-input').value.trim();
+    const query = memoryFilter();
     let itemsToRender = newItems;
     if (query && allMemories.length > 0) {
       const lowerQuery = query.toLowerCase();
@@ -744,14 +784,17 @@ async function loadMemoriesBlock() {
       listEl.innerHTML = '<div class="empty-state"><div class="empty-state-icon">🧠</div><div class="empty-state-title">Память пуста</div><div class="empty-state-desc">Здесь появятся важные факты, которые бот запомнит из диалога.</div></div>';
     }
   } catch (e) {
+    if (signal.aborted) return;
+    memoryPageFailed = true;
     if (memoryOffset === 0) document.getElementById('memory-list').innerHTML = '<div class="empty-state"><div class="empty-state-title">Ошибка загрузки</div></div>';
   } finally {
-    isFetching = false;
+    if (!signal.aborted) { isFetching = false; updateMemoryMore(); }
   }
 }
 
-document.getElementById('search-input').addEventListener('input', (e) => {
-  const query = e.target.value.trim().toLowerCase();
+document.getElementById('search-input').addEventListener('input', () => {
+  const query = memoryFilter().toLowerCase();
+  if (query) updateMemoryMore(); else refreshMemoryPaging();
   const listEl = document.getElementById('memory-list');
   listEl.innerHTML = '';
   renderedMemoryIds.clear();
@@ -1475,6 +1518,7 @@ if (tabParam === 'memories' || tabParam === 'graph') {
 initObserver();
 
 function switchTab(tab) {
+  if (stack.at(-1) === 'page-memories' && tab !== 'memories') leaveMemories();
   if (graphVisit) closeGraph();
   if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   const map = {
@@ -1490,6 +1534,7 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + tab).classList.add('active');
   
+  if (tab === 'memories') refreshMemoryPaging();
   if (tab === 'settings' && !settingsData) loadSettings();
   updateMainButton();
 }

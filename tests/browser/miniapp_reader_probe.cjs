@@ -51,7 +51,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     });
     const deleteReceipts = [];
     const memoryReads = [];
-    const delayedPages = [Promise.withResolvers(), Promise.withResolvers()];
+    const delayedPages = Array.from({length:8}, () => Promise.withResolvers());
     let receiptReady;
     const receivedDelete = new Promise(resolve => { receiptReady = resolve; });
     let storedMemories = [{ id: 731, content: 'Synthetic memory',
@@ -70,12 +70,15 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       if (url.pathname === '/webapp/api/memories') {
         assert.equal(route.request().headers().authorization, 'tma synthetic-test-init');
-        if (payload.scenario === 'filter_paging') {
+        if (payload.scenario.startsWith('filter_')) {
           const offset = Number(url.searchParams.get('offset'));
           assert.equal(url.searchParams.get('limit'), '50');
-          assert.deepEqual(offset, memoryReads.length * 50);
+          const retries = payload.scenario === 'filter_retry_nav' ? [0,50,50,50,100]
+            : payload.scenario === 'filter_invalid_rows' ? [0,50,50,50,50,50,50] : null;
+          const expected = retries ? retries[memoryReads.length] : memoryReads.length * 50;
+          assert.equal(offset, expected);
           memoryReads.push(offset);
-          delayedPages[offset / 50].resolve(route);
+          delayedPages[memoryReads.length - 1].resolve(route);
           return;
         }
         memoryReads.push(storedMemories.map(memory => memory.id));
@@ -97,6 +100,80 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     await page.goto('http://ui.test/page?tab=memories');
     if (payload.scenario.startsWith('graph_')) {
       await require('./miniapp_graph_probe.cjs')(page, context, payload.scenario, payload.graph);
+    } else if (payload.scenario === 'filter_invalid_rows') {
+      const row = id => ({id,content:'memo '+id,created_at:'2026-10-10T12:00:00Z'});
+      const rows = (start,n) => Array.from({length:n},(_,i)=>row(start+i));
+      const input=page.locator('#search-input'), more=page.locator('#memory-more');
+      const respond=async(i,memories)=>{await (await delayedPages[i].promise).fulfill({json:{memories}});};
+      const idle=()=>page.waitForFunction(()=>!isFetching);
+      await input.fill('memo');
+      await respond(0,rows(1,50)); await idle();
+      const bad=[null,{...row(52),content:42},{...row(52),id:'52'},{...row(52),created_at:'not a date'},rows(51,51)];
+      for (const [i,value] of bad.entries()) {
+        await more.click();
+        await respond(i+1,Array.isArray(value)?value:[row(51),value]); await idle();
+        assert.equal(await more.textContent(),'Повторить загрузку');
+        assert.deepEqual(await page.evaluate(()=>[memoryOffset,allMemories.length,hasMoreMemories]),[50,50,true]);
+        await input.fill('memo 1'); assert.equal(await page.locator('#mem-1').count(),1);
+        await input.fill('memo'); assert.equal(await page.locator('.memory-card').count(),50);
+      }
+      await more.click(); await respond(6,[row(51)]); await idle();
+      assert.deepEqual(memoryReads,[0,50,50,50,50,50,50]);
+      assert.equal(await page.locator('#mem-51').count(),1);
+      assert.deepEqual(errors,[]);
+      assert.deepEqual(deleteReceipts,[]);
+    } else if (payload.scenario === 'filter_sparse_pages') {
+      const row = (id, content) => ({id, content, created_at:'2026-10-10T12:00:00Z'});
+      const first = await delayedPages[0].promise;
+      await page.locator('#search-input').fill('needle');
+      await first.fulfill({json:{memories:Array.from({length:50},(_,i)=>row(i+1,'not it'))}});
+      const more = page.getByRole('button',{name:'Искать дальше'});
+      await more.waitFor();
+      await page.clock.runFor(750);
+      assert.deepEqual(memoryReads,[0]);
+      await more.click();
+      await page.locator('#memory-more').evaluate(el => el.click());
+      const second = await delayedPages[1].promise;
+      await page.locator('#search-input').fill('gamma');
+      await page.clock.runFor(3000);
+      assert.equal(await page.locator('#memory-more').isDisabled(), true);
+      await second.fulfill({json:{memories:[row(51,'the needle'),row(52,'Gamma')]}});
+      await page.waitForSelector('#mem-52');
+      assert.deepEqual(await page.locator('.memory-content').allTextContents(), ['Gamma']);
+      assert.deepEqual(memoryReads, [0,50]);
+      assert.equal(deleteReceipts.length, 0);
+    } else if (payload.scenario === 'filter_retry_nav') {
+      const rows = (start,n) => Array.from({length:n},(_,i)=>({id:start+i,content:'term '+(start+i),created_at:'2026-10-10T12:00:00Z'}));
+      const first = await delayedPages[0].promise;
+      await page.locator('#search-input').fill('term');
+      await first.fulfill({json:{memories:rows(1,50)}});
+      const more = page.getByRole('button',{name:'Искать дальше'});
+      await more.click();
+      const failed = await delayedPages[1].promise;
+      await failed.fulfill({json:{unexpected:[]}});
+      const retry = page.getByRole('button',{name:'Повторить загрузку'});
+      await retry.waitFor();
+      await page.clock.runFor(1000);
+      assert.deepEqual(memoryReads,[0,50]);
+      await retry.click();
+      const detached = await delayedPages[2].promise;
+      await page.locator('#tab-settings').click();
+      await page.locator('#tab-memories').click();
+      await detached.fulfill({json:{memories:[{id:700,content:'term obsolete',created_at:'2026-10-10T12:00:00Z'}]}}).catch(()=>{});
+      await page.clock.runFor(200);
+      assert.equal(await page.locator('#mem-700').count(),0);
+      assert.deepEqual(memoryReads,[0,50,50]);
+      await retry.click();
+      await (await delayedPages[3].promise).fulfill({json:{memories:rows(51,50)}});
+      await page.waitForSelector('#mem-100');
+      assert.equal(await page.locator('.memory-card').count(),100);
+      await more.click();
+      await (await delayedPages[4].promise).fulfill({json:{memories:rows(101,4)}});
+      await page.waitForSelector('#mem-104');
+      assert.equal(await page.locator('.memory-card').count(),100);
+      assert.equal(await page.locator('#memory-more').isVisible(),false);
+      assert.deepEqual(memoryReads,[0,50,50,50,100]);
+      assert.equal(deleteReceipts.length,0);
     } else if (payload.scenario === 'filter_paging') {
       const row = (id, content) => ({id, content, created_at:'2026-10-10T12:00:00Z'});
       const rows = Array.from({length:50}, (_, i) => row(i + 1, i === 0 ? 'Alpha' : 'Beta ' + i));
@@ -109,7 +186,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       await input.fill('');
       assert.equal(await page.locator('.memory-card').count(), 50);
       await input.fill('Alpha');
-      await page.locator('#bottom-sentinel').scrollIntoViewIfNeeded();
+      await page.getByRole('button',{name:'Искать дальше'}).click();
       const second = await delayedPages[1].promise;
       await input.fill('');
       await second.fulfill({json:{memories:[row(51, 'Alpha two'), row(52, 'Gamma')]}});

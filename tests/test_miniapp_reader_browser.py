@@ -97,8 +97,11 @@ async def test_graph_opens_from_memory_and_returns_without_stale_work(scenario, 
     _run_page("miniapp", scenario, graph=snapshot)
 
 
-def test_memory_filter_follows_current_input_after_each_page_load():
-    _run_page("miniapp", "filter_paging")
+@pytest.mark.parametrize(
+    "scenario", ["filter_paging", "filter_sparse_pages", "filter_retry_nav", "filter_invalid_rows"]
+)
+def test_memory_filter_follows_current_input_after_each_page_load(scenario):
+    _run_page("miniapp", scenario)
 
 
 @pytest.mark.parametrize(
