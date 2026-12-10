@@ -446,9 +446,12 @@ async def test_pending_notice_keeps_real_stop_retry_control(request_flow):
     assert buttons(flow.message.visible["reply_markup"]) == ["retry_last", "edit_query"]
     flow.router.release.set()
     await flow.launch()
-    await settle()
+    _, pending = await asyncio.wait(flow.tasks, timeout=5)
+    assert not pending, "the next request did not finish"
     assert len(flow.router.requests) == 2, "full notice cleanup did not admit the next request"
     assert all(task.done() for task in flow.tasks)
+    assert "synthetic answer" in flow.message.visible["text"]
+    assert "retry_wait:1100" not in buttons(flow.message.visible["reply_markup"])
 
 
 async def test_user_cancel_while_notice_waits_never_starts_edit(request_flow):
