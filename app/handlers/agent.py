@@ -78,11 +78,11 @@ async def process_long_request(
         elif (
             not is_photo
             and forwarded_photos is None
-            and update.message is not None
-            and update.message.forward_origin is None
-            and text == update.message.text
             and text.startswith("?")
             and not text.startswith("??")
+            and update.message is not None
+            and getattr(update.message, "forward_origin", ...) is None
+            and text == update.message.text
         ):
             chat_state = await get_user_chat(user_id, include_history=False)
         else:

@@ -6,10 +6,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from telegram import Update
-from tests.integration.contracts.test_group_regular_context import Wire
-from tests.integration.contracts.test_group_regular_context import only_local_transports as only_local_transports
-from tests.integration.contracts.test_telegram_settings_reads import make_application
-from tests.test_gemini_native_finish_delivery import local_provider
 
 from app import state
 from app.handlers import callbacks, messages
@@ -18,6 +14,10 @@ from app.middleware import debounce, dedup
 from app.repos import chats
 from app.response_delivery.delivery import TelegramResponseDelivery
 from app.runtime_settings import lifecycle, store
+from tests.integration.contracts.test_group_regular_context import Wire
+from tests.integration.contracts.test_group_regular_context import only_local_transports as only_local_transports
+from tests.integration.contracts.test_telegram_settings_reads import make_application
+from tests.test_gemini_native_finish_delivery import local_provider
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("only_local_transports")]
 OWNER = 639813
@@ -286,6 +286,7 @@ async def test_search_generation_and_existing_retry_boundaries(case, db_conn, mo
         ("voice", "qna"),
         ("photo", "photo-prompt"),
         ("forward", "qna"),
+        ("unknown-forward-origin", "qna"),
         ("batch", "qna"),
         ("enriched", "qna"),
         ("ordinary", "chat"),
@@ -311,7 +312,16 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
             msg["forward_origin"] = {"type": "hidden_user", "date": 1, "sender_user_name": "Fixture"}
         elif origin == "enriched":
             text += "\n<live_data>fixture</live_data>"
-        upd = Update.de_json(body, f.app.bot)
+        parsed = Update.de_json(body, f.app.bot)
+        upd = (
+            SimpleNamespace(
+                message=SimpleNamespace(text=text),
+                effective_message=parsed.effective_message,
+                effective_user=parsed.effective_user,
+            )
+            if origin == "unknown-forward-origin"
+            else parsed
+        )
         reached = []
         for key, handler in (
             ("research", "_handle_research_agent"),
