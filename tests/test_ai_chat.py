@@ -385,7 +385,7 @@ async def test_auto_routed_voice_passes_one_marked_text_turn_to_chat_pipeline():
             123,
             b"audio",
             SimpleNamespace(file_unique_id="voice-file"),
-            MagicMock(),
+            placeholder,
         )
 
     handle_chat.assert_awaited_once()

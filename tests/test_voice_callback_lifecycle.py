@@ -29,7 +29,7 @@ def voice_case(monkeypatch):
     placeholder = SimpleNamespace(edit_text=AsyncMock())
     message = SimpleNamespace(
         message_id=10,
-        chat=SimpleNamespace(id=101),
+        chat=SimpleNamespace(id=101, type="private"),
         reply_text=AsyncMock(return_value=placeholder),
         edit_text=AsyncMock(),
     )

@@ -26,6 +26,7 @@ from app.handlers.callbacks import (
     _HEAVY_CALLBACK_SEMAPHORE,
     _background_tasks,
 )
+from app.handlers.chat_audience import shared_audience
 from app.i18n import t
 from app.repos.chats import get_user_chat
 from app.request_context import ensure_request_id as set_request_id
@@ -316,7 +317,7 @@ async def _handle_cancel(query, context, lang: str) -> None:
 
 
 async def _handle_transcribe_only(query, context, pending: dict | None, lang: str) -> None:
-    """Show transcript without sending to AI — store in history + LTM."""
+    """Show a transcript without sending it to the chat model."""
     await query.answer()
 
     if not pending:
@@ -333,7 +334,11 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
     ) as current:
         if not current or not await _pending_current(pending):
             return
-        chat_state = await get_user_chat(pending["user_id"])
+        chat_state = (
+            await get_user_chat(pending["user_id"])
+            if shared_audience(query.message, pending["user_id"]) is None
+            else None
+        )
         if not await _pending_current(pending):
             return
         await _show_transcript_only(

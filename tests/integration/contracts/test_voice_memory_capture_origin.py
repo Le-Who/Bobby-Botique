@@ -86,12 +86,13 @@ async def test_voice_capture_keeps_ingress_consent_through_delayed_asr(
     monkeypatch.setattr(multimodal_processor, "_get_api_key_for_media", AsyncMock(return_value=("test-only", None)))
     monkeypatch.setattr(memory, "_get_embedding", AsyncMock(return_value=[0.1] * 768))
     voice = SimpleNamespace(get_file=AsyncMock(), file_unique_id="fixture-voice", duration=1)
+    chat = SimpleNamespace(id=USER if scope == "private" else -1035, type=scope)
     update = SimpleNamespace(
-        effective_chat=SimpleNamespace(type=scope),
+        effective_chat=chat,
         effective_user=SimpleNamespace(id=USER),
-        message=SimpleNamespace(voice=voice, reply_to_message=None),
+        message=SimpleNamespace(voice=voice, chat=chat, reply_to_message=None),
     )
-    placeholder = SimpleNamespace(edit_text=AsyncMock())
+    placeholder = SimpleNamespace(chat=chat, edit_text=AsyncMock())
     context = SimpleNamespace(bot=object())
     task = asyncio.create_task(msg_voice.handle_voice_inline(placeholder, update, context))
     try:

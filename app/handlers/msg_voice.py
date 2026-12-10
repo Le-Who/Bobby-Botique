@@ -23,6 +23,7 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.ext import ContextTypes
 
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import detect_language, t
 from app.observability.content import content_fields
 from app.repos.chats import get_user_chat, update_user_chat
@@ -257,7 +258,7 @@ async def _process_voice_pipeline_leased_impl(
                 user_id,
                 voice_bytes,
                 voice,
-                context,
+                update.message or placeholder,
                 ltm_epoch=ltm_epoch,
             )
         else:
@@ -539,7 +540,7 @@ async def _auto_route_to_chat(
     user_id: int,
     voice_bytes: bytes,
     voice,
-    context: ContextTypes.DEFAULT_TYPE,
+    source: Message,
     *,
     ltm_epoch: int | None = None,
 ) -> None:
@@ -560,9 +561,10 @@ async def _auto_route_to_chat(
 
     new_placeholder, chat_state, voice_decision = await asyncio.gather(
         placeholder.reply_text("⏳ _Анализирую текст..._", parse_mode="Markdown"),
-        get_user_chat(user_id),
+        state_for_turn(user_id, source, get_user_chat),
         detect_tts_intent(user_text=transcript),
     )
+    marked = f"{t('voice.history_marker', lang)}\n{transcript}"
 
     await _handle_regular_chat(
         new_placeholder,
@@ -571,7 +573,7 @@ async def _auto_route_to_chat(
         chat_state,
         reply_with_voice=voice_decision.explicit_tts,
         capture_text_memory=False,
-        user_parts=[f"{t('voice.history_marker', lang)}\n{transcript}"],
+        user_parts=shared_reply_parts(source, user_id, marked) or [marked],
     )
 
     _queue_voice_memory(user_id, voice_bytes, voice, ltm_epoch)
@@ -588,7 +590,7 @@ async def _show_transcript_only(
     chat_state=None,
     ltm_epoch: int | None = None,
 ) -> None:
-    """Show clean transcript (no buttons), store in history + LTM.
+    """Show the transcript here; persist it only in the participant's own DM.
 
     Used for both explicit transcription intent and the "transcribe_only" callback.
     """
@@ -598,6 +600,8 @@ async def _show_transcript_only(
     formatted, parse_mode = TelegramFormatter.format_text(display_text)
     await placeholder.edit_text(formatted, parse_mode=parse_mode, reply_markup=None)
 
+    if shared_audience(placeholder, user_id) is not None:
+        return
     if chat_state is None:
         chat_state = await get_user_chat(user_id)
 
