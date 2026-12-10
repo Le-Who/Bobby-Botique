@@ -32,6 +32,7 @@ class InteractionOwner:
     epoch: int | None = None
     task: asyncio.Task | None = None
     on_retire: Callable[[], None] | None = None
+    rename_menu: tuple[int, int | None, int] | None = None
 
     def current(self) -> bool:
         return (

@@ -15,6 +15,8 @@ from app.handlers.callback_input import callback_argument, callback_integer, edi
 from app.handlers.interaction_work import (
     begin_text_input_intent,
     bind_context_text_input,
+    pending_rename_id,
+    prepare_rename_input,
     prepare_text_input,
     reject_busy_interaction,
 )
@@ -96,15 +98,10 @@ async def role_rename_pick_callback(update: Update, context: ContextTypes.DEFAUL
     user_id = query.from_user.id
     if not await _is_authorized(user_id):
         return
-    if not await prepare_text_input(user_id, query.message, query.answer, context.user_data, input_intent=input_intent):
+    owner = await prepare_rename_input(user_id, query, context.user_data, input_intent, "rename_role_id", role_id)
+    if owner is None:
         return
-    from app.state import begin_interaction
-
-    owner = begin_interaction(user_id, "rename")
-    bind_context_text_input(owner, context.user_data)
-    if context.user_data is not None:
-        context.user_data["rename_role_id"] = role_id
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Отмена", callback_data="role_rename_cancel")]])
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Отмена", callback_data=f"role_rename_cancel:{owner.token}")]])
     await query.edit_message_text("✏️ Введите новое название роли одной строкой:", reply_markup=kb)
 
 
@@ -229,9 +226,15 @@ async def role_rename_cancel_callback(update: Update, context: ContextTypes.DEFA
     query = await editable_callback(update)
     if query is None:
         return
+    data = context.user_data
+    if (
+        data is None
+        or pending_rename_id(data, "rename_role_id", query.message, cancel_token=callback_argument(query)) is None
+    ):
+        await query.answer("Запрос уже устарел.")
+        return
+    data.pop("rename_role_id", None)
     await query.answer("❌ Переименование отменено")
-    if context.user_data is not None:
-        context.user_data.pop("rename_role_id", None)
     user_id = query.from_user.id
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
     await _edit_role_menu(query, text, parse_mode, reply_markup)

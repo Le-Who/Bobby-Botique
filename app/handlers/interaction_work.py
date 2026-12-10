@@ -87,6 +87,45 @@ async def prepare_text_input(
     return True
 
 
+def _menu_address(message) -> tuple[int, int | None, int] | None:
+    chat = getattr(message, "chat_id", None)
+    topic = getattr(message, "message_thread_id", None)
+    mid = getattr(message, "message_id", None)
+    if not isinstance(chat, int) or not isinstance(mid, int) or (topic is not None and not isinstance(topic, int)):
+        return None
+    return chat, topic, mid
+
+
+async def prepare_rename_input(user_id, query, data, intent, key: str, record_id: int) -> InteractionOwner | None:
+    from app.state import begin_interaction
+
+    menu = _menu_address(query.message)
+    if menu is None or data is None:
+        return None
+    if not await prepare_text_input(user_id, query.message, query.answer, data, input_intent=intent):
+        return None
+    owner = begin_interaction(user_id, "rename")
+    owner.rename_menu = menu
+    bind_context_text_input(owner, data)
+    data[key] = record_id
+    return owner
+
+
+def pending_rename_id(data, key: str, message, *, cancel_token: str | None = None) -> int | None:
+    record_id = data.get(key) if data else None
+    if not isinstance(record_id, int):
+        return None
+    owner = data.get("_text_input_owner")
+    if not isinstance(owner, InteractionOwner) or not owner.current() or owner.rename_menu is None:
+        return None
+    source = _menu_address(message)
+    if source is None or source[:2] != owner.rename_menu[:2]:
+        return None
+    if cancel_token is not None and (source != owner.rename_menu or cancel_token != owner.token):
+        return None
+    return record_id
+
+
 async def interaction_current(owner: InteractionOwner) -> bool:
     if not owner.current() or owner.epoch is None:
         return False

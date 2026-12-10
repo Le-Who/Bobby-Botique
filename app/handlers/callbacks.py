@@ -192,13 +192,17 @@ def register(application: Application) -> None:
 
     application.add_handler(CallbackQueryHandler(role_rename_menu_callback, pattern="^role_rename_menu$"))
     application.add_handler(CallbackQueryHandler(role_rename_pick_callback, pattern="^role_rename_pick:"))
-    application.add_handler(CallbackQueryHandler(role_rename_cancel_callback, pattern="^role_rename_cancel$"))
+    application.add_handler(
+        CallbackQueryHandler(role_rename_cancel_callback, pattern=r"^role_rename_cancel(?::[a-f0-9]{16})?$")
+    )
 
     application.add_handler(CallbackQueryHandler(_noop_callback, pattern="^noop$"))
 
     application.add_handler(CallbackQueryHandler(conv_rename_callback, pattern="^conv_rename$"))
     application.add_handler(CallbackQueryHandler(conv_rename_ask_callback, pattern="^conv_rename_ask:"))
-    application.add_handler(CallbackQueryHandler(conv_rename_cancel_callback, pattern="^conv_rename_cancel$"))
+    application.add_handler(
+        CallbackQueryHandler(conv_rename_cancel_callback, pattern=r"^conv_rename_cancel(?::[a-f0-9]{16})?$")
+    )
     application.add_handler(CallbackQueryHandler(conv_delete_callback, pattern="^conv_delete$"))
     application.add_handler(CallbackQueryHandler(conv_delete_ask_callback, pattern="^conv_delete_ask:"))
     application.add_handler(CallbackQueryHandler(conv_delete_confirm_callback, pattern="^conv_delete_confirm:"))

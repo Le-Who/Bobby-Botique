@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 
 from app.errors import is_error_message
 from app.handlers import menus
+from app.handlers.interaction_work import pending_rename_id
 from app.i18n import t
 from app.metrics import role_conv_metrics
 from app.observability.content import content_fields
@@ -217,8 +218,8 @@ async def handle_conversation_rename(update: Update, context: ContextTypes.DEFAU
     message = update.message
     if data is None or message is None or not message.text:
         return False
-    rename_conv_id = data.get("rename_conv_id")
-    if rename_conv_id:
+    rename_conv_id = pending_rename_id(data, "rename_conv_id", message)
+    if rename_conv_id is not None:
         owner = data.get("_text_input_owner")
         try:
             new_title = message.text.strip()
@@ -497,8 +498,8 @@ async def handle_role_rename(update: Update, context: ContextTypes.DEFAULT_TYPE,
     message = update.message
     if data is None or message is None or not message.text:
         return False
-    rename_role_raw = data.get("rename_role_id")
-    if rename_role_raw:
+    rename_role_raw = pending_rename_id(data, "rename_role_id", message)
+    if rename_role_raw is not None:
         owner = data.get("_text_input_owner")
         try:
             new_title = message.text.strip()
