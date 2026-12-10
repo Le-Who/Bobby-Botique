@@ -67,7 +67,7 @@ async def test_settings_rejects_invalid_voice_before_mutating_other_fields(audio
 
     monkeypatch.setattr(web, "valid_user_voice", AsyncMock(return_value=False), raising=False)
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.update_user_chat", write)
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", write)
     monkeypatch.setattr("app.repos.chats.set_ltm_enabled", write)
     client, headers = audio_web
     response = await client.patch(
@@ -89,20 +89,23 @@ async def test_settings_persists_valid_voice_or_default_reset(audio_web, monkeyp
     from app import web_miniapp as web
 
     state = SimpleNamespace(voice_id="Kore")
+    monkeypatch.setattr(
+        "app.repos.chats.get_ordinary_preferences_row", AsyncMock(return_value=SimpleNamespace(user_id=777))
+    )
     saved = []
 
-    async def write(user_id, chat_state):
-        saved.append((user_id, chat_state.voice_id))
+    async def write(row, changed):
+        saved.append((row.user_id, changed))
         return True
 
     monkeypatch.setattr(web, "valid_user_voice", AsyncMock(return_value=True), raising=False)
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.update_user_chat", write)
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", write)
     client, headers = audio_web
     response = await client.patch("/webapp/api/settings", headers=headers, json={"voice_id": voice_id})
     assert response.status_code == 200
     assert await response.get_json() == {"ok": True}
-    assert saved == [(777, voice_id)]
+    assert saved == [(777, {"voice_id": voice_id})]
 
 
 @pytest.mark.asyncio

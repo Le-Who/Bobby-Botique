@@ -38,18 +38,21 @@ async def test_empty_prompt_explicitly_restores_default_role(monkeypatch):
     chat_state = SimpleNamespace(system_prompt="Previously selected role")
     saved = []
 
-    async def update(user_id, state):
-        saved.append((user_id, state.system_prompt))
+    async def update(row, changed):
+        saved.append((row.user_id, changed))
         return True
 
     monkeypatch.setattr(web_miniapp, "_validate_init_data", lambda *args: {"user": {"id": 777}})
     monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat_state))
-    monkeypatch.setattr("app.repos.chats.update_user_chat", update)
+    monkeypatch.setattr(
+        "app.repos.chats.get_ordinary_preferences_row", AsyncMock(return_value=SimpleNamespace(user_id=777))
+    )
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", update)
     monkeypatch.setattr("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock())
     monkeypatch.setattr("app.runtime_settings.store.get_snapshot", AsyncMock(return_value=SettingsSnapshot(0, {})))
     response = await quart_app.test_client().patch(
         "/webapp/api/settings", headers={"Authorization": "tma synthetic"}, json={"system_prompt": ""}
     )
     assert response.status_code == 200
-    assert saved == [(777, None)]
+    assert saved == [(777, {"system_prompt": None})]

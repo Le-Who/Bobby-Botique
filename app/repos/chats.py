@@ -7,6 +7,7 @@ and is re-exported here for convenience.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import ValidationError
@@ -351,6 +352,80 @@ async def _read_chat_settings(user_id: int, columns: str) -> ChatStateRow:
         return ChatStateRow.model_validate(fields)
     except ValidationError:
         return ChatStateRow.model_construct(**fields)
+
+
+@dataclass(slots=True)
+class OrdinaryPreferencesRow:
+    user_id: int
+    epoch: int | None
+    model: str
+    thinking_level: str | None
+    legacy: bool
+
+
+async def get_ordinary_preferences_row(user_id: int) -> OrdinaryPreferencesRow | None:
+    """Capture the exact physical row after local admission; zero is a real epoch."""
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        rows = await db_query(
+            """SELECT c.memory_epoch, c.model, c.thinking_level, c.token_count IS NULL AS legacy
+               FROM public.users u LEFT JOIN public.chats c USING (user_id) WHERE u.user_id = $1""",
+            (user_id,),
+            conn=conn,
+        )
+        await clear_user_context(conn=conn, raise_on_error=True)
+    if not rows:
+        return None
+    row = rows[0]
+    return OrdinaryPreferencesRow(
+        user_id, row["memory_epoch"], row["model"] or _default_model(), row["thinking_level"], row["legacy"]
+    )
+
+
+_ORDINARY_PREFERENCE_FIELDS = frozenset(
+    {"system_prompt", "model", "thinking_level", "search_enabled", "temperature", "voice_id", "tts_temperature"}
+)
+
+
+async def update_ordinary_preferences(row: OrdinaryPreferencesRow, changes: dict[str, object]) -> bool:
+    """Commit the caller's named fields, not a copy of any other owner's state."""
+    if not changes or changes.keys() - _ORDINARY_PREFERENCE_FIELDS:
+        raise ValueError("Unknown or empty ordinary preference update")
+    if not db_manager.is_connected:
+        await reconnect_database()
+    params: list[object] = [row.user_id]
+
+    def bind(value: object) -> str:
+        params.append(value)
+        return f"${len(params)}"
+
+    if row.epoch is None:
+        initial = {"model": _default_model(), **changes}
+        sql = f"""INSERT INTO public.chats (user_id, {", ".join(initial)})
+                  SELECT user_id, {", ".join(bind(v) for v in initial.values())}
+                  FROM public.users WHERE user_id = $1 ON CONFLICT (user_id) DO NOTHING"""
+    else:
+        where = f"user_id = $1 AND memory_epoch = {bind(row.epoch)} AND NOT private_data_blocked"
+        assignments = [f"{key} = {bind(value)}" for key, value in changes.items()]
+        if row.legacy:
+            where += " AND token_count IS NULL"
+            assignments.append("token_count = 0")
+            if "model" not in changes:
+                assignments.append(f"model = COALESCE(NULLIF(model, ''), {bind(_default_model())})")
+        else:
+            where += " AND token_count IS NOT NULL"
+        if "thinking_level" in changes and "model" not in changes:
+            where += f" AND COALESCE(NULLIF(model, ''), {bind(_default_model())}) = {bind(row.model)}"
+        sql = f"UPDATE public.chats SET {', '.join(assignments)} WHERE {where}"
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(row.user_id, False, conn=conn)
+        if row.epoch is None:
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", row.user_id)
+        written = await db_query(sql + " RETURNING user_id", tuple(params), conn=conn)
+        await clear_user_context(conn=conn, raise_on_error=True)
+    return bool(written)
 
 
 _LIVE_PREFERENCE_FIELDS = ("live_voice_name", "live_thinking_level", "live_connection_mode")

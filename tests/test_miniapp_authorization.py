@@ -123,7 +123,7 @@ async def test_settings_ltm_toggle_uses_dedicated_consent_write():
     ):
         with (
             patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", new_callable=AsyncMock) as update_chat,
+            patch("app.repos.chats.update_ordinary_preferences", new_callable=AsyncMock) as update_chat,
             patch("app.repos.chats.set_ltm_enabled", new_callable=AsyncMock, return_value=6) as set_ltm,
             patch(
                 "app.repos.memory_autosave.cancel_user_memory_tasks",
@@ -153,7 +153,7 @@ async def test_settings_ltm_toggle_rejects_non_boolean_json():
     ):
         with (
             patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", new_callable=AsyncMock) as update_chat,
+            patch("app.repos.chats.update_ordinary_preferences", new_callable=AsyncMock) as update_chat,
             patch("app.repos.chats.set_ltm_enabled", new_callable=AsyncMock) as set_ltm,
         ):
             response, status = await core(user_id=42)

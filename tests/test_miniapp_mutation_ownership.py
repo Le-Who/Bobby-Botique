@@ -8,6 +8,7 @@ import pytest
 from quart import Quart
 
 from app import state, web_miniapp
+from app.repos.chats import OrdinaryPreferencesRow
 from app.runtime_settings.store import SettingsSnapshot
 
 
@@ -23,7 +24,15 @@ async def settings_web(monkeypatch):
         system_prompt="Original", history=[{"role": "user", "content": "Original"}], token_count=5, memory_epoch=7
     )
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+
+    def current_row(owner):
+        return OrdinaryPreferencesRow(
+            owner, chat.memory_epoch, getattr(chat, "model", ""), getattr(chat, "thinking_level", None), False
+        )
+
+    monkeypatch.setattr("app.repos.chats.get_ordinary_preferences_row", AsyncMock(side_effect=current_row))
     write = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", write)
     monkeypatch.setattr("app.repos.chats.update_user_chat", write)
     app = Quart(__name__)
     app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
@@ -61,7 +70,8 @@ async def test_settings_write_waits_for_admitted_history_and_preserves_it(settin
         lock.release()
         response = await request
         assert response.status_code == 200
-        assert web.write.await_args.args[1].history[-1]["content"] == "Latest admitted answer"
+        assert web.write.await_args.args[1] == {"system_prompt": "New prompt"}
+        assert web.chat.history[-1]["content"] == "Latest admitted answer"
     finally:
         if lock.locked():
             lock.release()

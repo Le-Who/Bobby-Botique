@@ -1148,7 +1148,7 @@ async def api_get_settings(user_id: int):
 async def api_update_settings(user_id: int):
     """Update chat settings (partial update)."""
     try:
-        from app.repos.chats import get_user_chat, update_user_chat
+        from app.repos.chats import get_ordinary_preferences_row, get_user_chat, update_ordinary_preferences
 
         chat_state = await get_user_chat(user_id, include_history=False)
         if not chat_state:
@@ -1262,15 +1262,15 @@ async def api_update_settings(user_id: int):
             from app import state
 
             async with state.get_user_lock(user_id):
-                current = await get_user_chat(user_id, include_history=False)
+                current = await get_ordinary_preferences_row(user_id)
                 if current is None:
                     return jsonify({"error": "state_changed"}), 409
                 if "thinking_level" in changed_fields:
                     prospective = copy(current)
-                    for field in changed_fields:
-                        setattr(prospective, field, getattr(chat_state, field))
+                    if "model" in changed_fields:
+                        prospective.model = chat_state.model
                     if menus.openai_reasoning_readonly(prospective) and (
-                        (prospective.thinking_level or "off") != (current.thinking_level or "off")
+                        (chat_state.thinking_level or "off") != (current.thinking_level or "off")
                     ):
                         return jsonify(
                             {
@@ -1279,9 +1279,8 @@ async def api_update_settings(user_id: int):
                             }
                         ), 403
                 await state.cancel_interaction(user_id)
-                for field in changed_fields:
-                    setattr(current, field, getattr(chat_state, field))
-                if not await update_user_chat(user_id, current):
+                changes = {field: getattr(chat_state, field) for field in changed_fields}
+                if not await update_ordinary_preferences(current, changes):
                     return jsonify({"error": "state_changed"}), 409
 
         receipt: dict[str, Any] = {"ok": True}

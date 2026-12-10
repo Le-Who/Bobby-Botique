@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from quart import Quart
 
+from app.repos.chats import OrdinaryPreferencesRow
 from tests.factories import make_valid_init_data
 
 LUNA = "openai-direct/gpt-6-luna"
@@ -36,14 +37,24 @@ def reasoning_web(monkeypatch):
         live_persona_id="friendly",
     )
     snapshot = [SettingsSnapshot(7, {})]
-    writes, consent = AsyncMock(), AsyncMock(return_value=2)
+
+    async def write(row, changed):
+        for key, value in changed.items():
+            setattr(state, key, value)
+        return True
+
+    def current_row(owner):
+        return OrdinaryPreferencesRow(owner, state.memory_epoch, state.model, state.thinking_level, False)
+
+    writes, consent = AsyncMock(side_effect=write), AsyncMock(return_value=2)
     monkeypatch.setattr(web.settings, "TELEGRAM_BOT_TOKEN", "miniapp-reasoning-test")
     monkeypatch.setattr(web.settings, "OPENAI_AVAILABLE_MODELS", [LUNA])
     monkeypatch.setattr(web.settings, "AVAILABLE_MODELS", [GEMINI])
     monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=state))
     monkeypatch.setattr("app.repos.chats.get_chat_settings", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.update_user_chat", writes)
+    monkeypatch.setattr("app.repos.chats.get_ordinary_preferences_row", AsyncMock(side_effect=current_row))
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", writes)
     monkeypatch.setattr("app.repos.chats.set_ltm_enabled", consent)
     monkeypatch.setattr("app.repos.roles.get_user_custom_roles", AsyncMock(return_value=[]))
     monkeypatch.setattr(lifecycle, "refresh_runtime_settings", AsyncMock())
