@@ -67,7 +67,7 @@ def _room_app(wire=None):
             await app.process_update(Update.de_json(env, app.bot))
         finally:
             if not running:
-                await app.stop()  # Drain the registered non-blocking Telegram handler.
+                await app.stop()
 
     return wire, app, dispatch
 
@@ -94,7 +94,7 @@ async def test_private_tarot_does_not_consume_other_chats(operation, db_conn, mo
 
     async def ordinary_rate_gate(uid):
         ordinary.append(uid)
-        return False  # The real ordinary group route, intentionally stopped before external work.
+        return False
 
     async def ordinary_callback(*args, **kw):
         misrouted.append(kw)
@@ -115,9 +115,7 @@ async def test_private_tarot_does_not_consume_other_chats(operation, db_conn, mo
             state.set_tarot_session(USER, session)
             assert await state._persist(state.get_user_state(USER), retry_on_failure=False)
             if operation == "group_cold":
-                state.purge_user_runtime_state(
-                    USER
-                )  # Test the fallback router after a real durable reload, not just its early filter.
+                state.purge_user_runtime_state(USER)
             wire.calls.clear()
             cb = (
                 "tarot_idle:" + operation.split("_", 1)[1] + ":" + pending_token

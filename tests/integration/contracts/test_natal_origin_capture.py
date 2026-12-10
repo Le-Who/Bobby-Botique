@@ -137,7 +137,6 @@ async def test_signed_form_to_actual_delivery_lease(profile, db_conn, client):
 )
 async def test_contended_form_preserves_first_observed_generation(profile, operation, db_conn, client):
     original = await seed(db_conn, profile)
-    # Use actual separate connections and the same application advisory lock, not patched reads.
     async with db_conn.transaction():
         await db_conn.execute("SELECT pg_advisory_xact_lock($1)", OWNER)
         pid = await db_conn.fetchval("SELECT pg_backend_pid()")
@@ -248,7 +247,6 @@ async def test_ambiguous_first_signed_request_can_resubmit_under_the_newly_visib
         await db_conn.execute("LOCK public.chats IN SHARE MODE")
         pending = [asyncio.create_task(client.post()) for _ in range(2)]
         try:
-            # Both submissions actually reached competing SQL, rather than one starting after the other.
             async with asyncio.timeout(4):
                 while (
                     await db_conn.fetchval(
@@ -268,7 +266,7 @@ async def test_ambiguous_first_signed_request_can_resubmit_under_the_newly_visib
     assert sorted(r.status_code for r in responses) == [200, 409]
     denied = next(r for r in responses if r.status_code == 409)
     assert await denied.get_json() == {"error": "account_unavailable"}
-    assert len(client.scheduled) == 1  # The rejected form has not queued anything.
+    assert len(client.scheduled) == 1
     assert (await client.post()).status_code == 200
     assert len(client.scheduled) == 2
     while client.scheduled:
@@ -340,7 +338,7 @@ async def test_signed_form_on_minimal_database_role_without_history_or_consent_r
         assert len(client.scheduled) == 2
         while client.scheduled:
             await client.scheduled.pop()
-        assert not client.observed  # The real delivery lease sees the newer block.
+        assert not client.observed
         assert not client.history
     finally:
         await db_conn.execute(f'DROP OWNED BY "{role}"; DROP ROLE "{role}"')
