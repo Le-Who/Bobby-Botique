@@ -810,13 +810,9 @@ function enqueueAudio(base64Pcm) {
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const int16 = new Int16Array(bytes.buffer);
-  const float32 = new Float32Array(int16.length);
-  for (let i = 0; i < int16.length; i++) {
-    float32[i] = int16[i] / 32768;
-  }
-
-  const buf = playbackCtx.createBuffer(1, float32.length, 24000);
-  buf.getChannelData(0).set(float32);
+  const buf = playbackCtx.createBuffer(1, int16.length, 24000);
+  const samples = buf.getChannelData(0);
+  for (let i = 0; i < int16.length; i++) samples[i] = int16[i] / 32768;
   
   if (playbackCtx.state !== 'running') {
     playbackCtx.resume();

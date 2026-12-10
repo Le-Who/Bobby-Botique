@@ -10,6 +10,40 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       ? { body: payload.html, contentType: 'text/html' }
       : { json: { live_settings: {}, voices: [], connection_modes: [], thinking_presets: [] } }));
     await page.goto('http://live.test/live');
+    const samples = await page.evaluate(() => {
+      playbackCtx = new OfflineAudioContext(1, 1, 24000);
+      playbackCtx.resume = () => Promise.resolve();
+      const pcm = Int16Array.from({ length: 65536 }, (_, i) => i - 32768);
+      const NativeFloat32 = Float32Array;
+      let temporaryFloatBytes = 0, checked = 0;
+      globalThis.Float32Array = new Proxy(NativeFloat32, {
+        construct(target, args) {
+          const view = Reflect.construct(target, args);
+          if (typeof args[0] === 'number') temporaryFloatBytes += view.byteLength;
+          return view;
+        }
+      });
+      try {
+        for (let position = 0; position < pcm.length; position += 2400) {
+          const packet = pcm.subarray(position, position + 2400);
+          const bytes = new Uint8Array(packet.buffer, packet.byteOffset, packet.byteLength);
+          enqueueAudio(btoa(String.fromCharCode(...bytes)));
+          const buf = scheduledSources.at(-1).buffer;
+          const out = buf.getChannelData(0);
+          if (buf.sampleRate !== 24000 || buf.numberOfChannels !== 1 || out.length !== packet.length ||
+              packet.some((x, i) => out[i] !== x / 32768)) throw Error('PCM samples or playback format changed');
+          checked += out.length;
+        }
+        const before = scheduledSources.length;
+        let oddName = '';
+        try { enqueueAudio(btoa('abc')); } catch (err) { oddName = err.name; }
+        return { checked, temporaryFloatBytes, oddName, oddWasScheduled: before !== scheduledSources.length };
+      } finally {
+        globalThis.Float32Array = NativeFloat32;
+        flushPlayback();
+      }
+    });
+    assert.deepEqual(samples, { checked: 65536, temporaryFloatBytes: 0, oddName: 'RangeError', oddWasScheduled: false });
     const report = await page.evaluate(async () => {
       playbackCtx = new OfflineAudioContext(1, 24000, 24000);
       const pcm = btoa(String.fromCharCode(...new Uint8Array(new Int16Array(2400).fill(8192).buffer)));
