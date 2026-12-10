@@ -52,6 +52,14 @@ async def ignore_edited_command(update: Update, context: ContextTypes.DEFAULT_TY
     raise ApplicationHandlerStop
 
 
+async def _append_deep_link_exchange(user_id: int, question: str, answer: str) -> bool:
+    chat_state = await get_user_chat(user_id)
+    if chat_state is None:
+        return False
+    chat_state.history.extend(({"role": "user", "parts": [question]}, {"role": "model", "parts": [answer]}))
+    return await update_user_chat(user_id, chat_state)
+
+
 @authorized_only
 @safe_handler(t("error.command"))
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -83,14 +91,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        chat_state = await get_user_chat(user_id)
-        inline_history = [
-            {"role": "user", "parts": [ctx["q"]]},
-            {"role": "model", "parts": [ctx["a"]]},
-        ]
-        chat_state.history = chat_state.history[-20:] + inline_history
-        chat_state._original_length = 0
-        await update_user_chat(user_id, chat_state)
+        if not await _append_deep_link_exchange(user_id, ctx["q"], ctx["a"]):
+            await update.message.reply_text("Не удалось добавить контекст. Попробуй открыть ссылку повторно.")
+            return
 
         tone_hint = ""
         if ctx.get("tone") == "formal":
@@ -170,13 +173,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        chat_state = await get_user_chat(user_id)
-        chat_state.history = chat_state.history[-20:] + [
-            {"role": "user", "parts": [ai_prompt]},
-            {"role": "model", "parts": [ai_response]},
-        ]
-        chat_state._original_length = 0
-        await update_user_chat(user_id, chat_state)
+        await _append_deep_link_exchange(user_id, ai_prompt, ai_response)
 
         await thinking_msg.delete()
         header = f"🧠 <b>{_html.escape(q.question)}</b>\n<i>Правильный ответ: {_html.escape(correct_answer)}</i>\n\n"
