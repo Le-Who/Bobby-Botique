@@ -61,7 +61,7 @@ body {
 .settings-btn:active { transform: scale(0.92); }
 .settings-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
-#memory-more:not([hidden]) { display: block; margin: 12px auto; }
+.memory-page-button:not([hidden]) { display: block; margin: 12px auto; }
 .memory-list { padding: 0; }
 .timeline-date { padding: 16px 16px 4px; font-size: 12px; font-weight: 600; color: var(--hint); text-transform: uppercase; letter-spacing: 0.5px; position: sticky; top: 65px; background: rgba(var(--secondary-bg), 0.95); backdrop-filter: blur(4px); z-index: 5; }
 .memory-card { position: relative; overflow: hidden; background: var(--bg); margin: 0; border-bottom: .5px solid var(--secondary-bg); }
@@ -396,14 +396,16 @@ body {
     </div>
   </div>
 
-  <div id="memory-list" class="memory-list">
+  <button id="memory-window-prev" class="chip memory-page-button" type="button" hidden onclick="moveMemoryWindow(-1)">Более новые записи</button>
+  <div id="memory-list" class="memory-list" tabindex="-1" role="region" aria-label="Воспоминания">
     <div style="padding: 16px; display:flex; flex-direction:column; gap:12px">
       <div class="skeleton" style="height: 80px;"></div>
       <div class="skeleton" style="height: 60px;"></div>
       <div class="skeleton" style="height: 100px;"></div>
     </div>
   </div>
-  <button id="memory-more" class="chip" type="button" hidden onclick="loadMemoriesBlock()">Искать дальше</button>
+  <button id="memory-window-next" class="chip memory-page-button" type="button" hidden onclick="moveMemoryWindow(1)">Более ранние записи</button>
+  <button id="memory-more" class="chip memory-page-button" type="button" hidden onclick="loadMemoriesBlock()">Искать дальше</button>
   <div class="bottom-sentinel" id="bottom-sentinel"></div>
 </div>
 
@@ -564,7 +566,11 @@ let stack = [];
 let graphVisit = null;
 const graphShell = document.getElementById('graph-canvas').cloneNode(true);
 let allMemories = [];
-let renderedMemoryIds = new Set();
+let memoryWindowStart = 0, memoryWindowMax = 0, memoryViewRevision = 0;
+let visibleMemories = [], visibleToday = '';
+const departingMemories = new Map();
+const memoryDay = new Intl.DateTimeFormat('ru-RU', {day:'numeric', month:'long', year:'numeric'});
+const memoryTime = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit'});
 let memoryOffset = 0;
 const MEMORY_PAGE = 50;
 const DOM_LIMIT = 100;
@@ -666,7 +672,7 @@ function memoryFilter() { return document.getElementById('search-input').value.t
 
 function updateMemoryMore() {
   const button = document.getElementById('memory-more');
-  button.hidden = !(hasMoreMemories && (memoryPageFailed || (memoryOffset && memoryFilter())));
+  button.hidden = !(hasMoreMemories && memoryWindowStart === memoryWindowMax && (memoryPageFailed || (memoryOffset && memoryFilter())));
   button.disabled = isFetching;
   button.textContent = isFetching ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
 }
@@ -688,7 +694,7 @@ function leaveMemories() {
 
 function initObserver() {
   observer = new IntersectionObserver((entries) => {
-    if (entries[0].isIntersecting && !memoryPageFailed && (!memoryOffset || !memoryFilter())) {
+    if (entries[0].isIntersecting && memoryWindowStart === memoryWindowMax && !memoryPageFailed && (!memoryOffset || !memoryFilter())) {
       loadMemoriesBlock();
     }
   }, { rootMargin: '200px' });
@@ -738,7 +744,7 @@ function showUndoToast(msg, onUndo) {
 
 async function loadMemoriesBlock() {
   if (stack.at(-1) !== 'page-memories' || !hasMoreMemories || isFetching) return;
-  const {signal} = memoryVisit;
+  const {signal} = memoryVisit, revision = memoryViewRevision;
   isFetching = true;
   updateMemoryMore();
   try {
@@ -766,20 +772,12 @@ async function loadMemoriesBlock() {
     if (newItems.length < MEMORY_PAGE) hasMoreMemories = false;
     memoryOffset += MEMORY_PAGE;
     
-    allMemories = allMemories.concat(newItems);
-    
-    const query = memoryFilter();
-    let itemsToRender = newItems;
-    if (query && allMemories.length > 0) {
-      const lowerQuery = query.toLowerCase();
-      const filtered = allMemories.filter(m => m.content.toLowerCase().includes(lowerQuery));
-      listEl.innerHTML = '';
-      renderedMemoryIds.clear();
-      itemsToRender = filtered;
-    }
-    
-    renderBlock(itemsToRender);
-    
+    const byId = new Map(allMemories.map(m => [m.id, m]));
+    for (const m of newItems) byId.set(m.id, m);
+    allMemories = [...byId.values()];
+    const follow = memoryViewRevision === revision && memoryWindowStart === memoryWindowMax && !document.activeElement?.closest('.memory-card');
+    renderMemoryWindow(follow ? Infinity : memoryWindowStart, true);
+
     if (allMemories.length === 0) {
       listEl.innerHTML = '<div class="empty-state"><div class="empty-state-icon">🧠</div><div class="empty-state-title">Память пуста</div><div class="empty-state-desc">Здесь появятся важные факты, которые бот запомнит из диалога.</div></div>';
     }
@@ -793,99 +791,112 @@ async function loadMemoriesBlock() {
 }
 
 document.getElementById('search-input').addEventListener('input', () => {
-  const query = memoryFilter().toLowerCase();
-  if (query) updateMemoryMore(); else refreshMemoryPaging();
-  const listEl = document.getElementById('memory-list');
-  listEl.innerHTML = '';
-  renderedMemoryIds.clear();
-  if (allMemories.length === 0) return;
-  const filtered = query ? allMemories.filter(m => m.content.toLowerCase().includes(query)) : allMemories;
-  renderBlock(filtered);
+  memoryViewRevision++;
+  renderMemoryWindow(0);
+  if (memoryFilter()) updateMemoryMore(); else refreshMemoryPaging();
 });
 
-
-function renderBlock(items) {
-  const listEl = document.getElementById('memory-list');
-  let lastDate = "";
-  if (listEl.lastElementChild && listEl.lastElementChild.dataset.dateLabel) {
-    lastDate = listEl.lastElementChild.dataset.dateLabel;
-  }
-  
-  items.forEach(m => {
-    if (renderedMemoryIds.has(m.id)) return;
-    
-    const d = new Date(m.created_at);
-    let dateStr = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-    const today = new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-    if (dateStr === today) dateStr = "Сегодня";
-    
-    if (dateStr !== lastDate) {
-      const header = document.createElement('div');
-      header.className = 'timeline-date';
-      header.textContent = dateStr;
-      header.dataset.isHeader = "true";
-      listEl.appendChild(header);
-      lastDate = dateStr;
-    }
-    
-    const card = document.createElement('div');
-    card.className = 'memory-card';
-    card.id = 'mem-' + m.id;
-    card.dataset.id = m.id;
-    card.dataset.dateLabel = dateStr;
-    
-    const memId = m.id;
-    card.innerHTML = `
-      <div class="delete-action">УДАЛИТЬ</div>
-      <button class="memory-delete-hover" aria-label="Удалить воспоминание" data-mem-id="${memId}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="3 6 5 6 21 6"/>
-          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-          <path d="M10 11v6M14 11v6"/>
-          <path d="M9 6V4h6v2"/>
-        </svg>
-      </button>
-      <div class="memory-card-inner">
-        <div class="memory-content">${esc(m.content)}</div>
-        <div class="memory-meta">
-          <span class="badge">${esc(m.source_type || 'auto')}</span>
-          <span class="memory-time">${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>
-        </div>
-      </div>
-    `;
-    card.querySelector('.memory-delete-hover').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (pendingDeletions[memId]) return;
-      if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
-      const inner = card.querySelector('.memory-card-inner');
-      inner.style.transition = 'opacity .2s';
-      inner.style.opacity = '0';
-      setTimeout(() => scheduleDelete(memId, card), 200);
-    });
-    listEl.appendChild(card);
-    renderedMemoryIds.add(m.id);
-    initSwipeToDelete(card);
-  });
-  
-  enforceDOMBudget();
+function moveMemoryWindow(direction) {
+  memoryViewRevision++;
+  renderMemoryWindow(memoryWindowStart + direction * MEMORY_PAGE, true);
+  updateMemoryMore();
 }
 
-function enforceDOMBudget() {
-  const listEl = document.getElementById('memory-list');
-  const cards = Array.from(listEl.querySelectorAll('.memory-card'));
-  if (cards.length > DOM_LIMIT) {
-    const toRemove = cards.length - DOM_LIMIT;
-    for (let i = 0; i < toRemove; i++) {
-        const el = cards[i];
-        if (el.previousElementSibling && el.previousElementSibling.classList.contains('timeline-date')) {
-            if (!el.nextElementSibling || el.nextElementSibling.classList.contains('timeline-date')) {
-                el.previousElementSibling.remove();
-            }
-        }
-        renderedMemoryIds.delete(parseInt(el.dataset.id));
-        el.remove();
-    }
+function renderMemoryWindow(start, keepScroll = false) {
+  const query = memoryFilter().toLowerCase();
+  const matches = query ? allMemories.filter(m => m.content.toLowerCase().includes(query)) : allMemories;
+  memoryWindowMax = Math.max(0, matches.length - DOM_LIMIT);
+  memoryWindowStart = Math.max(0, Math.min(start, memoryWindowMax));
+  const rows = matches.slice(memoryWindowStart, memoryWindowStart + DOM_LIMIT);
+  const list = document.getElementById('memory-list'), pane = document.getElementById('page-memories');
+  const prev = document.getElementById('memory-window-prev'), next = document.getElementById('memory-window-next');
+  const active = document.activeElement, today = memoryDay.format(new Date());
+  const updateNav = () => {
+    prev.hidden = memoryWindowStart === 0; next.hidden = memoryWindowStart === memoryWindowMax;
+    if ((active === prev || active === next) && active.hidden) list.focus({preventScroll:true});
+  };
+  if (visibleToday === today && rows.length === visibleMemories.length && rows.every((m,i) => m === visibleMemories[i])) {
+    updateNav(); return;
   }
+  const stickyBottom = keepScroll && pane.scrollTop ? pane.querySelector('.search-header').getBoundingClientRect().bottom : null;
+  const cards = new Map(), headers = new Map();
+  for (const child of list.children) {
+    if (child.classList.contains('memory-card')) cards.set(+child.dataset.id, child);
+    else if (child.classList.contains('timeline-date')) headers.set(child.dataset.date, child);
+  }
+  const wanted = [], groups = new Map();
+  let priorDate = null, header, anchor, oldTop;
+  for (const m of rows) {
+    const stamp = new Date(m.created_at), date = memoryDay.format(stamp);
+    if (date !== priorDate) {
+      header = headers.get(date) || document.createElement('div');
+      header.className = 'timeline-date'; header.dataset.date = date;
+      const label = date === today ? 'Сегодня' : date;
+      if (header.textContent !== label) header.textContent = label;
+      wanted.push(header); groups.set(header, false); headers.delete(date); priorDate = date;
+    }
+    if (!pendingDeletions[m.id]) groups.set(header, true);
+    const existing = cards.get(m.id);
+    const card = pendingDeletions[m.id]?.card || departingMemories.get(m.id) || (existing?.memoryRecord === m ? existing : createMemoryCard(m, stamp));
+    if (!anchor && stickyBottom !== null && card === existing) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > stickyBottom && rect.top < pane.clientHeight) {anchor = card; oldTop = rect.top;}
+    }
+    wanted.push(card);
+  }
+  updateNav();
+  const retain = new Set(wanted);
+  for (const child of Array.from(list.children)) if (!retain.has(child)) child.remove();
+  let cursor = list.firstElementChild;
+  for (const el of wanted) {
+    if (cursor === el) cursor = cursor.nextElementSibling;
+    else list.insertBefore(el, cursor);
+  }
+  for (const [header, visible] of groups) {
+    header.style.height = visible ? '' : '0px';
+    header.style.opacity = visible ? '' : '0';
+  }
+  if (anchor) pane.scrollTop += anchor.getBoundingClientRect().top - oldTop;
+  visibleMemories = rows; visibleToday = today;
+}
+
+function createMemoryCard(m, d) {
+  const card = document.createElement('div');
+  card.className = 'memory-card';
+  card.id = 'mem-' + m.id;
+  card.dataset.id = m.id;
+  card.memoryRecord = m;
+
+  const memId = m.id;
+  card.innerHTML = `
+    <div class="delete-action">УДАЛИТЬ</div>
+    <button class="memory-delete-hover" aria-label="Удалить воспоминание" data-mem-id="${memId}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6"/>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+        <path d="M10 11v6M14 11v6"/>
+        <path d="M9 6V4h6v2"/>
+      </svg>
+    </button>
+    <div class="memory-card-inner">
+      <div class="memory-content">${esc(m.content)}</div>
+      <div class="memory-meta">
+        <span class="badge">${esc(m.source_type || 'auto')}</span>
+        <span class="memory-time">${memoryTime.format(d)}</span>
+      </div>
+    </div>
+  `;
+  card.querySelector('.memory-delete-hover').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (pendingDeletions[memId]) return;
+    if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
+    const inner = card.querySelector('.memory-card-inner');
+    inner.style.transition = 'opacity .2s';
+    inner.style.opacity = '0';
+    afterMemoryExit(memId, card, 200);
+  });
+  initSwipeToDelete(card);
+  return card;
 }
 
 function initSwipeToDelete(card) {
@@ -919,7 +930,7 @@ function initSwipeToDelete(card) {
       if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('heavy');
       inner.style.transform = 'translateX(-100%)';
       if (!pendingDeletions[id]) {
-        setTimeout(() => scheduleDelete(id, card), 300);
+        afterMemoryExit(id, card, 300);
       }
     } else {
       inner.style.transform = 'translateX(0)';
@@ -928,6 +939,12 @@ function initSwipeToDelete(card) {
 
   inner.addEventListener('pointerup', endSwipe);
   inner.addEventListener('pointercancel', endSwipe);
+}
+
+function afterMemoryExit(id, card, ms) {
+  if (departingMemories.has(id) || pendingDeletions[id]) return;
+  departingMemories.set(id, card);
+  setTimeout(() => { departingMemories.delete(id); scheduleDelete(id, card); }, ms);
 }
 
 function scheduleDelete(id, cardNode) {
@@ -967,7 +984,7 @@ function scheduleDelete(id, cardNode) {
     }
   };
   
-  const operation = { state: 'undoable', timer: null, doDelete: null, retireUndo: null };
+  const operation = { state: 'undoable', card: cardNode, timer: null, doDelete: null, retireUndo: null };
   const doDelete = async ({keepalive = false} = {}) => {
     if (pendingDeletions[id] !== operation || operation.state !== 'undoable') return;
     operation.state = 'deleting';
@@ -985,6 +1002,8 @@ function scheduleDelete(id, cardNode) {
         st.textContent = `${Math.max(0, parseInt(parts[0]) - 1)} / ${parts[1].trim()}`;
       }
       allMemories = allMemories.filter(m => m.id !== id);
+      renderMemoryWindow(memoryWindowStart, true);
+      updateMemoryMore();
     } catch(e) {
       if (pendingDeletions[id] !== operation) return;
       operation.state = 'failed';

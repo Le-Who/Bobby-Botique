@@ -15,7 +15,7 @@ from app.utils.reader_utils import extract_toc, markdown_to_reader_html
 pytestmark = pytest.mark.browser
 
 
-def _run_page(page_name: str, scenario: str, **fixtures) -> None:
+def _run_page(page_name: str, scenario: str, *, probe="miniapp_reader_probe.cjs", **fixtures) -> None:
     root = Path(__file__).resolve().parents[1]
     node = shutil.which("node")
     if node is None:
@@ -55,7 +55,7 @@ def _run_page(page_name: str, scenario: str, **fixtures) -> None:
         telegraph_fallback_url="",
     )
     result = subprocess.run(
-        [node, "miniapp_reader_probe.cjs"],
+        [node, probe],
         input=json.dumps({"pageName": page_name, "scenario": scenario, "html": html, **fixtures}),
         cwd=root / "tests/browser",
         capture_output=True,
@@ -140,3 +140,7 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
 )
 def test_reader_controls_have_observable_browser_results(scenario):
     _run_page("reader", scenario)
+
+
+def test_memory_window_keeps_all_matches_reachable_with_bounded_rows():
+    _run_page("miniapp", "memory_window", probe="miniapp_memory_window_probe.cjs")
