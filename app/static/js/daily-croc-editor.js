@@ -16,15 +16,21 @@ const CrocModule = (() => {
   const promptDrafts = new Map(), openPrompts = new Set();
   const imageModelDrafts = new Map();
   const promptKey=(date,diff)=>`${date}-${diff}`;
-  function capturePromptDrafts() {
+  function capturePromptDrafts(event) {
     for(const puzzle of currentPuzzles) {
-      const key=promptKey(puzzle.date,puzzle.difficulty), input=document.getElementById(`croc-prompt-input-${key}`);
+      const key=promptKey(puzzle.date,puzzle.difficulty), id=`croc-prompt-input-${key}`;
+      if (event && event.target.id !== id) continue;
+      const input = event?.target || document.getElementById(id);
       if(!input) continue;
       let draft=promptDrafts.get(key);
       if(!draft && input.value!==(puzzle.image_prompt || '')) {
         draft={baseValue:puzzle.image_prompt || '',baseRevision:puzzle.content_revision || 0,value:input.value};promptDrafts.set(key,draft);
       }
       if(draft) {draft.value=input.value;if(draft.value===draft.baseValue&&!draft.saving&&!draft.conflict)promptDrafts.delete(key);}
+      if (event && !draft?.saving && !draft?.conflict) {
+        const feedback = input.closest('.puzzle-card').querySelector('.prompt-save-status');
+        feedback.textContent = promptDrafts.has(key) ? 'Есть несохранённый промпт.' : '';
+      }
     }
   }
   function acknowledgePrompt(date,diff,submitted,puzzle) {
@@ -371,7 +377,12 @@ const CrocModule = (() => {
     const index = currentPuzzles.findIndex(p => p.date === puzzle.date && p.difficulty === puzzle.difficulty);
     if (index < 0) currentPuzzles.push(puzzle);
     else if(currentPuzzles[index].content_revision<=puzzle.content_revision) currentPuzzles[index] = puzzle;
-    renderPuzzles(currentPuzzles, document.getElementById('croc-puzzle-container'));
+    renderPuzzleDraft(puzzle.date, puzzle.difficulty);
+  }
+
+  function renderPuzzleDraft(date, diff) {
+    const puzzle = currentPuzzles.find(p => p.date === date && p.difficulty === diff);
+    renderPuzzles(currentPuzzles, document.getElementById('croc-puzzle-container'), puzzle);
   }
 
   const cardTemplate = document.createElement('template');
@@ -389,11 +400,18 @@ const CrocModule = (() => {
     </div><div class="image-container"><img class="image-preview" alt="puzzle image" hidden><div class="image-placeholder"></div></div>
     <div class="card-actions"><div class="btn-row"><button class="btn btn-regen" data-croc-action="regen">🖼️ Обновить арт</button><button class="btn btn-reset" data-croc-action="reset">🔀 Новое слово</button></div></div></div>`;
 
-  function renderPuzzles(puzzles, container) {
-    const focusId=document.activeElement?.id;
-    const selection=typeof document.activeElement?.selectionStart==='number'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
-    container.querySelectorAll('img[data-object-url]').forEach(image=>URL.revokeObjectURL(image.dataset.objectUrl));
-    container.replaceChildren();
+  function releasePictures(root) {
+    root.querySelectorAll('img[data-object-url]').forEach(img => URL.revokeObjectURL(img.dataset.objectUrl));
+  }
+
+  function renderPuzzles(puzzles, container, changed) {
+    const previous = changed && document.getElementById('croc-card-' + promptKey(changed.date, changed.difficulty));
+    const active = document.activeElement;
+    const selection = typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+    if (!previous) {
+      releasePictures(container);
+      container.replaceChildren();
+    }
     if (!puzzles?.length) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
@@ -401,7 +419,7 @@ const CrocModule = (() => {
       container.append(empty);
       return;
     }
-    puzzles.forEach(p => {
+    (previous ? [changed] : puzzles).forEach(p => {
       const card = cardTemplate.content.firstElementChild.cloneNode(true);
       const key = `${p.date}-${p.difficulty}`;
       const draft=promptDrafts.get(key);
@@ -462,11 +480,19 @@ const CrocModule = (() => {
       placeholder.hidden = !!p.image_file_id;
       placeholder.textContent = '❌ Изображение отсутствует';
       if (p.image_file_id) {image.dataset.fileId = p.image_file_id; image.hidden = false; image.style.display = 'none';}
-      container.append(card);
+      if (previous) previous.before(card); else container.append(card);
+      const old = previous?.querySelector('img[data-file-id]');
+      if (!missing && old && old.dataset.fileId === image.dataset.fileId &&
+          (old.naturalWidth || old.parentNode.querySelector('.image-spinner'))) {
+        // Keep the displayed or pending preview on this card; this is not a cross-view image cache.
+        image.parentNode.replaceWith(old.parentNode);
+      } else if (image.dataset.fileId) loadImage(image);
+      if (previous) { releasePictures(previous); previous.remove(); }
     });
-    container.querySelectorAll('img[data-file-id]').forEach(loadImage);
-    const focused=document.getElementById(focusId);
-    if(focused && container.contains(focused)) {focused.focus({preventScroll:true});if(selection)focused.setSelectionRange?.(...selection);}
+    if (active && !active.isConnected && active.id) {
+      const focused = document.getElementById(active.id);
+      if (focused && container.contains(focused)) { focused.focus({preventScroll:true}); if (selection) focused.setSelectionRange?.(...selection); }
+    }
   }
 
   async function regenerate(date, diff) {
@@ -509,7 +535,7 @@ const CrocModule = (() => {
       }
     } finally {
       const current=promptDrafts.get(key);if(current)current.saving=false;
-      if(current?.conflict && !document.getElementById(`croc-card-${key}`)?.querySelector('[data-croc-action="reloadPrompt"]'))renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));
+      if(current?.conflict && !document.getElementById(`croc-card-${key}`)?.querySelector('[data-croc-action="reloadPrompt"]'))renderPuzzleDraft(date,diff);
       const currentButton=document.getElementById(`croc-card-${key}`)?.querySelector('[data-croc-action="savePrompt"]');
       if(currentButton){currentButton.disabled=!!current?.conflict || !!currentPuzzles.find(puzzle=>promptKey(puzzle.date,puzzle.difficulty)===key)?.played;currentButton.setAttribute('aria-busy','false');}
       const status=document.getElementById(`croc-card-${key}`)?.querySelector('.prompt-save-status');if(current?.status&&status)status.textContent=current.status;
@@ -543,9 +569,9 @@ const CrocModule = (() => {
           const data=await AdminApi.adminRequest('/api/admin/dailycroc',{headers:getHeaders});
           const server=data.puzzles?.find(puzzle=>puzzle.date===date&&puzzle.difficulty===diff);
           if(server?.content_revision>expected && server.image_model===model)confirmed(server);
-          else {if(server)refreshPuzzle(server);else renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));}
-        } catch(_) {renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));}
-      } else {if(e.data?.puzzle)refreshPuzzle(e.data.puzzle);else renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));showToast(e.message,'error');}
+          else {if(server)refreshPuzzle(server);else renderPuzzleDraft(date,diff);}
+        } catch(_) {renderPuzzleDraft(date,diff);}
+      } else {if(e.data?.puzzle)refreshPuzzle(e.data.puzzle);else renderPuzzleDraft(date,diff);showToast(e.message,'error');}
     }
   }
 
@@ -593,11 +619,11 @@ const CrocModule = (() => {
       else if (action === 'savePrompt') savePrompt(date, diff);
       else if (action === 'reloadPrompt') {
         if(!await showConfirm('Загрузить серверный промпт','Локальный промпт будет заменён текущей серверной версией.'))return;
-        promptDrafts.delete(promptKey(date,diff));renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));
+        promptDrafts.delete(promptKey(date,diff));renderPuzzleDraft(date,diff);
       }
       else if(action==='reloadModel') {
         if(!await showConfirm('Загрузить серверную модель','Локальный выбор модели будет заменён серверным значением.'))return;
-        imageModelDrafts.delete(promptKey(date,diff));renderPuzzles(currentPuzzles,document.getElementById('croc-puzzle-container'));
+        imageModelDrafts.delete(promptKey(date,diff));renderPuzzleDraft(date,diff);
       }
       else if (action === 'cancelPrompt') {
         if(promptDrafts.has(promptKey(date,diff))&&!await showConfirm('Отменить изменения','Удалить локальный несохранённый промпт?'))return;
