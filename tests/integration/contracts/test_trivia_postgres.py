@@ -323,3 +323,29 @@ async def test_legacy_completed_main_starts_super_on_legacy_snapshot(db_conn):
     )
     assert accepted.result.puzzle_revision_id == original.published_revision_id
     assert accepted.result.delta_score == 500
+
+
+@pytest.mark.parametrize("super_round", [False, True], ids=["main", "super"])
+async def test_contended_result_open_reads_the_winning_pin(contract_pool, db_conn, super_round):
+    await db_conn.execute("INSERT INTO users(user_id) VALUES(81001),(81002)")
+    first = await publish("first")
+    second = await publish("second", expected_revision=1)
+    read = trivia.get_super_result_if_exists if super_round else trivia.get_result_if_exists
+    open_result = trivia.get_or_create_super_result if super_round else trivia.get_or_create_result
+    assert await read(81001, DAY) is None
+
+    async with contract_pool.acquire() as other, asyncio.TaskGroup() as group:
+        writer_pid = await db_conn.fetchval("SELECT pg_backend_pid()")
+        other_pid = await other.fetchval("SELECT pg_backend_pid()")
+        async with db_conn.transaction():
+            winner = await open_result(81001, DAY, puzzle_revision_id=first.published_revision_id, conn=db_conn)
+            pending = group.create_task(
+                open_result(81001, DAY, puzzle_revision_id=second.published_revision_id, conn=other)
+            )
+            async with asyncio.timeout(8):
+                while not await db_conn.fetchval("SELECT $1::int = ANY(pg_blocking_pids($2))", writer_pid, other_pid):
+                    await asyncio.sleep(0.01)
+
+    assert winner.puzzle_revision_id == first.published_revision_id
+    assert pending.result() == winner == await read(81001, DAY)
+    assert await read(81002, DAY) is None
