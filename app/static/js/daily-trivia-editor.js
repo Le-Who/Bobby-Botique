@@ -86,19 +86,20 @@ const TriviaModule = (() => {
     return state;
   }
 
-  function rememberFocus(element) {
-    if (!element?.matches('input,textarea')) return;
-    editorFocus = {className:element.className, index:element.dataset.idx, name:element.name, value:element.value,
-      start:element.selectionStart, end:element.selectionEnd};
+  function questionFocus(element) {
+    if (!element?.matches('input,textarea') || !element.closest('#trivia-editor-questions,#trivia-editor-super-questions')) return null;
+    const selector = element.dataset.idx !== undefined
+      ? `.${CSS.escape(element.className)}[data-idx="${CSS.escape(element.dataset.idx)}"]`
+      : `input[name="${CSS.escape(element.name)}"][value="${CSS.escape(element.value)}"]`;
+    return {selector, start:element.selectionStart, end:element.selectionEnd, direction:element.selectionDirection};
   }
 
-  function restoreFocus() {
-    if (!editorFocus) return;
-    const selector = editorFocus.index !== undefined
-      ? `.${CSS.escape(editorFocus.className)}[data-idx="${CSS.escape(editorFocus.index)}"]`
-      : `input[name="${CSS.escape(editorFocus.name)}"][value="${CSS.escape(editorFocus.value)}"]`;
-    const element = document.querySelector(selector);
-    if (element) {element.focus(); if (editorFocus.start !== null) element.setSelectionRange(editorFocus.start, editorFocus.end);}
+  function restoreFocus(focus = editorFocus) {
+    const element = focus && document.querySelector(focus.selector);
+    if (!element) return;
+    element.focus();
+    // Radios do not support ranges. Text controls clamp offsets if a server update shortened the value.
+    if (focus.start !== null && element.selectionStart !== null) element.setSelectionRange(focus.start, focus.end, focus.direction);
   }
 
   function renderDraftStatus(state) {
@@ -110,10 +111,11 @@ const TriviaModule = (() => {
   }
 
   function renderDraft(state) {
+    const focus = questionFocus(document.activeElement);
     questionRows = []; knownFields = new WeakSet();
     renderEditorQuestions(state.draftMain, state.draftSuper);
     renderDraftStatus(state);
-    restoreFocus();
+    restoreFocus(focus);
   }
 
   function saved(date, section, submitted, puzzle) {
@@ -591,8 +593,9 @@ const TriviaModule = (() => {
     loadPuzzles();
 
     const pane = document.getElementById('trivia-editor-pane');
-    pane.addEventListener('focusin', event => rememberFocus(event.target));
-    pane.addEventListener('input', event => {rememberFocus(event.target); const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
+    // Explicit return from a dialog, unlike an asynchronous redraw, can restore a field the user left.
+    pane.addEventListener('focusout', event => {editorFocus = questionFocus(event.target) || editorFocus;});
+    pane.addEventListener('input', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
     pane.addEventListener('change', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
     document.getElementById('trivia-refresh-list').addEventListener('click', () => loadPuzzles());
     document.getElementById('trivia-editor-reload').addEventListener('click', () => loadPuzzles({discard:true}));
