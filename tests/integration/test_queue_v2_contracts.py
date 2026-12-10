@@ -391,7 +391,8 @@ async def test_cancel_receipt_never_confirms_a_replacement_or_missing_job(v2_sto
     assert await store.load_payload("first", "replacement-owner") == "{}"
 
 
-async def test_legacy_cancel_receipt_without_generation_does_not_reexecute(v2_store):
+@pytest.mark.parametrize("missing_job_sequence", [False, True])
+async def test_legacy_cancel_receipt_without_generation_does_not_reexecute(v2_store, missing_job_sequence):
     store, redis, prefix = v2_store
     await store.admit(job(), QueuePolicy())
     owner = await store.claim("deferred", "worker")
@@ -402,6 +403,11 @@ async def test_legacy_cancel_receipt_without_generation_does_not_reexecute(v2_st
     saved = json.loads(await redis.get(key))
     saved.pop("sequence", None)
     await redis.set(key, json.dumps(saved), keepttl=True)
+    if missing_job_sequence:
+        job_key = f"{prefix}:job:first"
+        persisted = json.loads(await redis.get(job_key))
+        del persisted["sequence"]
+        await redis.set(job_key, json.dumps(persisted), keepttl=True)
     with pytest.raises(QueueConflict, match="revision_conflict"):
         await store.request_cancel("first", **cmd)
     assert await store.read_job("first") == cancelled

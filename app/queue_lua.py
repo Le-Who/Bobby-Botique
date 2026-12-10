@@ -284,7 +284,7 @@ if q.action=='cancel' or q.action=='retry' or q.action=='set_lane' then
   if old.fingerprint~=q.command_fingerprint then return enc({error='operation_id_conflict'}) end
   if q.action=='retry' then return enc(admit_result('existing',old.target)) end
   if q.action=='cancel' then
-   if not m or old.sequence~=m.sequence then return enc({error='revision_conflict'}) end
+   if not m or type(old.sequence)~='number' or old.sequence~=m.sequence then return enc({error='revision_conflict'}) end
    return enc(m)
   end
   return enc(lane_state(q.lane,q.policy))
