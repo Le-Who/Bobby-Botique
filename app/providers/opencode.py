@@ -15,7 +15,6 @@ import base64
 import logging
 from typing import Any
 
-import httpx
 from PIL import Image
 
 from app.errors import ErrorCode, tag_error
@@ -241,62 +240,16 @@ class OpencodeGoProvider(OpenRouterProvider):
                 msg = "Failed to create valid messages for Opencode Messages API"
                 logging.error(msg)
                 await openrouter_provider.metrics_collector.record_error("opencode_content_creation", msg)
-                return AIResponse(
-                    text=f"❌ {msg}",
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
+                return self._legacy_failure(model_name, msg, f"❌ {msg}")
 
             url = self._get_url_for_model(model_name)
             headers = self._get_headers_for_model(model_name)
 
-            try:
-                client = openrouter_provider._openrouter_http_client
-                if client is None:
-                    raise RuntimeError("OpenRouter HTTP client not initialized")
-                await openrouter_provider.metrics_collector.record_api_call(self.provider_name, model_name)
-                response = await asyncio.wait_for(
-                    client.post(url, json=payload, headers=headers),
-                    timeout=90.0,
-                )
-                response.raise_for_status()
-                response_data = response.json()
-            except httpx.HTTPStatusError as e:
-                return await self._handle_http_error(e, model_name, start_time, user_id, chat_id)
-            except TimeoutError as error:
-                self._record_legacy_error(error, model_name)
-                msg = f"Opencode Messages API request timed out for model {model_name}"
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_timeout", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.TIMEOUT,
-                        "⏰ Превышено время ожидания ответа от API. Попробуйте позже.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-            except httpx.HTTPError as e:
-                self._record_legacy_error(e, model_name)
-                msg = self._safe_diagnostic(f"Opencode Messages API error: {type(e).__name__}: {e}")
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {msg}"),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
+            response_data = await self._post_legacy_json(
+                model_name, url, headers, payload, start_time, user_id, chat_id, messages=True
+            )
+            if isinstance(response_data, AIResponse):
+                return response_data
 
             response_text = self._extract_messages_text(response_data)
             if not response_text:
@@ -313,16 +266,13 @@ class OpencodeGoProvider(OpenRouterProvider):
                 )
                 await openrouter_provider.metrics_collector.record_error("opencode_empty_response", msg)
                 self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
+                return self._legacy_failure(
+                    model_name,
+                    msg,
+                    tag_error(
                         ErrorCode.EMPTY_RESPONSE,
                         "❌ API вернул пустой ответ. Попробуйте еще раз.",
                     ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
                 )
 
             usage = response_data.get("usage") or {}
@@ -357,13 +307,8 @@ class OpencodeGoProvider(OpenRouterProvider):
             logging.error("Opencode Messages API generic error: %s", msg)
             await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
             self._log_failure(start_time, model_name, msg, user_id, chat_id)
-            return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}"),
-                token_count=0,
-                success=False,
-                error_message=msg,
-                provider=self.provider_name,
-                model=model_name,
+            return self._legacy_failure(
+                model_name, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
             )
 
     async def _build_messages_payload(

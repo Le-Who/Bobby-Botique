@@ -33,7 +33,7 @@ from app.providers.stream_types import (
 )
 from app.providers.typed_payloads import anthropic_messages_payload, openai_messages
 from app.request_context import get_request_id
-from app.utils.api_logger import api_logger
+from app.utils.api_logger import APICallTiming, api_logger
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
 from app.utils.network import NetworkErrorHandler
 
@@ -366,6 +366,52 @@ class OpenRouterProvider(BaseAIProvider):
             )
         return tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {status}")
 
+    def _legacy_failure(self, model: str, diagnostic: str, text: str) -> AIResponse:
+        return AIResponse(
+            text=text, token_count=0, success=False, error_message=diagnostic, provider=self.provider_name, model=model
+        )
+
+    async def _post_legacy_json(
+        self,
+        model: str,
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        start_time: APICallTiming,
+        user_id: int | None,
+        chat_id: int | None,
+        *,
+        messages: bool,
+    ) -> Any:
+        label = "Opencode Messages" if messages else "OpenRouter"
+        metric = "opencode" if messages else "openrouter"
+        try:
+            client = _openrouter_http_client
+            if client is None:
+                raise RuntimeError("OpenRouter HTTP client not initialized")
+            await metrics_collector.record_api_call(self.provider_name, model)
+            response = await asyncio.wait_for(client.post(url, json=payload, headers=headers), timeout=90.0)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            return await self._handle_http_error(exc, model, start_time, user_id, chat_id)
+        except TimeoutError as exc:
+            self._record_legacy_error(exc, model)
+            diagnostic = f"{label} API request timed out for model {model}"
+            category = "timeout"
+            text = tag_error(ErrorCode.TIMEOUT, "⏰ Превышено время ожидания ответа от API. Попробуйте позже.")
+        except (APIError, httpx.HTTPError) as exc:
+            if messages and not isinstance(exc, httpx.HTTPError):
+                raise
+            self._record_legacy_error(exc, model)
+            diagnostic = self._safe_diagnostic(f"{label} API error: {type(exc).__name__}: {exc}")
+            category = "api"
+            text = tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {diagnostic}")
+        logging.error(diagnostic)
+        await metrics_collector.record_error(f"{metric}_{category}", diagnostic)
+        self._log_failure(start_time, model, diagnostic, user_id, chat_id)
+        return self._legacy_failure(model, diagnostic, text)
+
     async def _execute_request(
         self,
         history: list[dict[str, Any]],
@@ -394,14 +440,7 @@ class OpenRouterProvider(BaseAIProvider):
                 msg = "Failed to create valid messages for OpenRouter API"
                 logging.error(msg)
                 await metrics_collector.record_error("openrouter_content_creation", msg)
-                return AIResponse(
-                    text=f"❌ {msg}",
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
+                return self._legacy_failure(model_name, msg, f"❌ {msg}")
 
             url = self._get_url()
             headers = self._get_headers()
@@ -420,65 +459,24 @@ class OpenRouterProvider(BaseAIProvider):
                 api_model,
             )
 
-            try:
-                if _openrouter_http_client is None:
-                    raise RuntimeError("OpenRouter HTTP client not initialized")
-                await metrics_collector.record_api_call(self.provider_name, model_name)
-                response = await asyncio.wait_for(
-                    _openrouter_http_client.post(url, json=payload, headers=headers),
-                    timeout=90.0,
-                )
-                response.raise_for_status()
-                response_data = response.json()
-            except httpx.HTTPStatusError as e:
-                return await self._handle_http_error(e, model_name, start_time, user_id, chat_id)
-            except TimeoutError as error:
-                self._record_legacy_error(error, model_name)
-                msg = f"OpenRouter API request timed out for model {model_name}"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_timeout", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.TIMEOUT,
-                        "⏰ Превышено время ожидания ответа от API. Попробуйте позже.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-            except (APIError, httpx.HTTPError) as e:
-                self._record_legacy_error(e, model_name)
-                msg = self._safe_diagnostic(f"OpenRouter API error: {type(e).__name__}: {e}")
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_api", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {msg}"),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
+            response_data = await self._post_legacy_json(
+                model_name, url, headers, payload, start_time, user_id, chat_id, messages=False
+            )
+            if isinstance(response_data, AIResponse):
+                return response_data
 
             if not response_data or "choices" not in response_data or not response_data["choices"]:
                 msg = "OpenRouter API returned invalid response"
                 logging.error(msg)
                 await metrics_collector.record_error("openrouter_invalid_response", msg)
                 self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
+                return self._legacy_failure(
+                    model_name,
+                    msg,
+                    tag_error(
                         ErrorCode.INVALID_RESPONSE,
                         "❌ API вернул некорректный ответ. Попробуйте еще раз.",
                     ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
                 )
 
             response_text = response_data["choices"][0].get("message", {}).get("content", "")
@@ -487,16 +485,13 @@ class OpenRouterProvider(BaseAIProvider):
                 logging.error(msg)
                 await metrics_collector.record_error("openrouter_empty_response", msg)
                 self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
+                return self._legacy_failure(
+                    model_name,
+                    msg,
+                    tag_error(
                         ErrorCode.EMPTY_RESPONSE,
                         "❌ API вернул пустой ответ. Попробуйте еще раз.",
                     ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
                 )
 
             usage_data = response_data.get("usage") or {}
@@ -536,13 +531,8 @@ class OpenRouterProvider(BaseAIProvider):
             logging.error("OpenRouter API generic error: %s", msg)
             await metrics_collector.record_error("openrouter_api", msg)
             self._log_failure(start_time, model_name, msg, user_id, chat_id)
-            return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}"),
-                token_count=0,
-                success=False,
-                error_message=msg,
-                provider=self.provider_name,
-                model=model_name,
+            return self._legacy_failure(
+                model_name, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
             )
 
     async def _build_messages(self, history: list, system_instruction: str | None) -> list:
@@ -660,14 +650,7 @@ class OpenRouterProvider(BaseAIProvider):
         status = e.response.status_code
         text = self._build_http_error_tag(status, e.response.text, model)
 
-        return AIResponse(
-            text=text,
-            token_count=0,
-            success=False,
-            error_message=msg,
-            provider=self.provider_name,
-            model=model,
-        )
+        return self._legacy_failure(model, msg, text)
 
     def _record_legacy_error(self, error: Exception, model: str) -> str:
         return api_logger.log_error(
