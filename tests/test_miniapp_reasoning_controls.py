@@ -241,7 +241,7 @@ def test_cached_thinking_is_not_editable_until_fresh_server_policy_arrives():
     if not node:
         pytest.skip("Node unavailable")
     template = (Path(__file__).parents[1] / "app/templates/miniapp.html").read_text(encoding="utf-8")
-    load = template[template.index("async function loadSettings()") : template.index("function renderRoles(")]
+    load = template[template.index("async function loadSettings(") : template.index("function renderRoles(")]
     state = template[template.index("let settingsData =") : template.index("const MODEL_DISPLAY_NAMES =")]
     draft = template[template.index("function settingsDraft(") : template.index("async function saveSettings(")]
     script = (

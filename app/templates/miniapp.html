@@ -1198,7 +1198,7 @@ function renderSettings(d, r, v) {
   });
 }
 
-async function loadSettings() {
+async function loadSettings(useCache = true) {
   const generation = ++settingsLoadGeneration;
   const savesAtStart = settingsSaves;
   let serverSettled = false;
@@ -1219,7 +1219,7 @@ async function loadSettings() {
     return {...d, settings: accepted};
   }
   try {
-    if (tg.CloudStorage) {
+    if (useCache && tg.CloudStorage) {
       tg.CloudStorage.getItem('gemaibot_settings_cache', (err, val) => {
         if (generation !== settingsLoadGeneration || serverSettled || err || !val) return;
         try {
@@ -1293,20 +1293,33 @@ async function saveSettings() {
   if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
   
   try {
-    await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
+    const receipt = await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
+    const managed = typeof receipt?.managed_model === 'string';
+    const applied = managed ? new Set(receipt.applied_fields) : null;
+    if (managed) {
+      settingsEdits.delete('model');
+      settingsData.model = receipt.managed_model;
+      settingsData.model_editable = false;
+      document.getElementById('setting-model').setAttribute('aria-disabled', 'true');
+      document.getElementById('val-model').textContent = modelDisplayName(receipt.managed_model) + ' · Администратор';
+      if (currentTargetSheet === 'sheet-models') closeSheet();
+    }
     const savedAt = ++settingsSaves;
     for (const [key, edit] of pending) {
-      if (settingsEdits.get(key) !== edit) continue;
+      if (settingsEdits.get(key) !== edit || applied && !applied.has(key)) continue;
       edit.savedAt = savedAt;
       edit.value = body[key];
       if (key === 'system_prompt') settingsData.system_prompt = edit.value;
     }
     updateMainButton();
-    if (isDirty) {
+    if (managed || isDirty) {
       const memory = settingsEdits.get('ltm_enabled');
-      const next = memory && !memory.savedAt && memory.value === false
-        ? 'Новый выбор «Память выкл.» ещё не сохранён.' : 'Новые изменения ещё не сохранены.';
-      showToast(`Предыдущий запрос принят (настроек: ${pending.size}). ${next}`, 'settings-save-notice');
+      const next = !isDirty ? '' : memory && !memory.savedAt && memory.value === false
+        ? ' Новый выбор «Память выкл.» ещё не сохранён.' : ' Новые изменения ещё не сохранены.';
+      const result = managed ? 'Модель задаёт администратор.' + (applied.size ? ' Другие изменения приняты.' : '')
+        : `Предыдущий запрос принят (настроек: ${pending.size}).`;
+      showToast(result + next, 'settings-save-notice');
+      if (managed) void loadSettings(false);
     } else {
       tg.HapticFeedback?.notificationOccurred('success');
       showToast('Настройки сохранены ✓', 'settings-save-notice');

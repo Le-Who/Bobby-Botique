@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {chromium} = require('playwright');
 
-async function run({base, signed, initial}) {
+async function run({base, signed, initial, modelCase}) {
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({serviceWorkers:'block'});
@@ -34,6 +34,43 @@ async function run({base, signed, initial}) {
       page.evaluate(()=>window.pressSave())]);
       assert.equal(reply.status(),200,await reply.text());
     };
+    if (modelCase) {
+      const page = await open();
+      const current = await page.evaluate(()=>settingsData.model);
+      await page.locator('#setting-model').click();
+      const group = page.locator('#pg-0');
+      if(await group.count()) await group.locator('.sheet-provider-header').click();
+      await page.locator('#sheet-models .sheet-row:not(.active):visible').first().click();
+      assert.notEqual(await page.evaluate(()=>settingsData.model), current);
+      if(modelCase !== 'model') await page.locator('#s-search + .toggle-track').click();
+      assert.equal((await context.request.post(base+'/fixture/admin-lock')).status(),204);
+      if(modelCase === 'pending-off') {
+        let committed, acknowledge;
+        const wrote = new Promise(r=>{committed=r;}), release = new Promise(r=>{acknowledge=r;});
+        let first = true;
+        await page.route('**/api/settings', async route=>{
+          if(route.request().method()!=='PATCH' || !first) return route.continue();
+          first = false;
+          const response = await route.fetch();
+          committed(); await release; await route.fulfill({response});
+        });
+        const saving = save(page);
+        await wrote;
+        await page.locator('#s-ltm + .toggle-track').click();
+        acknowledge(); await saving;
+      } else await save(page);
+      await page.waitForFunction(()=>document.querySelector('#setting-model').getAttribute('aria-disabled')==='true');
+      assert.equal(await page.evaluate(()=>settingsData.model),current);
+      assert.match(await page.locator('#val-model').textContent(),/Администратор/);
+      const notice = await page.locator('#settings-save-notice').textContent();
+      assert.match(notice,/Модель задаёт администратор/); assert.doesNotMatch(notice,/Настройки сохранены|✓/);
+      assert.equal(await page.evaluate(()=>window.canSave), modelCase==='pending-off');
+      if(modelCase === 'pending-off') {
+        assert.match(notice,/Память выкл.*не сохранён/);
+        assert.equal(await page.locator('#s-ltm').isChecked(),false); await save(page);
+      }
+      return;
+    }
     const a = await open(), b = await open();
     if (initial) {
       await b.locator('#s-ltm + .toggle-track').click();

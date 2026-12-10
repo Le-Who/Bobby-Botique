@@ -16,6 +16,7 @@ from quart import Quart, request
 from app import voice_engine, web_miniapp
 from app.database import db_manager
 from app.repos import chats, memory_autosave, memory_consent
+from app.runtime_settings import store
 from tests.factories import make_valid_init_data
 
 pytestmark = [pytest.mark.integration, pytest.mark.browser, pytest.mark.asyncio]
@@ -63,6 +64,33 @@ async def test_prompt_only_edit_never_mutates_memory_consent(
             observed.append((await request.get_json(), tuple(row), [spy.await_count for spy in spies]))
         return response
 
+    await _run_browser(app, root, unused_tcp_port, user, initial=initial)
+    assert len(observed) == (2 if initial else 1)
+    consent_epoch = observed[0][1][1] if initial else epoch
+    if initial:
+        assert consent_epoch > epoch
+    rows = [(row, calls) for _, row, calls in observed]
+    assert rows[-1] == ((False, consent_epoch, "edited prompt"), [int(initial)] * 4), rows
+    before_prompt = [({"ltm_enabled": False}, (False, consent_epoch, "original prompt"), [1] * 4)] if initial else []
+    assert observed == [
+        *before_prompt,
+        ({"system_prompt": "edited prompt"}, (False, consent_epoch, "edited prompt"), [int(initial)] * 4),
+    ], observed
+    assert (
+        await db_conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1 AND content='history'", user)
+        == 1
+    )
+    assert tuple(
+        await db_conn.fetchrow("SELECT ltm_enabled,system_prompt,token_count FROM chats WHERE user_id=$1", peer)
+    ) == (
+        True,
+        "other prompt",
+        33,
+    )
+    assert await db_conn.fetchval("SELECT token_count FROM chats WHERE user_id=$1", user) == 17
+
+
+async def _run_browser(app, root, unused_tcp_port, user, **scenario):
     node = shutil.which("node")
     required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
     if not node:
@@ -102,7 +130,7 @@ async def test_prompt_only_edit_never_mutates_memory_consent(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        payload = {"base": f"http://127.0.0.1:{unused_tcp_port}", "signed": signed, "initial": initial}
+        payload = {"base": f"http://127.0.0.1:{unused_tcp_port}", "signed": signed, **scenario}
         stdout, _ = await asyncio.wait_for(proc.communicate(json.dumps(payload).encode()), 35)
         output = stdout.decode()
         if not required and "Cannot find module 'playwright'" in output:
@@ -114,26 +142,63 @@ async def test_prompt_only_edit_never_mutates_memory_consent(
             await proc.wait()
         done.set()
         await task
-    assert len(observed) == (2 if initial else 1)
-    consent_epoch = observed[0][1][1] if initial else epoch
-    if initial:
-        assert consent_epoch > epoch
-    rows = [(row, calls) for _, row, calls in observed]
-    assert rows[-1] == ((False, consent_epoch, "edited prompt"), [int(initial)] * 4), rows
-    before_prompt = [({"ltm_enabled": False}, (False, consent_epoch, "original prompt"), [1] * 4)] if initial else []
-    assert observed == [
-        *before_prompt,
-        ({"system_prompt": "edited prompt"}, (False, consent_epoch, "edited prompt"), [int(initial)] * 4),
-    ], observed
-    assert (
-        await db_conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1 AND content='history'", user)
-        == 1
+
+
+@pytest.mark.parametrize("scenario", ["model", "mixed", "pending-off"])
+async def test_admin_managed_model_receipt_matches_persisted_state(
+    contract_pool, db_conn, unused_tcp_port, monkeypatch, scenario
+):
+    root = Path(__file__).resolve().parents[3]
+    user, model = 469283, "gemini-2.5-flash"
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", user)
+    await db_conn.execute(
+        """INSERT INTO chats(user_id,model,search_enabled,ltm_enabled,system_prompt,token_count)
+           VALUES($1,$2,false,true,'original prompt',17)""",
+        user,
+        model,
     )
-    assert tuple(
-        await db_conn.fetchrow("SELECT ltm_enabled,system_prompt,token_count FROM chats WHERE user_id=$1", peer)
-    ) == (
-        True,
-        "other prompt",
-        33,
-    )
-    assert await db_conn.fetchval("SELECT token_count FROM chats WHERE user_id=$1", user) == 17
+    runtime = store.RuntimeSettingsStore()
+    monkeypatch.setattr(store, "get_snapshot", runtime.get_snapshot)
+    monkeypatch.setattr(db_manager, "_user_auth_cache", {})
+    app = Quart(__name__, template_folder=str(root / "app/templates"), static_folder=str(root / "app/static"))
+    app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
+    observed = []
+
+    @app.post("/fixture/admin-lock")
+    async def lock_model():
+        snapshot = await runtime.get_snapshot(force=True)
+        newer = await runtime.set_value(
+            "process:chat",
+            {"models": [model], "strategy": "sequential", "inherit_user_model": False},
+            expected_revision=snapshot.revision,
+            actor="isolated-settings-test",
+        )
+        assert newer.revision > snapshot.revision
+        return "", 204
+
+    @app.after_request
+    async def observe(response):
+        if request.path == "/webapp/api/settings" and request.method == "PATCH":
+            async with contract_pool.acquire() as db:
+                state = await db.fetchrow(
+                    "SELECT model,search_enabled,ltm_enabled,memory_epoch,token_count FROM chats WHERE user_id=$1", user
+                )
+            observed.append((await request.get_json(), await response.get_json(), tuple(state)))
+        return response
+
+    epoch = await db_conn.fetchval("SELECT memory_epoch FROM chats WHERE user_id=$1", user)
+    await _run_browser(app, root, unused_tcp_port, user, initial=True, modelCase=scenario)
+    mixed, pending_off = scenario != "model", scenario == "pending-off"
+    assert len(observed) == 1 + pending_off
+    (body, receipt, state), *followup = observed
+    assert body.pop("model") != model
+    assert body == ({"search_enabled": True} if mixed else {})
+    expected = {"ok": True, "managed_model": model, "applied_fields": ["search_enabled"] if mixed else []}
+    if not mixed:
+        expected["note"] = "no_changes"
+    assert receipt == expected
+    assert state == (model, mixed, True, epoch, 17)
+    if pending_off:
+        ((body, receipt, state),) = followup
+        assert body == {"ltm_enabled": False} and receipt == {"ok": True}
+        assert state[:3] == (model, True, False) and state[3] > epoch and state[4] == 17

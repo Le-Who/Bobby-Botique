@@ -1157,7 +1157,9 @@ async def api_update_settings(user_id: int):
         body = await request.get_json(silent=True) or {}
         from app.handlers import menus
 
-        if not _miniapp_chat_model_editable():
+        managed_model = None
+        if "model" in body and not _miniapp_chat_model_editable():
+            managed_model = menus.effective_chat_model(chat_state)
             body = {key: value for key, value in body.items() if key != "model"}
         if "thinking_level" in body:
             from copy import copy
@@ -1282,10 +1284,15 @@ async def api_update_settings(user_id: int):
                 if not await update_user_chat(user_id, current):
                     return jsonify({"error": "state_changed"}), 409
 
-        if changed_fields or requested_ltm_enabled is not None:
-            return jsonify({"ok": True})
-
-        return jsonify({"ok": True, "note": "no_changes"})
+        receipt: dict[str, Any] = {"ok": True}
+        if not changed_fields and requested_ltm_enabled is None:
+            receipt["note"] = "no_changes"
+        if managed_model is not None:
+            receipt["managed_model"] = managed_model
+            receipt["applied_fields"] = sorted(
+                changed_fields | ({"ltm_enabled"} if requested_ltm_enabled is not None else set())
+            )
+        return jsonify(receipt)
     except Exception as e:
         logger.error("Mini App update settings error: %s", e, exc_info=True)
         return jsonify({"error": "internal_error"}), 500
