@@ -1,4 +1,3 @@
-// Observe fetch at dispatch: advancing a page timer does not await the Node route callback.
 const assert = require('node:assert/strict');
 
 module.exports = async function pollClock(page, endpoint) {

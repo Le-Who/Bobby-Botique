@@ -204,7 +204,6 @@ async def test_restored_job_uses_batched_reads_pauses_hidden_offline_and_never_r
     await progress(2);
     assert.match(await page.locator('#daily-jobs-list strong').textContent(),/running/);
     assert.equal(reads,1);assert.equal(writes,0);
-    // Prove a live periodic read, then reload to start the same 2.8s polling window.
     completed=3;await page.clock.runFor(2900);await progress(3);assert.equal(reads,2);
     await page.reload();await progress(3);assert.equal(reads,3);
     await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));});
