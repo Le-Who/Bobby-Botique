@@ -265,7 +265,7 @@ async def _route_tts(
             response_text=response_text,
             voice=tts_voice,
             tts_temperature=tts_temperature_val,
-            source_key=build_voice_source_key("smart_tts", msg.chat_id, msg.message_id),
+            source_key=build_voice_source_key("tts_button", msg.chat_id, msg.message_id),
         )
         feedback = voice_enqueue_feedback(result)
     except Exception as e:

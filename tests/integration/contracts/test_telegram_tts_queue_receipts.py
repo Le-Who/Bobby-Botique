@@ -44,9 +44,11 @@ async def controls(db_conn, monkeypatch):
     app.add_handler(CallbackQueryHandler(cb_ai_actions.tts_reply_callback, pattern="^tts_reply$"))
     async with app:
 
-        async def click(route, text=TEXT, mid=18, fail_feedback=False):
+        async def click(route, text=TEXT, mid=18, fail_feedback=False, reader=None):
             user = {"id": UID, "first_name": "Fixture", "is_bot": False}
             msg = {"date": 1, "message_id": mid, "chat": {"id": UID, "type": "private"}, "text": text}
+            if reader is not None:
+                msg["reply_markup"] = {"inline_keyboard": [[{"text": "Читать полностью", "web_app": {"url": reader}}]]}
             body = {"id": "click", "from": user, "chat_instance": "fixture", "data": route, "message": msg}
             wire.calls.clear()
             wire.fail_feedback = fail_feedback
@@ -123,3 +125,45 @@ async def test_failed_feedback_delivery_does_not_send_a_false_rejection_or_queue
     recorded = await click(route, fail_feedback=True)
     assert manager._retained_jobs == 1
     assert "очеред" in recorded.lower()
+
+
+@pytest.mark.parametrize("first,second", [("tts_reply", "intent_route:tts"), ("intent_route:tts", "tts_reply")])
+async def test_legacy_controls_share_pending_speech_identity_but_an_edit_is_new(controls, first, second):
+    manager, click = controls
+    assert "уже" not in await click(first)
+    assert "уже" in await click(second)
+    assert len(manager._queues[UID]) == manager._retained_jobs == 1
+    assert manager._retained_bytes == len(TEXT.encode())
+    changed = "Новая версия того же сообщения."
+    assert "уже" not in await click(second, changed)
+    assert "уже" in await click(first, changed)
+    assert "уже" not in await click(second, changed, mid=19)
+    assert [job.response_text for job in manager._queues[UID]] == [TEXT, changed, changed]
+
+
+async def test_distinct_reader_excerpt_or_code_is_not_deduplicated(controls, monkeypatch):
+    manager, click = controls
+    excerpt = "Короткий фрагмент читателя."
+    full = "Полная история.\n```txt\nСлужебный текст.\n```\nПродолжение после блока."
+
+    async def read(uid):
+        assert uid == "fixture"
+        return full
+
+    monkeypatch.setattr("app.cache.get_long_message", read)
+    link = "https://example.invalid/webapp/reader?id=fixture"
+    assert "уже" not in await click("intent_route:tts", excerpt, reader=link)
+    assert "уже" not in await click("tts_reply", excerpt, reader=link)
+    assert "уже" in await click("tts_reply", excerpt, reader=link)
+    assert [job.response_text for job in manager._queues[UID]] == [
+        excerpt,
+        "Полная история.\n\nПродолжение после блока.",
+    ]
+    assert len({job.source_key for job in manager._queues[UID]}) == 1
+
+
+async def test_original_short_smart_readout_is_not_lost(controls):
+    manager, click = controls
+    assert "очереди" in await click("intent_route:tts", "Да.")
+    assert "корот" in await click("tts_reply", "Да.")
+    assert manager._retained_jobs == 1 and manager._queues[UID][0].response_text == "Да."
