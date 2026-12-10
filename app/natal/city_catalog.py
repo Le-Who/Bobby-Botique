@@ -179,6 +179,9 @@ class CityRecord:
         return ", ".join(part for part in parts if part)
 
 
+type _CityIndex = dict[str, list[tuple[CityRecord, set[str]]]]
+
+
 class CityCatalog:
     def __init__(self, cities: Iterable[CityRecord], countries: Iterable[CountryRecord] = ()) -> None:
         self._cities = list(cities)
@@ -190,7 +193,7 @@ class CityCatalog:
         self._countries = list(countries)
         self._by_id = {city.geoname_id: city for city in self._cities}
         self._search_rows = [(city, _city_search_names(city)) for city in self._by_id.values()]
-        self._city_prefix_index = _build_prefix_index(self._search_rows)
+        self._city_prefix_index, self._city_country_rows = _build_city_indexes(self._search_rows)
         self._country_search_rows = [
             (
                 country,
@@ -218,10 +221,9 @@ class CityCatalog:
         if len(scored) < limit or scored[limit - 1][0] == 2:
             floor = -scored[limit - 1][1] if len(scored) >= limit else None
             seen = {city.geoname_id for city, _ in candidates}
-            for city, names in self._search_rows:
-                if (floor is not None and city.population < floor) or (
-                    normalized_country and city.country_code != normalized_country
-                ):
+            rows = self._city_country_rows.get(normalized_country, []) if normalized_country else self._search_rows
+            for city, names in rows:
+                if floor is not None and city.population < floor:
                     continue
                 if city.geoname_id not in seen and any(normalized_query in name for name in names):
                     scored.append((2, -city.population, city.name, city.geoname_id, city))
@@ -401,15 +403,15 @@ def _city_search_names(city: CityRecord) -> set[str]:
     return names
 
 
-def _build_prefix_index(
-    rows: list[tuple[CityRecord, set[str]]],
-) -> dict[str, list[tuple[CityRecord, set[str]]]]:
-    indexed: dict[str, list[tuple[CityRecord, set[str]]]] = {}
-    for city, names in rows:
-        keys = {token[0] for name in names for token in name.split()}
-        for key in keys:
-            indexed.setdefault(key, []).append((city, names))
-    return indexed
+def _build_city_indexes(rows: list[tuple[CityRecord, set[str]]]) -> tuple[_CityIndex, _CityIndex]:
+    by_initial: _CityIndex = {}
+    by_country: _CityIndex = {}
+    for row in rows:
+        city, names = row
+        by_country.setdefault(city.country_code, []).append(row)
+        for key in {token[0] for name in names for token in name.split()}:
+            by_initial.setdefault(key, []).append(row)
+    return by_initial, by_country
 
 
 def _normalize_token(value: str) -> str:

@@ -381,7 +381,7 @@ async def test_natal_submit_uses_same_canonical_record_for_search_and_selected_c
             assert response.status_code == 200
             assert (await response.get_json())["status"] == "accepted"
             await queued.pop()
-            birth = captured.await_args.args[2]
+            birth = captured.await_args_list[-1].args[2]
             assert birth.birth_place_geoname_id == expected
             assert birth.birth_place.startswith("TestNacreVela,")
             assert (birth.birth_place_latitude, birth.birth_place_longitude, birth.birth_place_timezone) == (

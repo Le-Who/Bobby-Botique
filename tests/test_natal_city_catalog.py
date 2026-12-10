@@ -143,6 +143,21 @@ def test_city_search_top_k_substrings_is_independent_of_candidate_bucket_and_lim
         assert catalog.search("or", limit, country_code=country) == expected[: max(1, limit)]
 
 
+def test_city_indexes_reuse_one_normalized_row_per_city():
+    cities = [
+        CityRecord("a", "Norway", "DE", "", 1, 2, "UTC", 5, alternatenames=("Norwegen", "Morwegia", "York")),
+        CityRecord("b", "Helsinki", "FI", "", 1, 2, "UTC", 5),
+    ]
+    catalog = CityCatalog(cities)
+    canonical_rows = {id(row) for row in catalog._search_rows}
+    assert {id(row) for group in catalog._city_prefix_index.values() for row in group} == canonical_rows
+    assert {id(row) for group in catalog._city_country_rows.values() for row in group} == canonical_rows
+    assert {cc: [row[0] for row in group] for cc, group in catalog._city_country_rows.items()} == {
+        "DE": cities[:1],
+        "FI": cities[1:],
+    }
+
+
 def test_search_uses_the_same_canonical_duplicate_as_find_by_id(tmp_path):
     path = tmp_path / "duplicate-overrides.json"
     location = {"country_code": "DE", "latitude": 1, "longitude": 2, "timezone": "Europe/Berlin"}
