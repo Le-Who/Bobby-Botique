@@ -167,6 +167,11 @@ async def test_playback_projection_needs_no_grant_on_history_or_private_prompt(
                 assert actual.voice_id == voice and actual.tts_temperature == (
                     pytest.approx(temperature) if temperature is not None else None
                 )
+            assert not await pool.fetchval("SELECT has_column_privilege(current_user,'chats','memory_epoch','SELECT')")
+            await db_conn.execute(f'GRANT SELECT(memory_epoch) ON chats TO "{role}"')
+            actual = await chats.get_direct_speech_settings(UID)
+            assert actual.voice_id == "Kore" and actual.tts_temperature == pytest.approx(0.4)
+            assert actual.memory_epoch == await db_conn.fetchval("SELECT memory_epoch FROM chats WHERE user_id=$1", UID)
             assert not await pool.fetchval("SELECT current_setting('app.is_admin',true)='true'")
             assert await pool.fetchval("SELECT count(user_id) FROM chats") == 0
     finally:

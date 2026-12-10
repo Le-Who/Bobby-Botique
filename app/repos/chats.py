@@ -326,6 +326,11 @@ async def get_voice_reply_settings(user_id: int) -> ChatStateRow:
     return await _read_chat_settings(user_id, "c.voice_id, c.tts_temperature")
 
 
+@timed_operation("get_direct_speech_settings")
+async def get_direct_speech_settings(user_id: int) -> ChatStateRow:
+    return await _read_chat_settings(user_id, "c.voice_id, c.tts_temperature, c.memory_epoch")
+
+
 @timed_operation("get_live_session_settings")
 async def get_live_session_settings(user_id: int) -> ChatStateRow:
     """Read the microphone session's instruction and preferences, not its text transcript."""

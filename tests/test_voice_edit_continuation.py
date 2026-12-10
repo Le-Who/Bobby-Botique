@@ -339,7 +339,7 @@ async def test_speech_edit_follows_queue_admission(admission, monkeypatch, colle
     selection = data["voice_edit_pending"]
     chat = admission.chats[11]
     chat.voice_id, chat.tts_temperature = "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     entered = asyncio.Event()
     owner = None
 
@@ -376,7 +376,7 @@ async def test_partial_speech_admission_then_cancel_retires_selected_source(admi
     await admission.dispatch(callback(admission, "edit"))
     chat = admission.chats[11]
     chat.voice_id, chat.tts_temperature = "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     request = SpeechRequestIntent(
         "speak", "First second", "inline", (SpeechSourcePart("First", 501), SpeechSourcePart("Second", 502))
     )

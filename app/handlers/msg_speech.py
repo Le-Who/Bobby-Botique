@@ -194,7 +194,7 @@ async def try_handle_speech_collection(
         starts_long_speech,
         wait_for_speech_collection,
     )
-    from app.repos.chats import get_user_chat
+    from app.repos.chats import get_direct_speech_settings
 
     message, user = update.effective_message, update.effective_user
     if message is None or user is None or not message.text:
@@ -224,8 +224,7 @@ async def try_handle_speech_collection(
     try:
 
         async def load_speech_epoch() -> int | None:
-            chat_state = await get_user_chat(user.id)
-            return chat_state.memory_epoch
+            return (await get_direct_speech_settings(user.id)).memory_epoch
 
         batch = await debounce_message(user.id, message, bot=context.bot, load_speech_epoch=load_speech_epoch)
         if batch is not None:
@@ -269,7 +268,7 @@ async def _enqueue_speech_request(
     on_admitted: Callable[[], None] | None = None,
 ) -> bool:
     """Return admission outcome; cancelled submissions are not completed requests."""
-    from app.repos.chats import get_user_chat
+    from app.repos.chats import get_direct_speech_settings
     from app.voice_engine import fire_voice_reply
 
     message = update.effective_message
@@ -308,19 +307,19 @@ async def _enqueue_speech_request(
         cleaned = clean_speech_parts([part.text for part in parts])
         parts = tuple(replace(part, text=text) for part, text in zip(parts, cleaned, strict=True))
     try:
-        chat_state = await get_user_chat(user.id)
+        playback = await get_direct_speech_settings(user.id)
     except Exception:
         logger.exception("Direct speech enqueue failed")
         await message.reply_text(t("speech.unavailable", lang))
         return False
-    epoch = request.expected_epoch if request.expected_epoch is not None else chat_state.memory_epoch
+    epoch = request.expected_epoch if request.expected_epoch is not None else playback.memory_epoch
     parts, token_receipts = await _group_short_source_tail(
         parts,
         contiguous=request.contiguous_parts,
         user_id=user.id,
         epoch=epoch,
-        voice=chat_state.voice_id or "",
-        temperature=chat_state.tts_temperature,
+        voice=playback.voice_id or "",
+        temperature=playback.tts_temperature,
     )
     speech_batch_id = uuid.uuid4().hex if len(parts) > 1 else None
     success = True
@@ -336,12 +335,10 @@ async def _enqueue_speech_request(
                 chat_id=chat.id,
                 reply_to_message_id=part.reply_to_message_id,
                 response_text=part.text,
-                voice=chat_state.voice_id or "",
-                tts_temperature=chat_state.tts_temperature,
+                voice=playback.voice_id or "",
+                tts_temperature=playback.tts_temperature,
                 source_key=build_voice_source_key("direct_speech", chat.id, part.reply_to_message_id, part.text),
-                expected_epoch=request.expected_epoch
-                if request.expected_epoch is not None
-                else chat_state.memory_epoch,
+                expected_epoch=epoch,
                 text_is_clean=shared_cleanup,
                 token_receipts=token_receipts.get(part.reply_to_message_id, ()),
                 speech_batch_id=speech_batch_id,

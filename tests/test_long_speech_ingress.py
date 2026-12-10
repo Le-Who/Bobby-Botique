@@ -151,7 +151,7 @@ async def test_source_collection_is_owned_before_state_interceptors(monkeypatch,
     monkeypatch.setattr(debounce, "_SPEECH_WINDOW_S", 0.2, raising=False)
     chat = make_chat_state()
     chat.memory_epoch, chat.voice_id, chat.tts_temperature = 7, "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     observed = []
 
     async def enqueue(**kwargs):
@@ -193,7 +193,7 @@ async def test_overlapping_source_is_captured_while_initial_chat_snapshot_loads(
         await release_snapshot.wait()
         return chat
 
-    monkeypatch.setattr("app.repos.chats.get_user_chat", load_chat)
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", load_chat)
     observed = []
 
     async def enqueue(**kwargs):
@@ -252,7 +252,7 @@ async def test_source_hint_survives_continuation_authorized_before_first_source(
     )
     chat = make_chat_state()
     chat.memory_epoch, chat.voice_id, chat.tts_temperature = 7, "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     observed = []
 
     async def enqueue(**kwargs):
@@ -292,7 +292,7 @@ async def test_three_source_parts_spend_one_real_rate_operation_near_limit(monke
     monkeypatch.setattr(messages, "check_user_rate_limit", limiter.check_rate_limit)
     chat = make_chat_state()
     chat.memory_epoch, chat.voice_id, chat.tts_temperature = 7, "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     observed = []
 
     async def enqueue(**kwargs):
@@ -338,7 +338,7 @@ async def test_pending_middle_authorization_keeps_short_terminal_source_open(
     monkeypatch.setattr(messages, "is_authorized", authorize)
     chat = make_chat_state()
     chat.memory_epoch, chat.voice_id, chat.tts_temperature = 7, "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     observed = []
 
     async def enqueue(**kwargs):
@@ -628,7 +628,7 @@ async def test_tarot_dispatch_keeps_same_user_lane_free_for_speech_continuation(
         await release_snapshot.wait()
         return chat
 
-    monkeypatch.setattr("app.repos.chats.get_user_chat", get_chat)
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", get_chat)
     monkeypatch.setattr(state, "is_in_tarot_mode", lambda _uid: True)
     monkeypatch.setattr(tarot_chat, "is_in_tarot_mode", lambda _uid: True)
     tarot = AsyncMock()
@@ -794,7 +794,7 @@ async def test_forwarded_parts_keep_each_forward_reply_and_report_partial_capaci
     chat = make_chat_state()
     chat.voice_id = "Aoede"
     chat.tts_temperature = 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     monkeypatch.setattr("app.voice_engine.fire_voice_reply", enqueue)
     monkeypatch.setattr("app.handlers.msg_speech.metrics_collector", SimpleNamespace(record_request=AsyncMock()))
     update = SimpleNamespace(
@@ -832,7 +832,7 @@ async def test_deleted_source_notification_failure_does_not_abort_later_source_a
 
     chat = make_chat_state()
     chat.voice_id, chat.tts_temperature = "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     monkeypatch.setattr("app.voice_engine.fire_voice_reply", enqueue)
     bot = SimpleNamespace(send_message=send)
     update = SimpleNamespace(

@@ -33,7 +33,7 @@ async def elevenlabs_delivery(monkeypatch):
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
     chat_state = make_chat_state()
     chat_state.voice_id, chat_state.tts_temperature = "", None
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat_state))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat_state))
     monkeypatch.setattr("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock())
     monkeypatch.setattr("app.runtime_settings.store.get_snapshot", AsyncMock(return_value=SettingsSnapshot(1, {})))
     monkeypatch.setattr("app.handlers.msg_speech.metrics_collector", MetricsCollector())
@@ -242,7 +242,7 @@ async def test_long_source_parts_keep_replies_content_and_fifo_without_unneeded_
     chat_state = make_chat_state()
     chat_state.voice_id = "Aoede"
     chat_state.tts_temperature = 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat_state))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat_state))
     monkeypatch.setattr(voice_engine, "fire_voice_reply", manager.enqueue)
     monkeypatch.setattr(voice_engine, "resolve_process", policy)
     monkeypatch.setattr("app.providers.tts.generate_speech", synthesize)
@@ -313,7 +313,7 @@ async def test_formatting_spanning_source_cut_is_cleaned_once_with_original_repl
 
     chat_state = make_chat_state()
     chat_state.voice_id, chat_state.tts_temperature = "Aoede", 0.3
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat_state))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat_state))
     enqueue = AsyncMock(return_value=SimpleNamespace(queued=True, deduped=False))
     monkeypatch.setattr(voice_engine, "fire_voice_reply", enqueue)
     monkeypatch.setattr("app.handlers.msg_speech.metrics_collector", MetricsCollector())
