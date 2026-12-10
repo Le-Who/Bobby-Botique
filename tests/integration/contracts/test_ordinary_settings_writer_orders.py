@@ -12,6 +12,8 @@ from quart import Quart
 from app import state, web_miniapp
 from app.database import db_manager
 from app.repos import chats
+from app.runtime_settings import store
+from app.runtime_settings.live_routes import active_provider, effective_policy_value
 from tests.factories import make_valid_init_data
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -23,6 +25,12 @@ LOCKED = "openai-direct/gpt-6-luna"
 
 @pytest.fixture
 async def ordered(db_conn, monkeypatch):
+    """Give these workers the baseline policy of their own disposable database."""
+    runtime = store.RuntimeSettingsStore()
+    snapshot = await runtime.get_snapshot(force=True)
+    assert not snapshot.degraded and active_provider(snapshot) == "baseline"
+    assert effective_policy_value("chat", snapshot) is None
+    monkeypatch.setattr(store, "get_snapshot", runtime.get_snapshot)
     await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1),($2,1)", UID, PEER)
     await db_conn.execute(
         "INSERT INTO chats(user_id,system_prompt,context_summary) VALUES($1,'other prompt','other summary')", PEER
