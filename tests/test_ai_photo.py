@@ -61,7 +61,7 @@ def make_original_message(caption=None, user_id=123):
     msg.caption = caption
 
     photo_file = MagicMock()
-    photo_file.download_as_bytearray = AsyncMock(return_value=bytearray(b"\x89PNG"))
+    photo_file.download_to_memory = AsyncMock(side_effect=lambda output: output.write(b"\x89PNG"))
     photo_file.get_file = AsyncMock(return_value=photo_file)
 
     photo_obj = MagicMock()

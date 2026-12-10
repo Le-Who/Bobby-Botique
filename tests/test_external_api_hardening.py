@@ -374,16 +374,22 @@ def test_local_telegram_file_path_cannot_escape_shared_volume():
 
 
 @pytest.mark.asyncio
-async def test_cloud_telegram_download_rejects_oversized_file():
-    from app.utils.tg_file import MAX_TELEGRAM_FILE_BYTES, get_file_bytes
+async def test_cloud_telegram_download_rejects_oversized_file(monkeypatch):
+    from types import SimpleNamespace
 
-    bot = MagicMock()
-    bot.local_mode = False
-    tg_file = MagicMock()
-    tg_file.download_as_bytearray = AsyncMock(return_value=bytearray(MAX_TELEGRAM_FILE_BYTES + 1))
+    from telegram import File
 
-    with pytest.raises(ValueError, match="too large"):
-        await get_file_bytes(bot, tg_file)
+    from app.utils import tg_file
+
+    monkeypatch.setattr(tg_file, "MAX_TELEGRAM_FILE_BYTES", 4)
+    retrieve = AsyncMock(return_value=b"12345")
+    bot = SimpleNamespace(local_mode=False, request=SimpleNamespace(retrieve=retrieve))
+    file = File("id", "unique", file_size=1, file_path="https://fixture.invalid/voice.ogg")
+    file.set_bot(bot)
+
+    with pytest.raises(ValueError, match="Telegram file is too large"):
+        await tg_file.get_file_bytes(bot, file)
+    retrieve.assert_awaited_once()
 
 
 def test_redis_tls_verification_is_secure_by_default(monkeypatch):
