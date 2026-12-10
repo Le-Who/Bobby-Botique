@@ -103,7 +103,7 @@ ignore = [
 "app/config.py" = ["T201"]
 "test_*.py" = ["T201", "E402"]
 "scripts/**" = ["T201"]
-"artifacts/perf/**" = ["T201", "I001", "F841", "F821", "F541"]
+"artifacts/perf/**" = ["T201", "I001", "F841", "F541"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
