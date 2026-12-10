@@ -382,7 +382,13 @@ class TestReminderCancelCallback:
         update.callback_query = query
         context = MagicMock()
 
-        with patch("app.handlers.cmd_reminders.delete_reminder", new_callable=AsyncMock, return_value=True):
+        from app.repos.reminders import ReminderCancellation
+
+        with patch(
+            "app.handlers.cmd_reminders.delete_reminder",
+            new_callable=AsyncMock,
+            return_value=ReminderCancellation.CANCELLED,
+        ):
             await reminder_cancel_callback(update, context)
 
         query.message.edit_reply_markup.assert_awaited_once()
@@ -405,7 +411,7 @@ class TestReminderCancelCallback:
         update.callback_query = query
         context = MagicMock()
 
-        with patch("app.handlers.cmd_reminders.delete_reminder", new_callable=AsyncMock, return_value=False):
+        with patch("app.handlers.cmd_reminders.delete_reminder", new_callable=AsyncMock, return_value=None):
             await reminder_cancel_callback(update, context)
 
         calls = query.answer.call_args_list

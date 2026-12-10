@@ -108,6 +108,7 @@ EXPECTED_COLUMNS = {
         {"attempt_id", "delivery_id", "owner_token", "sequence", "outcome", "message_id"}
     ),
     "brief_subscriptions": frozenset({"id", "user_id", "is_active", "delivery_revision"}),
+    "user_reminders": frozenset({"id", "user_id", "is_delivered", "delivery_attempted"}),
     "tarot_daily_generation": frozenset({"reading_date", "language", "revision", "token", "updated_at"}),
     "crocodile_daily_puzzles": frozenset({"puzzle_date", "difficulty", "content_revision", "generation_token"}),
     "daily_2048_puzzles": frozenset({"puzzle_date", "revision"}),

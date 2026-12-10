@@ -21,6 +21,7 @@ from telegram.ext import ContextTypes
 from app.config import UTC_TZ
 from app.repos import scheduled_deliveries as scheduled
 from app.repos.reminders import (
+    ReminderCancellation,
     create_reminder,
     delete_reminder,
     get_pending_reminders,
@@ -528,18 +529,17 @@ async def reminder_cancel_callback(update: Update, context: ContextTypes.DEFAULT
     if not query or not query.data:
         return
 
-    await query.answer()
-
     user_id = query.from_user.id
     try:
-        reminder_id = int(query.data.split(":")[1])
+        reminder_id = int(query.data.split(":", 1)[1])
     except IndexError, ValueError:
+        await query.answer()
         logger.warning("Invalid reminder_cancel callback data: %s", query.data)
         return
 
-    success = await delete_reminder(reminder_id, user_id)
+    receipt = await delete_reminder(reminder_id, user_id)
 
-    if success:
+    if receipt is not None:
         from telegram import Message
 
         if isinstance(query.message, Message) and query.message.reply_markup:
@@ -555,7 +555,12 @@ async def reminder_cancel_callback(update: Update, context: ContextTypes.DEFAULT
             except Exception:
                 pass
 
-        await query.answer("✅ Напоминание удалено", show_alert=False)
-        logger.info("Reminder %d cancelled by user %s", reminder_id, user_id)
+        notice = (
+            "✅ Напоминание удалено"
+            if receipt is ReminderCancellation.CANCELLED
+            else "Новых попыток не будет. Уже начатую отправку отозвать нельзя."
+        )
+        await query.answer(notice, show_alert=False)
+        logger.info("Reminder %d removed by user %s: %s", reminder_id, user_id, receipt.value)
     else:
         await query.answer("❌ Не удалось удалить", show_alert=True)
