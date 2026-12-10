@@ -145,29 +145,33 @@ def _runtime_gemini_models() -> list[str]:
     return [model for model in _dedupe_models(normalized) if is_gemini_chat_model_id(model)]
 
 
-def _get_opencode_gemini_fallback() -> dict[str, str]:
-    """Build the Opencode → Gemini fallback map from current (live) settings.
+_OPENCODE_FALLBACK_ROLES: dict[str, str | None] = {
+    "opencode-go/glm-5": "RESEARCH_MODEL",
+    "opencode-go/glm-5.1": "RESEARCH_MODEL",
+    "opencode-go/kimi-k2.5": "RESEARCH_MODEL",
+    "opencode-go/kimi-k2.6": "RESEARCH_MODEL",
+    "opencode-go/mimo-v2-pro": "DEFAULT_MODEL",
+    "opencode-go/mimo-v2-omni": None,
+    "opencode-go/mimo-v2.5-pro": "DEFAULT_MODEL",
+    "opencode-go/mimo-v2.5": "DEFAULT_MODEL",
+    "opencode-go/minimax-m2.5": "DEFAULT_MODEL",
+    "opencode-go/minimax-m2.7": "DEFAULT_MODEL",
+    "opencode-go/qwen3.5-plus": "QNA_MODEL",
+    "opencode-go/qwen3.6-plus": "RESEARCH_MODEL",
+    "opencode-go/deepseek-v4-pro": "RESEARCH_MODEL",
+    "opencode-go/deepseek-v4-flash": "DEFAULT_MODEL",
+    "opencode-go/big-pickle": "DEFAULT_MODEL",
+}
 
-    Covers all 14 Opencode Go models (opencode.ai/docs/go, 2026-05-01).
-    Vision-capable models fall back to the primary Gemini model for image support.
-    """
-    return {
-        "opencode-go/glm-5": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/glm-5.1": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/kimi-k2.5": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/kimi-k2.6": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2-pro": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2-omni": GEMINI_PRIMARY_MODEL,
-        "opencode-go/mimo-v2.5-pro": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2.5": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/minimax-m2.5": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/minimax-m2.7": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/qwen3.5-plus": _gemini_setting("QNA_MODEL", GEMINI_ECONOMY_MODEL),
-        "opencode-go/qwen3.6-plus": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/deepseek-v4-pro": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/deepseek-v4-flash": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/big-pickle": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-    }
+
+def _opencode_gemini_fallback(model: str) -> str:
+    """Resolve only this model's live role; unknown models retain the unnormalized default."""
+    if model not in _OPENCODE_FALLBACK_ROLES:
+        return _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL)
+    role = _OPENCODE_FALLBACK_ROLES[model]
+    if role is None:
+        return GEMINI_PRIMARY_MODEL
+    return _gemini_setting(role, GEMINI_ECONOMY_MODEL if role == "QNA_MODEL" else GEMINI_PRIMARY_MODEL)
 
 
 def _dedupe_models(models: Iterable[str | None], *, exclude: str | None = None) -> list[str]:
@@ -387,38 +391,23 @@ class ProviderRouter:
             )
 
             if not key_data:
-                if resolution == "all_exhausted":
-                    if is_opencode_model(preferred_model) and not _is_fallback:
-                        gemini_fallback = _get_opencode_gemini_fallback().get(
-                            preferred_model,
-                            _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-                        )
+                if resolution == "all_exhausted" and not _is_fallback:
+                    gemini_fallback = None
+                    if is_opencode_model(preferred_model):
+                        gemini_fallback = _opencode_gemini_fallback(preferred_model)
                         logging.warning(
                             "Opencode keys exhausted for %s, falling back to Gemini %s",
                             preferred_model,
                             gemini_fallback,
                         )
-                        return await self.get_response(
-                            gemini_fallback,
-                            history,
-                            system_instruction=system_instruction,
-                            user_id=user_id,
-                            chat_id=chat_id,
-                            use_openrouter=False,
-                            max_key_retries=max_key_retries,
-                            thinking_level=thinking_level,
-                            timeout=timeout,
-                            _is_fallback=True,
-                            on_model_used=on_model_used,
-                            preserve_transient_errors=preserve_transient_errors,
-                        )
-                    if is_freetheai_model(preferred_model) and not _is_fallback:
+                    elif is_freetheai_model(preferred_model):
                         logging.warning(
                             "FreeTheAI keys exhausted for %s, falling back to Gemini %s",
                             preferred_model,
                             _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
                         )
                         gemini_fallback = _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL)
+                    if gemini_fallback is not None:
                         return await self.get_response(
                             gemini_fallback,
                             history,
@@ -433,15 +422,6 @@ class ProviderRouter:
                             on_model_used=on_model_used,
                             preserve_transient_errors=preserve_transient_errors,
                         )
-                    if failure := recovery_failure():
-                        return failure, None
-                    return (
-                        tag_error(
-                            ErrorCode.KEYS_EXHAUSTED,
-                            "🚫 Выбранная модель сейчас недоступна. Попробуйте позже или выберите другую.",
-                        ),
-                        None,
-                    )
                 if resolution == "no_keys":
                     return (
                         tag_error(
@@ -1789,10 +1769,7 @@ class ProviderRouter:
             overall_had_transient |= model_had_transient
 
             if enable_model_fallback and is_opencode_model(preferred_model):
-                gemini_fallback = _get_opencode_gemini_fallback().get(
-                    preferred_model,
-                    _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-                )
+                gemini_fallback = _opencode_gemini_fallback(preferred_model)
                 if gemini_fallback not in attempted_models and gemini_fallback not in model_queue:
                     model_queue.append(gemini_fallback)
 
@@ -1893,10 +1870,7 @@ class ProviderRouter:
         }
 
         if is_opencode_model(failed_model):
-            gemini_fallback = _get_opencode_gemini_fallback().get(
-                failed_model,
-                _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-            )
+            gemini_fallback = _opencode_gemini_fallback(failed_model)
             if gemini_fallback in _runtime_gemini_models():
                 return gemini_fallback
             return None

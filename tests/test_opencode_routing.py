@@ -402,71 +402,57 @@ class TestPickTransientFallbackModel:
         assert result is None
 
 
-class TestMultimodalGuard:
-    def test_opencode_vision_model_not_forced_to_gemini(self):
-        """Opencode vision models (mimo) should NOT be redirected to Gemini for images."""
-        from app.providers.router import _get_opencode_gemini_fallback
+_FALLBACK_MODELS = {
+    "DEFAULT_MODEL": (
+        "mimo-v2-pro",
+        "mimo-v2.5-pro",
+        "mimo-v2.5",
+        "minimax-m2.5",
+        "minimax-m2.7",
+        "deepseek-v4-flash",
+        "big-pickle",
+    ),
+    "RESEARCH_MODEL": ("glm-5", "glm-5.1", "kimi-k2.5", "kimi-k2.6", "qwen3.6-plus", "deepseek-v4-pro"),
+    "QNA_MODEL": ("qwen3.5-plus",),
+    None: ("mimo-v2-omni",),
+}
 
-        assert "opencode-go/mimo-v2-omni" in _get_opencode_gemini_fallback()
 
-    def test_opencode_gemini_fallback_map_is_non_empty(self):
-        from app.providers.router import _get_opencode_gemini_fallback
+def test_every_opencode_fallback_is_owned_by_the_right_live_role(monkeypatch):
+    from app.config import GEMINI_PRIMARY_MODEL
+    from app.providers import router
 
-        assert len(_get_opencode_gemini_fallback()) >= 5
+    values = {"DEFAULT_MODEL": "gemini-default", "RESEARCH_MODEL": "gemini-research", "QNA_MODEL": "gemini-qna"}
+    model_roles = {"opencode-go/" + model: role for role, models in _FALLBACK_MODELS.items() for model in models}
+    assert set(router._OPENCODE_FALLBACK_ROLES) == set(model_roles)
+    reads = []
 
-    def test_all_fallback_values_are_strings(self):
-        from app.providers.router import _get_opencode_gemini_fallback
+    class Roles:
+        def __getattr__(self, name):
+            reads.append(name)
+            return values[name]
 
-        for k, v in _get_opencode_gemini_fallback().items():
-            assert isinstance(k, str), f"Key {k!r} is not a string"
-            assert isinstance(v, str), f"Value {v!r} for {k!r} is not a string"
-            assert "opencode" not in v, f"Fallback value {v!r} must be a Gemini model"
+    monkeypatch.setattr(router, "settings", Roles())
+    for revision in ("-one", "-two"):
+        values = {role: value + revision for role, value in values.items()}
+        for model, role in model_roles.items():
+            reads.clear()
+            expected = values[role] if role is not None else GEMINI_PRIMARY_MODEL
+            assert router._opencode_gemini_fallback(model) == expected
+            assert reads == ([role] if role is not None else [])
 
-    def test_fallback_map_only_contains_canonical_opencode_models(self):
-        """Guard: only approved Opencode model names in the fallback map.
 
-        Keep this set in sync with _get_opencode_gemini_fallback() in router.py.
-        When adding new Opencode models to the router, add them here too.
-        """
-        from app.providers.router import _get_opencode_gemini_fallback
+@pytest.mark.parametrize("value", ["gemini-economy", "  gemini-new-runtime  ", "not-gemini", "", None])
+def test_unknown_opencode_keeps_raw_default_but_known_models_normalize_their_roles(monkeypatch, value):
+    from app.config import GEMINI_ECONOMY_MODEL, GEMINI_PRIMARY_MODEL, normalize_gemini_chat_model
+    from app.providers import router
 
-        _CANONICAL_OPENCODE = {
-            "opencode-go/glm-5",
-            "opencode-go/glm-5.1",
-            "opencode-go/kimi-k2.5",
-            "opencode-go/kimi-k2.6",
-            "opencode-go/mimo-v2-pro",
-            "opencode-go/mimo-v2-omni",
-            "opencode-go/mimo-v2.5-pro",
-            "opencode-go/mimo-v2.5",
-            "opencode-go/minimax-m2.5",
-            "opencode-go/minimax-m2.7",
-            "opencode-go/qwen3.5-plus",
-            "opencode-go/qwen3.6-plus",
-            "opencode-go/deepseek-v4-pro",
-            "opencode-go/deepseek-v4-flash",
-            "opencode-go/big-pickle",
-        }
-        for key in _get_opencode_gemini_fallback():
-            assert key in _CANONICAL_OPENCODE, (
-                f"Non-canonical Opencode model {key!r} found in fallback map.\n"
-                f"Add it to _CANONICAL_OPENCODE in this test AND ensure it has a "
-                f"Gemini fallback in _get_opencode_gemini_fallback().\n"
-                f"Current allowed set: {sorted(_CANONICAL_OPENCODE)}"
-            )
-
-    def test_fallback_values_are_canonical_gemini_models(self):
-        """Guard: all Gemini fallback values use only the canonical Gemini chat model list."""
-        from app.config import CURRENT_GEMINI_MODELS
-        from app.providers.router import _get_opencode_gemini_fallback
-
-        canonical_gemini = set(CURRENT_GEMINI_MODELS)
-        for opencode_model, gemini_fallback in _get_opencode_gemini_fallback().items():
-            assert isinstance(gemini_fallback, str)
-            assert gemini_fallback in canonical_gemini, (
-                f"Fallback for {opencode_model!r} is {gemini_fallback!r}, "
-                f"which is not in the canonical Gemini list: {sorted(canonical_gemini)}"
-            )
+    monkeypatch.setattr(router, "settings", SimpleNamespace(DEFAULT_MODEL=value, QNA_MODEL=value))
+    assert router._opencode_gemini_fallback("opencode-go/not-in-table") == (value or GEMINI_PRIMARY_MODEL)
+    assert router._opencode_gemini_fallback("opencode-go/minimax-m2.7") == normalize_gemini_chat_model(value)
+    assert router._opencode_gemini_fallback("opencode-go/qwen3.5-plus") == normalize_gemini_chat_model(
+        value, fallback=GEMINI_ECONOMY_MODEL
+    )
 
 
 class TestModelSelectorOpencodeSkip:
