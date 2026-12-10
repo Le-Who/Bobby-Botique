@@ -67,6 +67,10 @@ def _run_page(page_name: str, scenario: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_memory_filter_follows_current_input_after_each_page_load():
+    _run_page("miniapp", "filter_paging")
+
+
 @pytest.mark.parametrize(
     "scenario",
     [

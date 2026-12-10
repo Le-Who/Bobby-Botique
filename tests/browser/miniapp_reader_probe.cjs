@@ -51,6 +51,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     });
     const deleteReceipts = [];
     const memoryReads = [];
+    const delayedPages = [Promise.withResolvers(), Promise.withResolvers()];
     let receiptReady;
     const receivedDelete = new Promise(resolve => { receiptReady = resolve; });
     let storedMemories = [{ id: 731, content: 'Synthetic memory',
@@ -69,6 +70,14 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       if (url.pathname === '/webapp/api/memories') {
         assert.equal(route.request().headers().authorization, 'tma synthetic-test-init');
+        if (payload.scenario === 'filter_paging') {
+          const offset = Number(url.searchParams.get('offset'));
+          assert.equal(url.searchParams.get('limit'), '50');
+          assert.deepEqual(offset, memoryReads.length * 50);
+          memoryReads.push(offset);
+          delayedPages[offset / 50].resolve(route);
+          return;
+        }
         memoryReads.push(storedMemories.map(memory => memory.id));
         return route.fulfill({ json: { memories: storedMemories } });
       }
@@ -86,7 +95,27 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     });
     if (payload.pageName === 'miniapp') await page.clock.install();
     await page.goto('http://ui.test/page?tab=memories');
-    if (payload.pageName === 'miniapp') {
+    if (payload.scenario === 'filter_paging') {
+      const row = (id, content) => ({id, content, created_at:'2026-10-10T12:00:00Z'});
+      const rows = Array.from({length:50}, (_, i) => row(i + 1, i === 0 ? 'Alpha' : 'Beta ' + i));
+      const input = page.locator('#search-input');
+      const first = await delayedPages[0].promise;
+      await input.fill('  ALPHA ');
+      await first.fulfill({json:{memories:rows}});
+      await page.waitForSelector('#mem-1');
+      assert.deepEqual(await page.locator('.memory-content').allTextContents(), ['Alpha']);
+      await input.fill('');
+      assert.equal(await page.locator('.memory-card').count(), 50);
+      await input.fill('Alpha');
+      await page.locator('#bottom-sentinel').scrollIntoViewIfNeeded();
+      const second = await delayedPages[1].promise;
+      await input.fill('');
+      await second.fulfill({json:{memories:[row(51, 'Alpha two'), row(52, 'Gamma')]}});
+      await page.waitForSelector('#mem-52');
+      assert.equal(await page.locator('.memory-card').count(), 52);
+      assert.deepEqual(memoryReads, [0, 50]);
+      assert.equal(deleteReceipts.length, 0);
+    } else if (payload.pageName === 'miniapp') {
       await page.waitForSelector('#mem-731');
       await page.locator('#mem-731').hover();
       await page.locator('#mem-731 .memory-delete-hover').click();

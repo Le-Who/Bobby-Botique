@@ -709,8 +709,6 @@ async function loadMemoriesBlock() {
       }).catch(console.error);
     }
     
-    const query = document.getElementById('search-input').value.trim();
-    
     const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`);
     const newItems = data.memories || [];
     
@@ -719,6 +717,7 @@ async function loadMemoriesBlock() {
     
     allMemories = allMemories.concat(newItems);
     
+    const query = document.getElementById('search-input').value.trim();
     let itemsToRender = newItems;
     if (query && allMemories.length > 0) {
       const lowerQuery = query.toLowerCase();
