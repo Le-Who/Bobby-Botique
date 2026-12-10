@@ -364,3 +364,70 @@ async def test_daily_late_claim_has_independent_execution_budget(v2_store, kind,
     assert claim.snapshot.deadline_at >= claim.snapshot.started_at + budget
     assert claim.snapshot.deadline_at <= claim.snapshot.started_at + budget + 10.1
     assert await redis.ttl(f"{prefix}:payload:first") >= budget
+
+
+async def test_cancel_receipt_never_confirms_a_replacement_or_missing_job(v2_store):
+    store, redis, prefix = v2_store
+    target = job()
+    await store.admit(target, QueuePolicy())
+    ended = await store.request_cancel("first", expected_revision=1, actor="admin", operation_id="first")
+    receipt = {"expected_revision": ended.revision, "actor": "admin", "operation_id": "late"}
+    assert (await store.request_cancel("first", **receipt)) == ended
+    assert (await store.request_cancel("first", **receipt)) == ended
+    opkey = f"{prefix}:operation:{store._operation('admin', 'late', [])['operation_key']}"
+    assert (await redis.ttl(opkey)) > 0
+    assert await redis.pexpireat(f"{prefix}:job:first", 1)
+    await redis.zadd(f"{prefix}:expiry:metadata", {"first": 1})
+    with pytest.raises(QueueConflict, match="revision_conflict"):
+        await store.request_cancel("first", **receipt)
+    assert (await redis.ttl(opkey)) > 0
+    assert await store.read_job("first") is None
+    assert (await store.admit(target, QueuePolicy())).state is AdmissionState.ACCEPTED
+    replacement = (await store.claim("deferred", "replacement-owner")).snapshot
+    assert replacement.revision == ended.revision and replacement.state is JobState.RUNNING
+    with pytest.raises(QueueConflict, match="revision_conflict"):
+        await store.request_cancel("first", **receipt)
+    assert await store.read_job("first") == replacement
+    assert await store.load_payload("first", "replacement-owner") == "{}"
+
+
+async def test_legacy_cancel_receipt_without_generation_does_not_reexecute(v2_store):
+    store, redis, prefix = v2_store
+    await store.admit(job(), QueuePolicy())
+    owner = await store.claim("deferred", "worker")
+    cmd = {"expected_revision": owner.snapshot.revision, "operation_id": "legacy", "actor": "admin"}
+    cancelled = await store.request_cancel("first", **cmd)
+    assert cancelled.state is JobState.CANCEL_REQUESTED
+    key = f"{prefix}:operation:{store._operation('admin', 'legacy', [])['operation_key']}"
+    saved = json.loads(await redis.get(key))
+    saved.pop("sequence", None)
+    await redis.set(key, json.dumps(saved), keepttl=True)
+    with pytest.raises(QueueConflict, match="revision_conflict"):
+        await store.request_cancel("first", **cmd)
+    assert await store.read_job("first") == cancelled
+    assert (await redis.ttl(key)) > 0
+
+
+async def test_lane_receipt_expires_without_another_poll_and_only_for_its_actor(v2_store):
+    store, redis, prefix = v2_store
+
+    async def write(actor, revision, paused):
+        return await store.set_lane_state(
+            "maintenance",
+            expected_revision=revision,
+            admission_paused=paused,
+            claim_paused=False,
+            actor=actor,
+            operation_id="shared",
+        )
+
+    assert (await write("one", 0, True)).revision == 1
+    assert (await write("two", 1, False)).revision == 2
+    with pytest.raises(QueueConflict, match="operation_id_conflict"):
+        await write("one", 2, True)
+    k = f"{prefix}:operation:{store._operation('one', 'shared', [])['operation_key']}"
+    assert await redis.pexpireat(k, 1)
+    assert (await write("one", 2, True)).revision == 3
+    with pytest.raises(QueueConflict, match="operation_id_conflict"):
+        await write("two", 3, False)
+    assert (await store.read_lane("maintenance")).revision == 3
