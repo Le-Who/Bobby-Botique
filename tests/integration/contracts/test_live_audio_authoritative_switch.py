@@ -156,3 +156,26 @@ async def test_migration_installs_default_once_without_changing_existing_decisio
         await db_conn.execute(sql)
         assert await read(observer) == seeded
     assert await is_live_audio_enabled() is (initial in (None, "on"))
+
+
+async def test_signed_admin_controls_reports_migrated_flag_without_affecting_other_controls(db_conn):
+    client = quart_app.test_client()
+    path = "/api/admin/controls"
+    assert (await client.get(path)).status_code == 401
+    async with client.session_transaction() as session:
+        session.update(authenticated=True, controls_csrf="synthetic-csrf")
+    assert (await client.post(path, json={"section": "audio"})).status_code == 403
+    assert await db_conn.fetchval("SELECT value_data FROM global_settings WHERE key_name='live_audio_enabled'") == "on"
+    await store(db_conn, "fixture_private_unrelated", "never-show-this-synthetic-value")
+    initial = None
+    for raw, expected in [("on", True), ("off", False), (None, False), ("invalid", False), ("1", True)]:
+        await store(db_conn, "live_audio_enabled", raw)
+        response = await client.get(path)
+        assert response.status_code == 200
+        inventory = await response.get_json()
+        assert inventory["base_provider"]["live_audio"]["enabled"] is expected
+        assert "never-show-this-synthetic-value" not in str(inventory)
+        unchanged = (inventory["revision"], inventory["audio"], inventory["budgets"])
+        if initial is None:
+            initial = unchanged
+        assert unchanged == initial

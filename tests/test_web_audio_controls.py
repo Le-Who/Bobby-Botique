@@ -139,3 +139,34 @@ async def test_restore_rejects_invalid_audio_history_before_write(audio_backend)
     assert response.status_code == 400
     assert database.writes == 2
     assert not (await backend.get_snapshot()).values
+
+
+@pytest.mark.asyncio
+async def test_inventory_refreshes_the_authoritative_switch_without_touching_audio_settings(audio_backend):
+    from app.web import quart_app
+
+    db, _ = audio_backend
+    client = await admin_client()
+    assert (await quart_app.test_client().get("/api/admin/controls")).status_code == 401
+    assert db.live_reads == 0
+    original = None
+    for read, (raw, error, expected) in enumerate(
+        [
+            ("on", None, True),
+            ("off", None, False),
+            (None, None, False),
+            ("enabled", ConnectionError("fixture unavailable"), False),
+            ("enabled", None, True),
+        ],
+        1,
+    ):
+        db.live_switch, db.live_error = raw, error
+        response = await client.get("/api/admin/controls")
+        assert response.status_code == 200
+        inventory = await response.get_json()
+        assert inventory["base_provider"]["live_audio"]["enabled"] is expected
+        if original is None:
+            original = inventory["audio"]
+        assert inventory["audio"] == original and inventory["revision"] == 0
+        assert db.live_reads == read and db.scope.get() is None
+    assert db.writes == 0
