@@ -180,9 +180,11 @@ async def test_reload_batches_poll_together_pause_offline_hidden_and_keep_retry_
         r"""
     page.setDefaultTimeout(2500);
     const parentOp='44444444-4444-4444-8444-444444444444',childOp='55555555-5555-4555-8555-555555555555';
-    let reads=0,posts=0;
+    const quiet = await require('./admin_daily_poll_clock.cjs')(page, '/api/admin/broadcast/jobs');
+    let reads=0,posts=0,sent=0;
     const parent={...payload.batch,operation_id:parentOp,state:'finished',pending:0,failed:1,retryable_failed:1};
-    const child={...payload.batch,batch_id:payload.child_id,parent_batch_id:payload.batch_id,operation_id:childOp};
+    const child={...payload.batch,batch_id:payload.child_id,parent_batch_id:payload.batch_id,operation_id:childOp,total:5};
+    const childShows=n=>page.locator('[data-batch-operation="'+childOp+'"] p').filter({hasText:'Отправлено: '+n+' ·'}).waitFor({state:'attached'});
     await page.addInitScript(({parentOp,childOp,batchId,childId})=>{
       sessionStorage.setItem('admin-broadcast-batches-v1',JSON.stringify({operations:[{operation_id:parentOp,batch_id:batchId},{operation_id:childOp,batch_id:childId}],filters:{channel:'tarot'}}));
       window.__hidden=false;window.__offline=false;
@@ -193,26 +195,30 @@ async def test_reload_batches_poll_together_pause_offline_hidden_and_keep_retry_
       const url=new URL(route.request().url());
       if(route.request().method()==='POST'){posts++;return route.fulfill({status:500,json:{}});}
       if(url.pathname==='/api/admin/broadcast/jobs'){
-        reads++;const ids=url.searchParams.get('operations').split(',');assert.ok(ids.length<=10);
-        return route.fulfill({json:{items:ids.map(operation_id=>({operation_id,available:true,batch:operation_id===parentOp?parent:child}))}});
+        reads++;const ids=url.searchParams.get('operations').split(',');
+        assert.deepEqual([...ids].sort(),(reads===1?[parentOp,childOp]:[childOp]).sort());
+        return route.fulfill({json:{items:ids.map(operation_id=>({operation_id,available:true,batch:operation_id===parentOp?parent:{...child,state:sent?'running':'queued',sent,pending:5-sent}}))}});
       }
       return route.fulfill({json:{channels:[],rows:[],events:[]}});
     });
     await page.goto('http://natal.test/admin_daily#broadcast');
-    await page.waitForFunction(()=>document.getElementById('broadcast-jobs-list').textContent.includes('Ошибки: 1'));
+    await page.clock.runFor(1);await childShows(0);
+    assert.match(await page.locator('[data-batch-operation="'+parentOp+'"]').textContent(),/Ошибки: 1/);
+    assert.equal(reads,1);
     assert.equal(await page.locator('[data-batch-operation="'+parentOp+'"] [data-broadcast-retry]').isDisabled(),true,'An existing child fences a second parent retry after reload');
     assert.equal(await page.locator('#broadcast-journal-channel').inputValue(),'tarot');
     assert.equal(posts,0,'Restoring operation IDs only reads status');
+    sent=1;await page.clock.runFor(2150);await childShows(1);assert.equal(reads,2);
     await page.evaluate(()=>{window.__hidden=true;document.dispatchEvent(new Event('visibilitychange'));});
-    const paused=reads;await page.waitForTimeout(2150);assert.equal(reads,paused);
-    await page.evaluate(()=>{window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));});
-    await page.waitForTimeout(80);assert.ok(reads>paused);
+    const paused=reads;await quiet(2150);assert.equal(reads,paused);
+    sent=2;await page.evaluate(()=>{window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));});
+    await page.clock.runFor(1);await childShows(2);assert.equal(reads,paused+1);
     await page.evaluate(()=>{window.__offline=true;dispatchEvent(new Event('offline'));});
-    const offlineReads=reads;await page.waitForTimeout(2150);assert.equal(reads,offlineReads);
-    await page.evaluate(()=>{window.__offline=false;dispatchEvent(new Event('online'));});
-    await page.waitForTimeout(80);assert.ok(reads>offlineReads);
+    const offlineReads=reads;await quiet(2150);assert.equal(reads,offlineReads);
+    sent=3;await page.evaluate(()=>{window.__offline=false;dispatchEvent(new Event('online'));});
+    await page.clock.runFor(1);await childShows(3);assert.equal(reads,offlineReads+1);
     await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
-    const left=reads;await page.waitForTimeout(2150);assert.equal(reads,left);
+    const left=reads;await quiet(2150);assert.equal(reads,left);
     assert.equal(posts,0);
 """,
     )
