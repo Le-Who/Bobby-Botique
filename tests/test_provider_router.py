@@ -5,6 +5,7 @@ Tests for ProviderRouter and KeyStatusManager.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -185,6 +186,71 @@ async def test_key_race_persists_known_loser_failure_when_sibling_succeeds(dispo
     assert events == [TextDelta("winner answer"), _completion(model, 7)]
     assert status.suspended_keys == {"failed": {"category": category, "error_text": "synthetic known key failure"}}
     assert status.successful_keys == ["winner"]
+
+
+@pytest.mark.asyncio
+async def test_raced_failure_scrubs_credential_before_event_and_health_bounds(monkeypatch):
+    from app.observability import provider_events
+    from app.providers import router as router_module
+
+    key = "opaqueReferenceWithoutCredentialFormat"
+    hashed = hashlib.sha256(key.encode()).hexdigest()
+    model = "gemini-3.5-flash"
+    status = FakeKeyStatusManager()
+    use_case = FakeAgentRequestUseCase(
+        [
+            ({"api_key": key, "key_hash": hashed}, model, None),
+            ({"api_key": "differentFixture", "key_hash": "winner"}, model, None),
+        ],
+        [],
+    )
+    done = asyncio.Event()
+    start_args = []
+    rows = []
+    original = router_module.observe_provider_stream
+
+    def observe(*args, **kwargs):
+        start_args.append(kwargs)
+        return original(*args, **kwargs)
+
+    class Provider:
+        provider_name = "gemini"
+
+        def __init__(self, auth):
+            self.auth = auth
+
+        async def stream(self, request, *, model_name):
+            if self.auth == key:
+                yield StreamFailed(
+                    code=ErrorCode.RATE_LIMIT,
+                    phase=FailurePhase.BEFORE_TEXT,
+                    retry=RetryDisposition.TRY_NEXT_KEY,
+                    key=KeyDisposition.RATE_LIMITED,
+                    diagnostic="retry_after=47s;" + "x" * 170 + key + "after",
+                )
+                done.set()
+            else:
+                await done.wait()
+                yield TextDelta("ok")
+                yield _completion(model_name, 7)
+
+    monkeypatch.setattr(router_module, "observe_provider_stream", observe)
+    monkeypatch.setattr(provider_events, "emit", lambda event, **kwargs: rows.append((event, kwargs)))
+    with (
+        patch("app.agent_use_cases.AgentRequestUseCase", return_value=use_case),
+        patch("app.repos.keys.get_key_status_manager", return_value=status),
+        patch("app.providers.base.get_provider_for_model", side_effect=lambda model, auth: Provider(auth)),
+    ):
+        events = [event async for event in ProviderRouter().stream(_typed_request())]
+    assert events == [TextDelta("ok"), _completion(model, 7)]
+    assert status.successful_keys == ["winner"]
+    assert set(status.suspended_keys) == {hashed}
+    assert status.suspended_keys[hashed]["category"] == "rate_limit"
+    stored = status.suspended_keys[hashed]["error_text"]
+    assert stored.startswith("retry_after=47s;") and key[:8] not in stored and "[redacted]" in stored
+    assert all("api_key" not in kwargs and "key_reference" in kwargs for kwargs in start_args)
+    assert len(start_args) == 2 and start_args[0]["key_reference"] == hashed[:16]
+    assert key[:8] not in repr(rows) and "[redacted]" in repr(rows)
 
 
 def _completion(model: str, total: int) -> StreamCompleted:
@@ -721,7 +787,9 @@ class TestProviderRouter:
             "provider.key_selected",
             "provider.key_answered",
         ]
-        assert [record.key_suffix for record in key_records] == ["ey-1", "ey-1"]  # type: ignore[attr-defined]
+        assert [record.key_suffix for record in key_records] == [None, None]  # type: ignore[attr-defined]
+        expected_fingerprint = hashlib.sha256(b"AIzaTEST-key-1").hexdigest()[:16]
+        assert [getattr(row, "key_fingerprint", None) for row in key_records] == [expected_fingerprint] * 2
         assert all(record.provider == "gemini" for record in key_records)  # type: ignore[attr-defined]
         assert key_records[0].requested_model == "gemini-3.1"  # type: ignore[attr-defined]
         assert key_records[1].actual_model == "gemini-3.1"  # type: ignore[attr-defined]

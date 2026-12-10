@@ -7,8 +7,8 @@ kill can leave a start without a terminal, which means `unknown`.
 
 For OpenRouter, FreeTheAI and Opencode's own adapter error/validation and
 compatibility API events, search `key_fingerprint` (16 hex digits) or `error_id`.
-These events carry no credential suffix. The router attempt/selection events
-and other providers still use their existing contracts.
+These events and the shared chat router attempt/selection events carry no
+credential suffix. Older direct provider APIs retain their existing contracts.
 
 | Events | Owner | Required domain fields | Terminal outcomes / meaning | Privacy |
 | --- | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ and other providers still use their existing contracts.
 | `telegram.message_received`, `telegram.message_edited`, `telegram.inline_query_received`, `telegram.handler_failed`, `telegram.handler_finished` | authenticated handlers/decorators | handler/update kind, admission/auth facts, duration/outcome | handler lifecycle below the update owner; not a second update terminal | authorized chat text is bounded/scrubbed in the protected stream; sensitive commands stay metadata-only |
 | `websocket.session_started`, `websocket.authenticated`, `websocket.session_failed`, `websocket.session_finished` | Mini App WebSocket hooks | endpoint, server request/trace, authenticated actor, duration/outcome | one framework-owned scope and terminal per socket; teardown restores context | no initData/query payload |
 | `http.request_started`, `http.request_finished`, `http.request_failed` | web ingress | method, route, server request ID; status/outcome/duration | HTTP owner terminal and exception evidence | no raw headers/query/body |
-| `provider.key_selected`, `provider.key_answered` | compatibility router | provider, model, `key_suffix`, `key_fingerprint` | selected/answered key evidence | credential suffix + fingerprint |
+| `provider.key_selected`, `provider.key_answered` | compatibility router | provider, model, `key_fingerprint` | selected/answered key evidence | no credential characters |
 | `provider.attempt_started`, `provider.first_text`, `provider.call_failed`, `provider.attempt_failed`, `provider.attempt_finished` | typed chat router | attempt/provider/requested+actual model/key identity; requested/actual OpenAI service tier when known; outcome/duration | `succeeded`, `failed`, `deferred`, `cancelled`; caught adapter exceptions receive an error ID before typed conversion; missing actual tier is not inferred from requested tier | no prompt/body; diagnostic scrubbed |
 | `provider.quota_rejected` | Gemini adapter | model/status/reason, structured-or-unspecified quota evidence, allowlisted metric/id/model/location/limit, retry-after seconds and safe key identity | one metadata diagnostic for a Google HTTP 429; not another attempt terminal and not proof of daily exhaustion | no error body, description, project ID or full credential |
 | `chat.route_selected` | ordinary chat handler | process/model, complexity decision/reason, policy revision and reasoning override | one local route decision before the provider request; no classifier API call | no message, history or private-memory content |
@@ -72,7 +72,7 @@ available request/trace/span/task/execution context from the common envelope.
 Synthetic provider example:
 
 ```json
-{"schema_version":1,"event":"provider.attempt_finished","request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","attempt_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","provider":"gemini","requested_model":"gemini-test","actual_model":"gemini-test","key_suffix":"1234","key_fingerprint":"d55e7c1d4f26d3d8","outcome":"failed","reason_code":"rate_limited","error_id":"cccccccccccccccccccccccccccccccc"}
+{"schema_version":1,"event":"provider.attempt_finished","request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","attempt_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","provider":"gemini","requested_model":"gemini-test","actual_model":"gemini-test","key_suffix":null,"key_fingerprint":"d55e7c1d4f26d3d8","outcome":"failed","reason_code":"rate_limited","error_id":"cccccccccccccccccccccccccccccccc"}
 ```
 
 Retention class for all events is restricted operational. Docker rotation is

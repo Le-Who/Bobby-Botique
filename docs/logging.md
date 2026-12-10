@@ -34,9 +34,10 @@ legacy API request lifecycle carry a SHA-256 prefix (16 hex characters),
 before logging; no request headers, response body, or frame locals accompany
 the structural snapshot. Credential selection still registers an exact-match
 redaction rule in bounded process memory, without emitting a log event. Upstream request IDs on their legacy HTTP errors are
-also represented by a fingerprint. The router's separate attempt/key-selection
-events and older provider APIs may still include the legacy four-character
-suffix. Actor IDs are retained in the protected operational stream; untrusted
+also represented by a fingerprint. The shared chat router also uses fingerprint-only identity for selected,
+answered, first-text, and completion events. A Vertex routing sentinel has no
+credential identity in these events. Older direct provider APIs can still use
+the four-character suffix. Actor IDs are retained in the protected operational stream; untrusted
 client request IDs never replace the server request ID.
 
 Protected operational logs default to `full` content mode. Authorized chat
@@ -155,7 +156,7 @@ error links, and the manifest distinguishes direct from correlated rows.
   `delivery.finished`. A start without a terminal is `unknown` (process loss or
   incomplete capture), not automatically a provider failure.
 - Wrong model/key: compare `requested_model`, `actual_model`, `provider`,
-  `attempt_number`, `race_id`, `key_suffix` and fallback/retry reason.
+  `attempt_number`, `race_id`, `key_fingerprint` and fallback/retry reason.
 - Slow request: compare update duration, semaphore `wait_ms`, provider TTFT and
   duration, DB `pool_wait_ms` versus `query_duration_ms`, then delivery duration.
 - Failure after deploy: group by `release` and `instance_id`; check startup,

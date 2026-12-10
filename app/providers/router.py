@@ -41,7 +41,9 @@ from app.errors import (
     user_friendly_error,
 )
 from app.observability.provider_events import observe_provider_stream
+from app.observability.redaction import provider_key_reference_fields, register_provider_credential, sanitize_event
 from app.observability.request_metrics import observe_generation, record_race_outcome
+from app.observability.schema import Fingerprint
 from app.providers.base import AIResponse, is_freetheai_model, is_openai_model, is_opencode_model
 from app.providers.openrouter import _has_multimodal_content
 from app.providers.stream_tasks import drain_provider_tasks
@@ -75,7 +77,11 @@ def _legacy_health_failure(response_text: str, provider_error: AIResponse | None
     retry_after = extract_retry_after_seconds(source or response_text)
     diagnostic = user_friendly_error(source) if source else response_text
     options = {"retry_after_seconds": retry_after} if source and retry_after is not None else {}
-    return category, diagnostic[:200], options
+    return category, _safe_health_diagnostic(diagnostic), options
+
+
+def _safe_health_diagnostic(value: str) -> str:
+    return str(sanitize_event({"diagnostic": value})["diagnostic"])[:200]
 
 
 class _ReservePhase(Enum):
@@ -223,7 +229,7 @@ def _provider_label(model_name: str | None, use_openrouter: bool | None) -> str:
 
 
 def _log_key_request(
-    api_key: str,
+    key_reference: Fingerprint,
     model_name: str | None,
     use_openrouter: bool | None,
     *,
@@ -231,7 +237,6 @@ def _log_key_request(
     max_attempts: int | None = None,
 ) -> None:
     from app.observability.events import emit
-    from app.observability.redaction import provider_key_fields
 
     provider = _provider_label(model_name, use_openrouter)
     emit(
@@ -241,18 +246,17 @@ def _log_key_request(
         requested_model=model_name,
         attempt_number=attempt,
         max_attempts=max_attempts,
-        **provider_key_fields(provider, api_key),
+        **provider_key_reference_fields(key_reference),
     )
 
 
 def _log_key_answered(
-    api_key: str,
+    key_reference: Fingerprint,
     model_name: str | None,
     use_openrouter: bool | None,
     token_count: int | None,
 ) -> None:
     from app.observability.events import emit
-    from app.observability.redaction import provider_key_fields
 
     provider = _provider_label(model_name, use_openrouter)
     emit(
@@ -261,7 +265,7 @@ def _log_key_answered(
         provider=provider,
         actual_model=model_name,
         token_count=token_count,
-        **provider_key_fields(provider, api_key),
+        **provider_key_reference_fields(key_reference),
     )
 
 
@@ -486,8 +490,9 @@ class ProviderRouter:
                     model_used,
                 )
                 continue
+            reference = register_provider_credential(key_data["api_key"])
             _log_key_request(
-                key_data["api_key"],
+                reference,
                 model_used,
                 use_openrouter,
                 attempt=attempt + 1,
@@ -568,12 +573,11 @@ class ProviderRouter:
                     )
 
                 logging.warning(
-                    "Key %s… failed (category=%s, attempt %d/%d). Error: %s",
+                    "Key %s… failed (category=%s, attempt %d/%d).",
                     key_data["key_hash"][:8],
                     error_category,
                     attempt + 1,
                     max_key_retries,
-                    response_text[:100],
                 )
                 continue
 
@@ -587,7 +591,7 @@ class ProviderRouter:
                 except Exception as e:
                     logging.debug("Non-critical: record_success failed: %s", e)
 
-                _log_key_answered(key_data["api_key"], model_used, use_openrouter, token_count)
+                _log_key_answered(reference, model_used, use_openrouter, token_count)
                 if on_model_used is not None:
                     on_model_used(model_used)
 
@@ -739,8 +743,9 @@ class ProviderRouter:
                     excluded_keys.add(key_hash)
                     key_hash, api_key = replacement["key_hash"], replacement["api_key"]
 
+                reference = register_provider_credential(api_key)
                 _log_key_request(
-                    api_key,
+                    reference,
                     model_name,
                     False,
                     attempt=attempt,
@@ -806,7 +811,7 @@ class ProviderRouter:
                     await status_mgr.record_success(key_hash, model_name)
                 except Exception as exc:
                     logging.debug("Non-critical: planned request record_success failed: %s", exc)
-                _log_key_answered(api_key, model_name, False, token_count)
+                _log_key_answered(reference, model_name, False, token_count)
                 if on_model_used is not None:
                     on_model_used(model_name)
                 return parsed
@@ -1194,7 +1199,7 @@ class ProviderRouter:
                             key_hash,
                             model_name,
                             category,
-                            failure.diagnostic[:200],
+                            _safe_health_diagnostic(failure.diagnostic),
                         )
             except Exception as exc:
                 logging.warning("Failed to apply typed-stream key disposition: %s", exc)
@@ -1405,8 +1410,11 @@ class ProviderRouter:
                             provider=getattr(provider, "provider_name", _provider_label(race_model, None)),
                             requested_model=requested_model,
                             actual_model=race_model,
-                            api_key=key_data["api_key"],
-                            key_hash=key_data["key_hash"],
+                            key_reference=(
+                                None
+                                if key_data["key_hash"] == _VERTEX_KH
+                                else register_provider_credential(key_data["api_key"])
+                            ),
                             attempt_number=attempt_number,
                             max_attempts=attempt_limit,
                             race_id=provider_race_id,
@@ -1976,7 +1984,8 @@ class ProviderRouter:
                 else:
                     continue
 
-            _log_key_request(key_data["api_key"], model_used, use_openrouter)
+            reference = register_provider_credential(key_data["api_key"])
+            _log_key_request(reference, model_used, use_openrouter)
             response_text, token_count = await use_case.get_ai_response(
                 key_data["api_key"],
                 history,
@@ -1998,15 +2007,15 @@ class ProviderRouter:
                     await status_mgr.record_success(key_data["key_hash"], model_used)
                 except Exception as e:
                     logging.debug("Non-critical: record_success failed: %s", e)
-                _log_key_answered(key_data["api_key"], model_used, use_openrouter, token_count)
+                _log_key_answered(reference, model_used, use_openrouter, token_count)
                 if on_model_used is not None:
                     on_model_used(model_used)
                 return response_text, token_count
 
             logging.warning(
-                "Model fallback %s also failed: %s",
+                "Model fallback %s also failed (reason=%s)",
                 fallback_model,
-                (response_text or "")[:100],
+                (extract_error_code(response_text or "") or ErrorCode.GENERIC).value,
             )
 
         return None

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from app.errors import ErrorCode
 from app.observability.events import emit, record_exception
-from app.observability.redaction import provider_key_fields, provider_key_reference_fields
+from app.observability.redaction import provider_key_fields, provider_key_reference_fields, sanitize_event
 from app.observability.schema import ExceptionEvidence, Fingerprint, JsonValue
 from app.providers.stream_types import (
     GenerationEvent,
@@ -64,8 +64,9 @@ def start_provider_attempt(
     provider: str,
     requested_model: str,
     actual_model: str,
-    api_key: str | None,
+    api_key: str | None = None,
     key_hash: str | None = None,
+    key_reference: Fingerprint | None = None,
     attempt_number: int | None = None,
     max_attempts: int | None = None,
     race_id: str | None = None,
@@ -73,7 +74,11 @@ def start_provider_attempt(
     requested_service_tier: str | None = None,
 ) -> ProviderAttempt:
     """Create and log one real provider call attempt."""
-    key_identity = provider_key_fields(provider, api_key, key_hash=key_hash)
+    key_identity = (
+        provider_key_reference_fields(key_reference)
+        if key_reference is not None
+        else provider_key_fields(provider, api_key, key_hash=key_hash)
+    )
     attempt = ProviderAttempt(
         attempt_id=uuid.uuid4().hex,
         started_ns=time.monotonic_ns(),
@@ -223,8 +228,9 @@ async def observe_provider_stream(
     provider: str,
     requested_model: str,
     actual_model: str,
-    api_key: str | None,
+    api_key: str | None = None,
     key_hash: str | None = None,
+    key_reference: Fingerprint | None = None,
     attempt_number: int | None = None,
     max_attempts: int | None = None,
     race_id: str | None = None,
@@ -238,6 +244,7 @@ async def observe_provider_stream(
         actual_model=actual_model,
         api_key=api_key,
         key_hash=key_hash,
+        key_reference=key_reference,
         attempt_number=attempt_number,
         max_attempts=max_attempts,
         race_id=race_id,
@@ -279,7 +286,7 @@ async def observe_provider_stream(
                     outcome=outcome,
                     duration_ms=_duration_ms(attempt),
                     text_emitted=saw_text,
-                    **{**attempt.fields(), **terminal_fields},
+                    **{**attempt.fields(), **sanitize_event(terminal_fields)},
                 )
             yield event
         if not terminal_seen:
@@ -308,7 +315,7 @@ async def observe_provider_stream(
     except Exception as error:
         error_id = record_exception(
             "provider.attempt_failed",
-            error,
+            ExceptionEvidence.capture(error),
             operation="provider.request",
             fields=attempt.fields(),
         )
