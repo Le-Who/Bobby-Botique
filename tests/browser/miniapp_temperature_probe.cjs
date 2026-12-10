@@ -1,0 +1,140 @@
+const assert = require('node:assert/strict');
+module.exports = async function verifyTemperatures(page, cached, {releaseSettings, releasePatch, patchStarted, secondPatchStarted, writes, errors}, scenario) {
+  const group = name => page.locator('#s-'+name);
+  const segment = (name,value) => group(name).locator('[data-val="'+value+'"]');
+  const number = name => page.locator('#s-'+name+'-num');
+  const slider = name => page.locator('#s-'+name+'-slider');
+  const values = () => page.evaluate(() => [settingsData.temperature,settingsData.tts_temperature]);
+  for (const key of ['temp','tts-temp']) {
+    const r = await segment(key,'0.9').boundingBox();
+    await page.mouse.click(r.x+r.width/2, r.y+r.height/2);
+  }
+  assert.deepEqual(errors, [], 'touching a temperature preset before the first settings response must be harmless');
+  for (const key of ['temp','tts-temp']) assert.equal(await segment(key,'0.9').isDisabled(), true);
+  assert.equal(await page.evaluate(() => !!window.saveVisible), false);
+  assert.equal(writes.length, 0);
+  const entitlementChange = scenario === 'temperature_entitlement_change';
+  if (scenario === 'temperature_reselect_saved') Object.assign(cached.d.settings,{temperature:0.2,tts_temperature:0.9});
+  cached.d.model_editable = entitlementChange;
+  if (entitlementChange) cached.d.available_models.push('cached-alternative');
+  await page.evaluate(v=>window.cachedSettingsCallback(null,JSON.stringify(v)),cached);
+  if (scenario === 'temperature_reselect_saved') {
+    assert.deepEqual(await values(),[0.2,0.9]);
+    for (const [key,alternate,reselect] of [['temp','0.9','0.2'],['tts-temp','null','0.9']]) {
+      await segment(key,alternate).click();
+      await segment(key,reselect).click();
+    }
+    releasePatch.resolve();
+    await page.evaluate(()=>window.saveCallback());
+    assert.deepEqual([writes[0].temperature,writes[0].tts_temperature],[0.2,0.9]);
+    releaseSettings.resolve();
+    await page.waitForFunction(()=>availableModels[0] !== 'old-cache-model');
+    assert.deepEqual(await values(),[0.2,0.9]);
+    assert.equal(await page.evaluate(()=>window.saveVisible),false);
+    assert.ok(!Object.hasOwn(writes[0],'model') && !Object.hasOwn(writes[0],'thinking_level'));
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  assert.deepEqual(await values(), [0.7,1]);
+  if (scenario === 'temperature_focused_draft') {
+    await number('temp').fill('1.35');
+    assert.equal(await number('temp').evaluate(el=>document.activeElement === el),true);
+    assert.equal(await page.evaluate(()=>!!window.saveVisible), true);
+    await page.evaluate(()=>{window.firstTemperatureSave=window.saveCallback();});
+    await patchStarted.promise;
+    assert.deepEqual([writes[0].temperature,writes[0].tts_temperature],[1.35,1]);
+    await number('tts-temp').fill('1.65');
+    releaseSettings.resolve();
+    await page.waitForFunction(()=>availableModels[0] !== 'old-cache-model');
+    assert.equal(await number('tts-temp').inputValue(),'1.65');
+    assert.equal(await number('tts-temp').evaluate(el=>document.activeElement === el),true);
+    releasePatch.resolve();
+    await page.evaluate(()=>window.firstTemperatureSave);
+    assert.equal(await page.evaluate(()=>window.saveVisible),true);
+    await number('tts-temp').press('Enter');
+    await secondPatchStarted.promise;
+    assert.deepEqual([writes[1].temperature,writes[1].tts_temperature],[1.35,1.65]);
+    await page.waitForFunction(()=>!window.saveVisible);
+    await number('tts-temp').fill('');
+    await page.evaluate(()=>window.saveCallback());
+    assert.equal(await number('tts-temp').inputValue(),'1');
+    assert.deepEqual([writes[2].temperature,writes[2].tts_temperature],[1.35,1]);
+    assert.ok(writes.every(w => !Object.hasOwn(w,'model') && !Object.hasOwn(w,'thinking_level')));
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  if (scenario === 'temperature_partial_late') {
+    await number('temp').fill('');
+    await number('temp').press('-');
+    assert.equal(await number('temp').evaluate(el=>el.validity.badInput),true);
+    releaseSettings.resolve();
+    await page.waitForFunction(()=>availableModels[0] !== 'old-cache-model');
+    assert.equal(await number('temp').evaluate(el=>el.validity.badInput && document.activeElement===el),true);
+    releasePatch.resolve();
+    await number('temp').press('Enter');
+    await patchStarted.promise;
+    assert.deepEqual([writes[0].temperature,writes[0].tts_temperature],[1,1]);
+    assert.equal(await number('temp').inputValue(),'1');
+    assert.ok(!Object.hasOwn(writes[0],'model') && !Object.hasOwn(writes[0],'thinking_level'));
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  if (entitlementChange) {
+    assert.equal(await page.locator('#setting-model').getAttribute('aria-disabled'), 'false');
+    await page.locator('#setting-model').click();
+    await page.locator('#sheet-models .sheet-row').last().click();
+    assert.equal(await page.evaluate(()=>settingsData.model),'cached-alternative');
+    await segment('temp','0.9').click();
+    await segment('tts-temp','null').click();
+    releaseSettings.resolve();
+    await page.waitForFunction(()=>settingsData.model_editable === false);
+    assert.equal(await page.locator('#setting-model').getAttribute('aria-disabled'), 'true');
+    assert.equal(await page.locator('#setting-thinking').getAttribute('aria-disabled'), 'true');
+    assert.notEqual(await page.evaluate(()=>settingsData.model),'cached-alternative');
+    assert.deepEqual(await values(),[0.9,null]);
+    await segment('temp','0.2').click();
+    releasePatch.resolve();
+    await page.evaluate(()=>window.saveCallback());
+    assert.deepEqual([writes[0].temperature, writes[0].tts_temperature],[0.2,null]);
+    assert.equal(writes.length,1);
+    assert.ok(!Object.hasOwn(writes[0],'model') && !Object.hasOwn(writes[0],'thinking_level'));
+    assert.deepEqual(errors,[]);
+    return;
+  }
+  await number('temp').fill('1.35');
+  await number('temp').press('Tab');
+  assert.deepEqual(await values(), [1.35,1]);
+  await number('tts-temp').fill('3');
+  await number('tts-temp').press('Tab');
+  assert.equal(await slider('tts-temp').inputValue(),'2');
+  await segment('temp','0.2').focus();
+  await segment('temp','0.2').press('Space');
+  assert.deepEqual(await values(), [0.2,2]);
+  await page.evaluate(() => { window.firstTemperatureSave = window.saveCallback(); });
+  await patchStarted.promise;
+  assert.deepEqual([writes[0].temperature, writes[0].tts_temperature], [0.2,2]);
+  await number('tts-temp').fill('');
+  await number('tts-temp').press('Tab');
+  assert.equal(await slider('tts-temp').inputValue(),'1');
+  await number('tts-temp').fill('-1');
+  await number('tts-temp').press('Tab');
+  assert.equal(await slider('tts-temp').inputValue(),'0');
+  await slider('tts-temp').focus();
+  await slider('tts-temp').press('Home');
+  for (let i=0; i<11; i++) await slider('tts-temp').press('ArrowRight');
+  await segment('temp','null').click();
+  releaseSettings.resolve();
+  await page.waitForFunction(() => availableModels.length && availableModels[0] !== 'old-cache-model');
+  assert.deepEqual(await values(), [null,0.55]);
+  assert.equal(await segment('temp','null').getAttribute('aria-pressed'),'true');
+  assert.equal(await number('tts-temp').inputValue(),'0.55');
+  releasePatch.resolve();
+  await page.evaluate(() => window.firstTemperatureSave);
+  assert.equal(await page.evaluate(() => window.saveVisible),true);
+  await page.evaluate(() => window.saveCallback());
+  await secondPatchStarted.promise;
+  assert.deepEqual([writes[1].temperature, writes[1].tts_temperature], [null,0.55]);
+  assert.ok(writes.every(w => !Object.hasOwn(w,'model') && !Object.hasOwn(w,'thinking_level')));
+  assert.equal(await page.evaluate(() => window.saveVisible), false);
+  assert.deepEqual(errors, []);
+};

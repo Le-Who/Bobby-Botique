@@ -41,7 +41,8 @@ function deferred() {
     const settings = { model: 'initial-model', system_prompt: 'Initial saved prompt',
       ltm_enabled: false, search_enabled: false, temperature: 0.7, tts_temperature: 1,
       thinking_level: 'off', voice_id: null };
-    const reasoningScenario = payload.scenario.startsWith('reasoning_');
+    const temperatureScenario = payload.scenario.startsWith('temperature_');
+    const reasoningScenario = payload.scenario.startsWith('reasoning_') || temperatureScenario;
     const readonly = reasoningScenario && payload.scenario !== 'reasoning_gemini';
     if (reasoningScenario) {
       settings.model = readonly ? 'openai-direct/gpt-6-luna' : 'gemini-3.5-flash-lite';
@@ -59,10 +60,10 @@ function deferred() {
           writes.push(request.postDataJSON());
           patchStarted.resolve();
           if (writes.length === 2) secondPatchStarted.resolve();
-          if (payload.scenario.startsWith('settings_')) await releasePatch.promise;
+          if (temperatureScenario || payload.scenario.startsWith('settings_')) await releasePatch.promise;
           return route.fulfill({ json: { ok: true } });
         }
-        if (payload.scenario.startsWith('cloud_server_after_')) await releaseSettings.promise;
+        if (temperatureScenario || payload.scenario.startsWith('cloud_server_after_')) await releaseSettings.promise;
         return route.fulfill({ json: { settings, available_models: [model],
           ...(reasoningScenario ? {thinking_editable:!readonly,model_editable:!readonly,
             effective_reasoning:{effort:readonly ? payload.scenario === 'reasoning_default' ? null : 'none' : 'high', source:readonly ? 'admin' : 'user', model:settings.model}} : {}),
@@ -120,6 +121,10 @@ function deferred() {
     }
     const cached = {d:{settings:{...settings,system_prompt:'Old cached prompt',model:'old-cache-model'},
       available_models:['old-cache-model']},r:{roles:[{id:23,title:'Saved <tutor>',prompt}]},v:{voices:[]}};
+    if (temperatureScenario) {
+      await require('./miniapp_temperature_probe.cjs')(page, cached, {releaseSettings, releasePatch, patchStarted, secondPatchStarted, writes, errors}, payload.scenario);
+      return;
+    }
     if (payload.scenario.startsWith('cloud_server_after_')) {
       await page.evaluate(value=>window.cachedSettingsCallback(null,JSON.stringify(value)),cached);
       await page.locator('#s-roles-wrap .chip').nth(1).click();

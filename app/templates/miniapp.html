@@ -122,7 +122,8 @@ body {
 .toggle input:checked + .toggle-track::after { transform: translateX(20px); }
 
 .segmented { display: flex; background: var(--secondary-bg); border-radius: 8px; padding: 2px; margin: 12px 16px; }
-.segment { flex: 1; text-align: center; padding: 8px 0; font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 6px; color: var(--hint); transition: all .2s; }
+.segment { border: 0; background: transparent; font-family: inherit; flex: 1; text-align: center; padding: 8px 0; font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 6px; color: var(--hint); transition: all .2s; }
+.segment:focus-visible { outline: 2px solid var(--link); }
 .segment.active { background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
 
 .slider-wrap { padding: 0 16px 16px; display: none; animation: slideDown 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -423,28 +424,28 @@ body {
   <div class="section-header">Температура</div>
   <div class="section">
     <div class="segmented" id="s-temp">
-      <div class="segment active" data-val="0.2" onclick="setTempSeg(this)">Точный</div>
-      <div class="segment" data-val="null" onclick="setTempSeg(this)">Баланс</div>
-      <div class="segment" data-val="0.9" onclick="setTempSeg(this)">Творческий</div>
-      <div class="segment" data-val="custom" onclick="setTempSeg(this)">Свой</div>
+      <button type="button" class="segment" data-val="0.2" aria-pressed="false" disabled>Точный</button>
+      <button type="button" class="segment" data-val="null" aria-pressed="false" disabled>Баланс</button>
+      <button type="button" class="segment" data-val="0.9" aria-pressed="false" disabled>Творческий</button>
+      <button type="button" class="segment" data-val="custom" aria-pressed="false" disabled>Свой</button>
     </div>
     <div class="slider-wrap" id="slider-temp-wrap">
-      <input type="range" class="range-slider" id="s-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура" oninput="onSliderInput()">
-      <input type="number" class="slider-val-input" id="s-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры" onchange="onSliderNumChange()">
+      <input type="range" class="range-slider" id="s-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура" disabled>
+      <input type="number" class="slider-val-input" id="s-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры" disabled>
     </div>
   </div>
 
   <div class="section-header">Температура аудио (TTS)</div>
   <div class="section">
     <div class="segmented" id="s-tts-temp">
-      <div class="segment active" data-val="0.2" onclick="setTtsTempSeg(this)">Строгий</div>
-      <div class="segment" data-val="null" onclick="setTtsTempSeg(this)">Авто</div>
-      <div class="segment" data-val="0.9" onclick="setTtsTempSeg(this)">Творческий</div>
-      <div class="segment" data-val="custom" onclick="setTtsTempSeg(this)">Свой</div>
+      <button type="button" class="segment" data-val="0.2" aria-pressed="false" disabled>Строгий</button>
+      <button type="button" class="segment" data-val="null" aria-pressed="false" disabled>Авто</button>
+      <button type="button" class="segment" data-val="0.9" aria-pressed="false" disabled>Творческий</button>
+      <button type="button" class="segment" data-val="custom" aria-pressed="false" disabled>Свой</button>
     </div>
     <div class="slider-wrap" id="slider-tts-temp-wrap">
-      <input type="range" class="range-slider" id="s-tts-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура аудио" oninput="onTtsSliderInput()">
-      <input type="number" class="slider-val-input" id="s-tts-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры аудио" onchange="onTtsSliderNumChange()">
+      <input type="range" class="range-slider" id="s-tts-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура аудио" disabled>
+      <input type="number" class="slider-val-input" id="s-tts-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры аудио" disabled>
     </div>
   </div>
 
@@ -572,6 +573,7 @@ let observer = null;
 let settingsData = null;
 let isDirty = false;
 let settingsRevision = 0;
+const temperatureEditedAt = {};
 let savedSettingsRevision = 0;
 let settingsLoadGeneration = 0;
 let renderedSettingsDraft = null;
@@ -1132,7 +1134,10 @@ async function loadSettings() {
     const changes = {};
     if (settingsData && loadBaseline) {
       for (const [key, value] of Object.entries(settingsDraft())) {
-        if (value !== loadBaseline[key]) changes[key] = value;
+        if (temperatureEditedAt[key] > revision) {
+          changes[key] = value;
+          if (temperatureEditedAt[key] <= savedSettingsRevision) d.settings[key] = value;
+        } else if (value !== loadBaseline[key]) changes[key] = value;
       }
     }
     if (d.model_editable === false) delete changes.model;
@@ -1198,6 +1203,7 @@ function settingsDraft() {
 
 async function saveSettings() {
   if (!settingsData || !isDirty || isSavingSettings) return;
+  chatTemperature.commit(); audioTemperature.commit();
   const revision = settingsRevision;
   const body = settingsDraft();
   isSavingSettings = true;
@@ -1293,95 +1299,67 @@ function setVoice(vid, row) {
   markDirty();
 }
 
-function syncTempControls(val) {
-  const isCustom = val !== null && val !== 0.2 && val !== 0.9;
-  document.querySelectorAll('#s-temp .segment').forEach(s => s.classList.remove('active'));
-  let mapped = isCustom ? 'custom' : (val === null ? 'null' : val.toString());
-  document.querySelector(`#s-temp .segment[data-val="${mapped}"]`).classList.add('active');
-  
-  const w = document.getElementById('slider-temp-wrap');
-  if (isCustom) {
-    w.classList.add('show');
-    document.getElementById('s-temp-slider').value = val;
-    document.getElementById('s-temp-num').value = val;
-  } else {
-    w.classList.remove('show');
-  }
-}
+function syncTempControls(value) { chatTemperature.sync(value); }
+function syncTtsTempControls(value) { audioTemperature.sync(value); }
 
-function setTempSeg(el) {
-  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-  const raw = el.dataset.val;
-  if (raw === 'custom') {
-    settingsData.temperature = parseFloat(document.getElementById('s-temp-slider').value);
-  } else {
-    settingsData.temperature = raw === 'null' ? null : parseFloat(raw);
-  }
-  syncTempControls(settingsData.temperature);
-  markDirty();
+function bindTemperature(id, key) {
+  const group = document.getElementById('s-' + id), wrap = document.getElementById('slider-' + id + '-wrap');
+  const range = document.getElementById('s-' + id + '-slider'), number = document.getElementById('s-' + id + '-num');
+  const buttons = group.querySelectorAll('button[data-val]');
+  let draft = null;
+  const sync = (v, custom = false) => {
+    if (draft !== null) return;
+    const selected = custom ? 'custom' : v == null ? 'null' : v === 0.2 || v === 0.9 ? String(v) : 'custom';
+    for (const btn of buttons) {
+      const active = btn.dataset.val === selected;
+      btn.disabled = false;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    range.disabled = number.disabled = false;
+    wrap.classList.toggle('show', selected === 'custom');
+    if (selected === 'custom') { range.value = v; number.value = v; }
+  };
+  const write = v => { settingsData[key] = v; markDirty(); temperatureEditedAt[key] = settingsRevision; };
+  const stage = () => {
+    if (!settingsData) return;
+    draft = Math.max(0, Math.min(2, Number.isFinite(number.valueAsNumber) ? number.valueAsNumber : 1));
+    range.value = draft;
+    write(draft);
+  };
+  const commit = () => {
+    if (draft === null) return;
+    number.value = draft;
+    draft = null;
+  };
+  group.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-val]');
+    if (!settingsData || !btn || btn.disabled) return;
+    const raw = btn.dataset.val;
+    const value = raw === 'custom' ? Number(range.value) : raw === 'null' ? null : Number(raw);
+    tg.HapticFeedback?.selectionChanged();
+    draft = null;
+    sync(value, raw === 'custom');
+    write(value);
+  });
+  range.addEventListener('input', () => {
+    if (!settingsData) return;
+    const v = Number(range.value);
+    draft = null;
+    number.value = range.value;
+    if ([0.2, 0.5, 0.9, 1, 2].includes(v)) tg.HapticFeedback?.selectionChanged();
+    write(v);
+  });
+  number.addEventListener('input', stage);
+  number.addEventListener('change', commit);
+  number.addEventListener('blur', commit);
+  number.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSettings(); }
+  });
+  return { sync, commit };
 }
-
-function onSliderInput() {
-  const v = document.getElementById('s-temp-slider').value;
-  document.getElementById('s-temp-num').value = v;
-  if (tg.HapticFeedback && (v==0.2 || v==0.5 || v==0.9 || v==1.0 || v==2.0)) tg.HapticFeedback.selectionChanged();
-  settingsData.temperature = parseFloat(v);
-  markDirty();
-}
-function onSliderNumChange() {
-  let v = parseFloat(document.getElementById('s-temp-num').value);
-  if (isNaN(v)) v = 1.0;
-  if (v < 0) v = 0; if (v > 2.0) v = 2.0;
-  document.getElementById('s-temp-num').value = v;
-  document.getElementById('s-temp-slider').value = v;
-  settingsData.temperature = v;
-  markDirty();
-}
-
-function syncTtsTempControls(val) {
-  const isCustom = val !== null && val !== 0.2 && val !== 0.9;
-  document.querySelectorAll('#s-tts-temp .segment').forEach(s => s.classList.remove('active'));
-  let mapped = isCustom ? 'custom' : (val === null ? 'null' : val.toString());
-  document.querySelector(`#s-tts-temp .segment[data-val="${mapped}"]`).classList.add('active');
-  
-  const w = document.getElementById('slider-tts-temp-wrap');
-  if (isCustom) {
-    w.classList.add('show');
-    document.getElementById('s-tts-temp-slider').value = val;
-    document.getElementById('s-tts-temp-num').value = val;
-  } else {
-    w.classList.remove('show');
-  }
-}
-
-function setTtsTempSeg(el) {
-  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-  const raw = el.dataset.val;
-  if (raw === 'custom') {
-    settingsData.tts_temperature = parseFloat(document.getElementById('s-tts-temp-slider').value);
-  } else {
-    settingsData.tts_temperature = raw === 'null' ? null : parseFloat(raw);
-  }
-  syncTtsTempControls(settingsData.tts_temperature);
-  markDirty();
-}
-
-function onTtsSliderInput() {
-  const v = document.getElementById('s-tts-temp-slider').value;
-  document.getElementById('s-tts-temp-num').value = v;
-  if (tg.HapticFeedback && (v==0.2 || v==0.5 || v==0.9 || v==1.0 || v==2.0)) tg.HapticFeedback.selectionChanged();
-  settingsData.tts_temperature = parseFloat(v);
-  markDirty();
-}
-function onTtsSliderNumChange() {
-  let v = parseFloat(document.getElementById('s-tts-temp-num').value);
-  if (isNaN(v)) v = 1.0;
-  if (v < 0) v = 0; if (v > 2.0) v = 2.0;
-  document.getElementById('s-tts-temp-num').value = v;
-  document.getElementById('s-tts-temp-slider').value = v;
-  settingsData.tts_temperature = v;
-  markDirty();
-}
+const chatTemperature = bindTemperature('temp', 'temperature');
+const audioTemperature = bindTemperature('tts-temp', 'tts_temperature');
 
 const resetBtn    = document.getElementById('btn-reset-context');
 const resetFill   = document.getElementById('reset-fill');
