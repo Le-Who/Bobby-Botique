@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from app.natal import city_catalog
@@ -112,6 +114,51 @@ def test_search_cities_falls_back_to_substring_scan_when_prefix_index_has_too_fe
     results = catalog.search("ork", limit=5)
 
     assert [city.geoname_id for city in results] == ["new-york"]
+
+
+@pytest.mark.parametrize("country", [None, "ua", "CA"])
+def test_city_search_top_k_substrings_is_independent_of_candidate_bucket_and_limit(country):
+    """Only Norway rows have the O-initial alias; equal-population city names and IDs still break ties."""
+    rows = [
+        CityRecord(
+            geoname_id=str(i),
+            name=("York" if i % 2 else "Norway") + str(i // 3),
+            country_code="UA" if i % 3 else "CA",
+            admin1_code="",
+            latitude=50,
+            longitude=30,
+            timezone="UTC",
+            population=(i // 4) * 10,
+            alternatenames=() if i % 2 else ("Ohio",),
+        )
+        for i in range(60)
+    ]
+    rows.extend(CityRecord(str(i), "Orwell", cc, "", 50, 30, "UTC", 1) for i, cc in [(60, "CA"), (61, "UA")])
+    catalog = CityCatalog(rows)
+    eligible = [row for row in rows if country is None or row.country_code == country.upper()]
+    expected = sorted(
+        eligible, key=lambda row: (not row.name.startswith("Or"), -row.population, row.name, row.geoname_id)
+    )
+    for limit in (0, 1, 8, 16, 100):
+        assert catalog.search("or", limit, country_code=country) == expected[: max(1, limit)]
+
+
+def test_search_uses_the_same_canonical_duplicate_as_find_by_id(tmp_path):
+    path = tmp_path / "duplicate-overrides.json"
+    location = {"country_code": "DE", "latitude": 1, "longitude": 2, "timezone": "Europe/Berlin"}
+    rows = [
+        {**location, "name": "Norse", "geoname_id": "distinct", "population": 5, "alternatenames": ["Oslo"]},
+        {**location, "name": "York", "geoname_id": "duplicate", "population": 10, "alternatenames": ["Priorborough"]},
+        {**location, "name": "York", "geoname_id": "duplicate", "population": 10, "latitude": 2},
+    ]
+    path.write_text(json.dumps({"cities": rows}), encoding="utf-8")
+    catalog = CityCatalog(load_city_overrides(path))
+
+    canonical = catalog.find_by_id("duplicate")
+    assert canonical is not None and canonical.latitude == 2
+    assert catalog.search("or", 1, "DE") == [canonical]
+    assert catalog.search("or", 8, "DE") == [canonical, catalog.find_by_id("distinct")]
+    assert not catalog.search("Priorborough", country_code="DE")
 
 
 def test_find_city_by_id_returns_packaged_record():

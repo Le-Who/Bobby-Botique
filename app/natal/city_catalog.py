@@ -189,7 +189,7 @@ class CityCatalog:
         )
         self._countries = list(countries)
         self._by_id = {city.geoname_id: city for city in self._cities}
-        self._search_rows = [(city, _city_search_names(city)) for city in self._cities]
+        self._search_rows = [(city, _city_search_names(city)) for city in self._by_id.values()]
         self._city_prefix_index = _build_prefix_index(self._search_rows)
         self._country_search_rows = [
             (
@@ -204,24 +204,29 @@ class CityCatalog:
         ]
 
     def search(self, query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:
+        """Rank exact and prefix matches first; include all substrings that can beat or tie the population cutoff."""
         normalized_query = _normalize_token(query)
         if not normalized_query:
             return []
         normalized_country = country_code.upper() if country_code else None
         scored: list[tuple[int, int, str, str, CityRecord]] = []
-        seen: set[str] = set()
-        for city, names in self.city_candidate_rows(normalized_query, country_code=normalized_country):
-            seen.add(city.geoname_id)
+        candidates = self.city_candidate_rows(normalized_query, country_code=normalized_country)
+        for city, names in candidates:
             _score_city_row(scored, normalized_query, city, names)
-        if len(scored) < max(1, limit):
-            for city, names in self._search_rows:
-                if city.geoname_id in seen:
-                    continue
-                if normalized_country and city.country_code != normalized_country:
-                    continue
-                _score_city_row(scored, normalized_query, city, names)
         scored.sort()
-        return [city for _, _, _, _, city in scored[: max(1, limit)]]
+        limit = max(1, limit)
+        if len(scored) < limit or scored[limit - 1][0] == 2:
+            floor = -scored[limit - 1][1] if len(scored) >= limit else None
+            seen = {city.geoname_id for city, _ in candidates}
+            for city, names in self._search_rows:
+                if (floor is not None and city.population < floor) or (
+                    normalized_country and city.country_code != normalized_country
+                ):
+                    continue
+                if city.geoname_id not in seen and any(normalized_query in name for name in names):
+                    scored.append((2, -city.population, city.name, city.geoname_id, city))
+            scored.sort()
+        return [city for _, _, _, _, city in scored[:limit]]
 
     def city_candidate_rows(
         self,
@@ -379,11 +384,11 @@ def _score_city_row(
     best_score = _match_score(query, names)
     if best_score is None:
         return
-    primary_name = _normalize_token(city.name)
-    if query == primary_name:
-        best_score = -1
-    if city.admin1_name and query == _normalize_token(f"{city.name}, {city.admin1_name}"):
-        best_score = -2
+    if best_score == 0:
+        if city.admin1_name and query == _normalize_token(f"{city.name}, {city.admin1_name}"):
+            best_score = -2
+        elif query == _normalize_token(city.name):
+            best_score = -1
     scored.append((best_score, -city.population, city.name, city.geoname_id, city))
 
 
