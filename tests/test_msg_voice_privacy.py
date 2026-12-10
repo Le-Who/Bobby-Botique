@@ -10,12 +10,10 @@ import pytest
 
 @pytest.fixture
 def voice_input(monkeypatch):
-    state = SimpleNamespace(memory_epoch=52, _has_persisted_chat=True)
-    generation = AsyncMock(return_value=52)
+    generation = AsyncMock(return_value=(52, False))
     download = AsyncMock(return_value=b"ogg")
     asr = AsyncMock(return_value=(None, "conversational", None))
-    monkeypatch.setattr("app.handlers.msg_voice.get_user_chat", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.ensure_chat_generation", generation)
+    monkeypatch.setattr("app.repos.chats.get_voice_capture_origin", generation)
     monkeypatch.setattr("app.handlers.msg_voice.get_file_bytes", download)
     monkeypatch.setattr("app.utils.multimodal_processor.transcribe_voice", asr)
     placeholder = MagicMock(edit_text=AsyncMock())
@@ -71,7 +69,7 @@ async def test_voice_asr_runs_inside_exact_generation_lease(monkeypatch, voice_i
     await process_voice(voice_input)
     assert observed == ["enter", "asr", "exit"]
     assert active is False
-    voice_input.generation.assert_awaited_once_with(123, expected_epoch=52)
+    voice_input.generation.assert_awaited_once_with(123)
     voice_input.download.assert_awaited_once_with(voice_input.context.bot, voice_input.voice_file)
     voice_input.asr.assert_awaited_once_with(b"ogg", mime_type="audio/ogg")
 

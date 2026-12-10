@@ -255,15 +255,19 @@ async def test_admission_owns_lock_while_placeholder_creation_is_suspended(voice
 
 
 @pytest.mark.asyncio
-async def test_ingress_pending_keeps_exact_pre_asr_epoch(monkeypatch, voice_case):
+@pytest.mark.parametrize("memory_enabled", [False, True])
+async def test_ingress_pending_keeps_exact_pre_asr_epoch(monkeypatch, voice_case, memory_enabled):
     from app.handlers import msg_voice
+
+    voice_case.update.effective_chat = SimpleNamespace(type="private")
+    voice_case.chat.ltm_enabled = memory_enabled
 
     async def asr(*args, **kwargs):
         voice_case.chat.memory_epoch = 99
         return "Synthetic transcript", "conversational", None
 
     monkeypatch.setattr(msg_voice, "get_user_chat", AsyncMock(return_value=voice_case.chat))
-    monkeypatch.setattr("app.repos.chats.ensure_chat_generation", AsyncMock(return_value=52))
+    monkeypatch.setattr("app.repos.chats.get_voice_capture_origin", AsyncMock(return_value=(52, memory_enabled)))
     monkeypatch.setattr(msg_voice, "get_file_bytes", AsyncMock(return_value=b"synthetic"))
     monkeypatch.setattr(msg_voice, "_detect_show_and_tell", AsyncMock(return_value=None))
     monkeypatch.setattr(msg_voice, "_should_auto_route", lambda transcript: False)
@@ -273,7 +277,9 @@ async def test_ingress_pending_keeps_exact_pre_asr_epoch(monkeypatch, voice_case
     voice = SimpleNamespace(get_file=AsyncMock(return_value=object()), file_unique_id="synthetic-audio", duration=1)
     voice_case.context.bot = object()
     await msg_voice._process_voice_pipeline(voice_case.message, voice_case.update, voice_case.context, 101, voice, "ru")
-    assert voice_case.context.user_data["voice_pending_10"]["memory_epoch"] == 52
+    pending = voice_case.context.user_data["voice_pending_10"]
+    assert pending["memory_epoch"] == 52
+    assert pending["ltm_epoch"] == (52 if memory_enabled else None)
 
 
 @pytest.mark.asyncio

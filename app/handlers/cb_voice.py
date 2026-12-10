@@ -344,6 +344,7 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
             pending.get("voice_bytes", b""),
             type("FakeVoice", (), {"file_unique_id": pending.get("file_unique_id")})(),
             chat_state=chat_state,
+            ltm_epoch=pending.get("ltm_epoch"),
         )
 
     if context.user_data and query.message:
@@ -423,6 +424,8 @@ async def _handle_confirm(query, context, pending: dict | None, lang: str) -> No
                         chat_state,
                         reply_with_voice=reply_with_voice,
                         user_parts=parts,
+                        capture_text_memory=pending.get("ltm_epoch") is not None
+                        and pending["ltm_epoch"] == chat_state.memory_epoch,
                     )
         except Exception as e:
             logging.error("voice:confirm task failed: %s", e, exc_info=True)
@@ -607,6 +610,7 @@ async def _handle_retranscribe_flash(query, context, pending: dict | None, pendi
                     intent=new_intent,
                     attached_image=pending.get("attached_image"),
                     memory_epoch=pending["memory_epoch"],
+                    ltm_epoch=pending.get("ltm_epoch"),
                     _operation=pending["_operation"],
                 )
 
