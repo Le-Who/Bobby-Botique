@@ -7,17 +7,15 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from app.errors import ErrorCode, user_message_for_error_code
+from app.errors import ErrorCode
 from app.observability.delivery_events import delivery_outcome_fields
 from app.observability.events import emit, record_exception
 from app.observability.request_metrics import current_request
 from app.providers.stream_types import GenerationRequest, StreamCompleted
 from app.response_delivery.cooldown import TelegramWriteCooldown
-from app.response_delivery.coordinator import AIStreamCoordinator
+from app.response_delivery.coordinator import AIStreamCoordinator, finalize_deferral, finalize_failure
 from app.response_delivery.outcomes import (
     CompleteDelivery,
-    DeferredDelivery,
-    FailedDelivery,
     TelegramResponseOutcome,
 )
 from app.response_delivery.presentation import PresentationFacts, TelegramPresentation
@@ -193,34 +191,8 @@ class TelegramResponseDelivery:
             )
         )
         if isinstance(completed, GenerationFailure):
-            displayed = user_message_for_error_code(completed.error_code)
-            receipt = await session.finalize(
-                displayed_text=displayed,
-                title=prepared.long_read_title,
-                actions=prepared.failure_actions,
-            )
-            return FailedDelivery(
-                error_code=completed.error_code,
-                displayed_text=displayed,
-                receipt=receipt,
-            )
-
-        displayed = (
-            "⏳ Уточняется статус запроса. Подтверждения постановки в очередь пока нет."
-            if completed.admission_uncertain
-            else "⏳ Серверы AI временно перегружены. Я отправлю ответ, как только они освободятся."
-        )
-        receipt = await session.finalize(
-            displayed_text=displayed,
-            title=prepared.long_read_title,
-            actions=None if completed.admission_uncertain else prepared.failure_actions,
-        )
-        return DeferredDelivery(
-            task_id=completed.task_id,
-            displayed_text=displayed,
-            receipt=receipt,
-            admission_uncertain=completed.admission_uncertain,
-        )
+            return await finalize_failure(session, prepared, completed.error_code)
+        return await finalize_deferral(session, prepared, completed.task_id, completed.admission_uncertain)
 
     async def _observe(self, mode: str, operation) -> TelegramResponseOutcome:
         started_ns = time.monotonic_ns()
