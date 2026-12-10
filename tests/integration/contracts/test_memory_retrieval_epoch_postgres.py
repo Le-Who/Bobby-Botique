@@ -240,3 +240,42 @@ async def test_canceled_owner_finishes_real_lease_release_before_exit(db_conn, m
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_public_recall_recovers_exact_keyword_after_transient_pg_trgm_probe(db_conn, monkeypatch):
+    """The same online process must find keyword-only facts when PostgreSQL recovers."""
+    epoch, semantic_id = await _seed(db_conn)
+    keyword = "magenta quintuple xylophone"
+    keyword_id = await db_conn.fetchval(
+        """INSERT INTO long_term_memory(user_id,content,source_type,embedding)
+        VALUES($1,$2,'contract',$3::halfvec) RETURNING id""",
+        USER,
+        keyword,
+        str([1, -1] + [0] * 766),  # orthogonal to the uniform query embedding
+    )
+    clock = [100.0]
+    probes = 0
+    original = memory.db_query
+
+    async def observed(sql, params=(), **kwargs):
+        nonlocal probes
+        if "FROM pg_extension" in sql:
+            probes += 1
+            if probes == 1:
+                raise ConnectionError("synthetic catalog timeout")
+        return await original(sql, params, **kwargs)
+
+    async def embedding(*_args, **_kwargs):
+        return EMBEDDING
+
+    monkeypatch.setattr(memory, "_get_embedding", embedding)
+    monkeypatch.setattr(memory, "_trgm_available", None)
+    monkeypatch.setattr(memory, "_trgm_retry_after", float("-inf"), raising=False)
+    monkeypatch.setattr(memory, "monotonic", lambda: clock[0], raising=False)
+    monkeypatch.setattr(memory, "db_query", observed)
+    for at, keyword_found in ((100, False), (101, False), (220, True), (221, True)):
+        clock[0] = at
+        found = {r["id"] for r in await memory.search_memories(USER, keyword, "synthetic-key", expected_epoch=epoch)}
+        assert semantic_id in found
+        assert (keyword_id in found) is keyword_found
+    assert probes == 2

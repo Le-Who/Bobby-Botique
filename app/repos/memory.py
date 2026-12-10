@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from cachetools import TTLCache
@@ -49,6 +50,9 @@ __all__ = [
 ]
 
 _trgm_available: bool | None = None
+_trgm_probe: asyncio.Event | None = None
+_trgm_retry_after = -math.inf
+_TRGM_RETRY_SECONDS = 30
 
 _current_retrieved_edge_ids: ContextVar[tuple[int, tuple[int, ...]] | None] = ContextVar(
     "current_retrieved_edge_ids",
@@ -627,19 +631,21 @@ async def _store_embedded_memory(
 
 
 async def _check_trgm_available() -> bool:
-    """Check (and cache) whether pg_trgm extension is installed."""
-    global _trgm_available
-    if _trgm_available is not None:
-        return _trgm_available
-    try:
-        result = await db_query(
-            "SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'",
-            (),
-        )
-        _trgm_available = bool(result)
-    except Exception:
-        _trgm_available = False
-    return _trgm_available
+    """Cache a definitive schema answer; share one recheck after a transient outage."""
+    global _trgm_available, _trgm_probe, _trgm_retry_after
+    while _trgm_available is None and monotonic() >= _trgm_retry_after:
+        if _trgm_probe is not None:
+            await _trgm_probe.wait()
+            continue
+        done = _trgm_probe = asyncio.Event()
+        try:
+            _trgm_available = bool(await db_query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'", ()))
+        except Exception:
+            _trgm_retry_after = monotonic() + _TRGM_RETRY_SECONDS
+        finally:
+            _trgm_probe = None
+            done.set()
+    return _trgm_available is True
 
 
 async def _is_ltm_read_enabled(user_id: int, expected_epoch: int | None = None) -> bool:
