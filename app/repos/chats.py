@@ -265,7 +265,6 @@ async def _set_chat_role(conn, user_id: int, key: str | None) -> tuple[RoleChang
             return "invalid_prompt", ""
         title, prompt = role["title"], role["prompt"]
 
-    # The account lock protects erasure. Other initializers need not use our advisory lock.
     await conn.execute(
         """INSERT INTO public.chats (user_id, model) SELECT $1, $2
            WHERE NOT EXISTS (SELECT 1 FROM public.chats WHERE user_id=$1)

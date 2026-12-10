@@ -165,7 +165,6 @@ async def _change_role(update: Update, *, clear: bool) -> None:
         await query.answer(f"✅ Роль '{title}' применена.")
         await role_conv_metrics.record_role_application(key)
 
-    # Read the durable view, not an optimistic copy. A rendering failure cannot reverse a confirmed change.
     text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
     await _edit_role_menu(query, text, parse_mode, reply_markup)
 

@@ -147,7 +147,6 @@ async def test_role_change_keeps_a_concurrently_saved_preference(click_role, db_
             )
             pending = asyncio.create_task(click_role(uid, f"role_apply:{KEY}"))
             saw_lock = await wait_for_lock(db_conn, pid)
-            # Normal chat saves lock chats, then also update the owner's non-key fields.
             await writer.execute("UPDATE users SET is_deep_dive=is_deep_dive WHERE user_id=$1", uid)
         answer, edits = await asyncio.wait_for(pending, 5)
     assert saw_lock and "применена" in answer and len(edits) == 1
