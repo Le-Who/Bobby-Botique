@@ -410,6 +410,35 @@ class TestRoleAlternation:
         assert result.retained_history[0]["parts"] == shared
         assert original[-1]["parts"] == ["первый"]
 
+    @pytest.mark.asyncio
+    async def test_precounted_text_uses_the_emitted_role_groups_and_untrimmed_unicode_for_audit(self):
+        import hashlib
+
+        history = [
+            make_msg("user", "   "),
+            make_msg("model", " ёж "),
+            make_msg("model", "🫐"),
+            make_msg("user", "конец"),
+        ]
+        result = self.assembler.assemble(history, " потом ", "роль")
+        assert result.budget.history + result.budget.user_message == await typed_text_cost(result)
+        expected = "роль|user:|model: ёж  🫐|user:конец потом"
+        assert result.audit_hash == hashlib.sha256(expected.encode()).hexdigest()[:12]
+
+    @pytest.mark.asyncio
+    async def test_merging_custom_parts_can_change_source_after_history_was_counted(self):
+        history = [make_msg("user", "а"), make_msg("user", "б")]
+
+        class ReplacingParts(list):
+            def __radd__(self, other):
+                history[1]["parts"] = ["б"]
+                return other + ["добавленный текст " * 41]
+
+        history[1]["parts"] = ReplacingParts(["б"])
+        result = self.assembler.assemble(history, "с", "система")
+        assert result.budget.history + result.budget.user_message == await typed_text_cost(result)
+        assert result.history[0]["parts"][1] == "добавленный текст " * 41
+
     def test_assembled_adjacent_parts_preserve_custom_addition_dispatch(self):
         class LoggedParts(list):
             def __add__(self, other):

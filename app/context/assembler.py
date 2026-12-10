@@ -52,6 +52,10 @@ def _wire_text_cost(parts: Any) -> int:
     return sum(estimate_tokens_cyrillic(text) for text in visible_wire_texts(parts))
 
 
+def _single_plain_text(parts: Any) -> bool:
+    return type(parts) is list and len(parts) == 1 and type(parts[0]) is str
+
+
 def _merge_local_summary(previous: str | None, recent: str) -> str | None:
     if not previous:
         return truncate_to_token_budget(recent, SUMMARY_BUDGET) if recent else None
@@ -123,7 +127,7 @@ class ContextAssembler:
             existing_summary = truncate_to_token_budget(existing_summary, SUMMARY_BUDGET)
             budget.summary = self._summary_token_cost(existing_summary)
 
-        trimmed_history, dropped_msgs, dropped_tokens, was_truncated = self._fit_history(history, budget)
+        trimmed_history, dropped_msgs, dropped_tokens, was_truncated, plain_tokens = self._fit_history(history, budget)
         new_summary = self._create_summary_local(dropped_msgs, existing_summary) if dropped_msgs else existing_summary
         if new_summary and new_summary != existing_summary:
             budget.summary = self._summary_token_cost(new_summary)
@@ -135,7 +139,16 @@ class ContextAssembler:
             user_parts=submitted_parts,
         )
 
-        final_history_tokens, audit_hash = self._measure_prompt(final_history, system_instruction)
+        known_tokens = (
+            plain_tokens + budget.user_message
+            if plain_tokens is not None
+            and existing_summary is None
+            and type(system_instruction) is str
+            and type(user_message) is str
+            and _single_plain_text(submitted_parts)
+            else None
+        )
+        final_history_tokens, audit_hash = self._measure_prompt(final_history, system_instruction, known_tokens)
         budget.history = final_history_tokens - budget.summary - budget.user_message
         dropped_count = len(dropped_msgs)
         llm_scheduled = was_truncated and dropped_tokens >= LLM_SUMMARY_TOKEN_THRESHOLD
@@ -177,13 +190,21 @@ class ContextAssembler:
 
     def _fit_history(
         self, history: list[dict[str, Any]], budget: TokenBudget
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, bool]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, bool, int | None]:
         """Split canonical turns, counting their tokens once before provider role merging."""
         available = budget.available_for_history
-        weights = [_wire_text_cost(message.get("parts", ())) for message in history]
+        weights = []
+        plain = type(history) is list
+        for message in history:
+            parts = message.get("parts", ())
+            if type(message) is dict and type(message.get("role")) is str and _single_plain_text(parts):
+                weights.append(estimate_tokens_cyrillic(parts[0]) if parts[0].strip() else 0)
+            else:
+                plain = False
+                weights.append(_wire_text_cost(parts))
         total = sum(weights)
         if total <= available:
-            return history, [], 0, False
+            return history, [], 0, False, total if plain else None
 
         summary_allowance = SUMMARY_BUDGET + self._summary_token_cost("")
         available = max(0, available - max(0, summary_allowance - budget.summary))
@@ -201,7 +222,7 @@ class ContextAssembler:
             len(history) - start,
             dropped_tokens,
         )
-        return history[start:], history[:start], dropped_tokens, True
+        return history[start:], history[:start], dropped_tokens, True, None
 
     def _create_summary_local(
         self,
@@ -325,13 +346,18 @@ class ContextAssembler:
 
         return fixed
 
-    def _measure_prompt(self, history: list[dict[str, Any]], system_instruction: str) -> tuple[int, str]:
-        """Estimate each visible wire text part; the text-only digest excludes image data."""
+    def _measure_prompt(
+        self, history: list[dict[str, Any]], system_instruction: str, known_tokens: int | None = None
+    ) -> tuple[int, str]:
+        """Always digest the assembled prompt. Reuse token counts only for unchanged built-in text parts."""
         digest = hashlib.sha256(system_instruction.encode("utf-8"))
-        tokens = 0
+        tokens = known_tokens or 0
         for msg in history:
-            texts = tuple(visible_wire_texts(msg.get("parts", ())))
-            tokens += sum(estimate_tokens_cyrillic(text) for text in texts)
+            if known_tokens is None:
+                texts = tuple(visible_wire_texts(msg.get("parts", ())))
+                tokens += sum(estimate_tokens_cyrillic(text) for text in texts)
+            else:
+                texts = filter(str.strip, msg["parts"])
             digest.update(f"|{msg.get('role', '')}:{' '.join(texts)}".encode())
         return tokens, digest.hexdigest()[:12]
 
