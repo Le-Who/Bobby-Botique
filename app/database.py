@@ -45,6 +45,10 @@ class ChatState:
     live_connection_mode: str | None = None
     _original_length: int = 0
     _has_persisted_chat: bool = True
+    _history_owner_id: int | None = None
+    _history_tail_id: int | None = None
+    _default_model_pending: bool = False
+    _legacy_chat_origin: bool = False
 
 
 class DatabaseManager:

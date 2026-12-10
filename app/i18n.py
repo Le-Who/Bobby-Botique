@@ -830,6 +830,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "❌ Сервис ответов временно недоступен. Пожалуйста, попробуйте позже.",
         "en": "❌ The response service is temporarily unavailable. Please try again later.",
     },
+    "error.retry_history_changed": {
+        "ru": "История уже изменилась. Повторный ответ не сохранён.",
+        "en": "The conversation has changed. The retried answer wasn't saved.",
+    },
     "error.retry_failed": {
         "ru": "❌ Произошла ошибка при повторе запроса.",
         "en": "❌ An error occurred while retrying the request.",

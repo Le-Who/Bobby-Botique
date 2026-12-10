@@ -117,7 +117,7 @@ async def scenario(monkeypatch):
         return value
 
     async def save(uid, value, **kwargs):
-        return True
+        return "saved"
 
     saved = AsyncMock(side_effect=save)
     memory = MagicMock()
@@ -137,7 +137,7 @@ async def scenario(monkeypatch):
     )
     monkeypatch.setattr(ai_chat, "update_stage", AsyncMock())
     monkeypatch.setattr(ai_search, "update_stage", AsyncMock())
-    monkeypatch.setattr(ai_chat, "update_user_chat", saved)
+    monkeypatch.setattr(ai_chat, "save_chat_turn", saved)
     monkeypatch.setattr(ai_chat, "_store_memory_in_background", memory)
     monkeypatch.setattr(
         ai_chat, "_resolve_ai_request", AsyncMock(side_effect=AssertionError("legacy Gemini preflight"))
@@ -281,7 +281,7 @@ async def test_partial_chat_retry_failure_keeps_partial_then_success_replaces_on
     await s.click(failed_message)
     assert s.chat.history == [{"role": "user", "parts": [TEXT]}, {"role": "model", "parts": ["New complete answer"]}]
     assert s.memory.call_count == 1
-    assert s.saved.await_args.kwargs["rewrite_history"] is True
+    assert s.saved.await_args.kwargs["input_length"] == 0
 
 
 @pytest.mark.asyncio
@@ -568,7 +568,7 @@ async def test_initial_cancel_after_compaction_retries_the_retained_user_once(sc
     await asyncio.wait_for(s.click(original, callback="retry_last"), 2)
     assert assembly_calls[1] == []
     assert s.chat.history == [{"role": "user", "parts": [TEXT]}, {"role": "model", "parts": ["Complete answer"]}]
-    assert s.saved.await_args.kwargs["rewrite_history"] is True
+    assert s.saved.await_args.kwargs["input_length"] == 0
     assert s.memory.call_count == 1
 
 

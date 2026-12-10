@@ -61,6 +61,7 @@ class RetryRequest:
     text_parts: tuple[str, ...] | None = None
     replayable: bool = True
     source_ref: tuple[int, int] | None = None
+    saved_tail_id: int | None = None
 
     audience: tuple[int | None, int | None] | None = None
     shared_partial: str | None = None
@@ -140,9 +141,14 @@ def begin_request(
     return request
 
 
-def retry_history(request: RetryRequest, history: list) -> list:
+def retry_history(request: RetryRequest, chat_state) -> list:
     """Trim only the exact last logical turn; callers retain the original for rollback."""
+    history = chat_state.history
     start = request.history_start
+    if request.saved_tail_id is not None:
+        if request.saved_tail_id != getattr(chat_state, "_history_tail_id", None) or len(history) < 2:
+            raise StaleRetryRequest("Persisted turn is no longer last")
+        start = len(history) - 2
     if len(history) == start:
         return list(history)
     if start >= len(history) or len(history) > start + 2:
@@ -178,7 +184,7 @@ def legacy_request(user_id: int, text: str, chat_state) -> RetryRequest:
     ):
         request.history_start = len(history) - 2
         try:
-            retry_history(request, history)
+            retry_history(request, chat_state)
         except StaleRetryRequest:
             request.history_start = len(history)
         else:

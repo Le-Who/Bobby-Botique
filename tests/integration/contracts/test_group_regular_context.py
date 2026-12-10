@@ -131,6 +131,16 @@ class Wire(BaseRequest):
     ],
 )
 async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(db_conn, monkeypatch, case):
+    from app.repos.chats import SharedTurnState
+
+    writer = ai_chat.save_chat_turn
+    written = []
+
+    async def observe_writer(uid, snapshot, **kwargs):
+        written.append((uid, isinstance(snapshot, SharedTurnState)))
+        return await writer(uid, snapshot, **kwargs)
+
+    monkeypatch.setattr(ai_chat, "save_chat_turn", observe_writer)
     enabled = not case.endswith("-off")
     for key in ("local-fixture", "fixture"):
         await db_conn.execute(
@@ -382,6 +392,7 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
                     dm = json.dumps(requested[1], ensure_ascii=False)
                     assert all(m in dm for m in markers) and second_text in dm and TEXT not in dm
                     assert await personal_history() == [markers[0], second_text, f"{ANSWER} 2"]
+                assert written == ([(OWNER, False)] if is_private or case == "next-private" else [])
             finally:
                 await app.stop()
     finally:

@@ -81,7 +81,7 @@ def mock_boundaries():
     """Setup external boundaries for AI Chat handler with strict AAA isolation.
 
     We ONLY mock the actual external dependencies:
-    1. The DB persistence layer (update_user_chat)
+    1. The turn persistence boundary (save_chat_turn)
     2. The typed Telegram response-delivery boundary
     3. The model resolution boundary (_resolve_ai_request) to simulate specific provider states
        without doing real DB lookups.
@@ -89,13 +89,14 @@ def mock_boundaries():
     """
 
     with (
-        patch("app.handlers.ai_chat.update_user_chat", new_callable=AsyncMock) as m_update_chat,
+        patch("app.handlers.ai_chat.save_chat_turn", new_callable=AsyncMock) as m_update_chat,
         patch("app.handlers.ai_chat._resolve_ai_request", new_callable=AsyncMock) as m_resolve,
         patch("app.response_delivery.delivery.get_telegram_response_delivery") as get_delivery,
         patch("app.repos.memory.search_memories", new_callable=AsyncMock, return_value=[]),
         patch("app.handlers.ai_chat.update_stage", new_callable=AsyncMock),
         patch("app.metrics.role_conv_metrics.record_summarization", new_callable=AsyncMock),
     ):
+        m_update_chat.return_value = "saved"
         m_resolve.return_value = (
             {"api_key": "k", "key_hash": "h"},
             "gemini-3.1-flash-lite",
@@ -308,6 +309,7 @@ async def test_chat_keeps_private_lease_through_post_stream_side_effects(mock_bo
 
     async def persist_chat(*_args, **_kwargs):
         observed["persist"] = lease_active
+        return "saved"
 
     async def enqueue_voice(**_kwargs):
         observed["voice"] = lease_active
@@ -753,7 +755,7 @@ async def test_successful_async_summary_uses_context_only_compare_and_swap(mock_
         expected_epoch=0,
     )
     assert mock_boundaries["update_chat"].await_count == update_count
-    assert mock_boundaries["update_chat"].await_args.kwargs["rewrite_history"] is True
+    assert mock_boundaries["update_chat"].await_args.kwargs["dropped"] == 1
 
 
 @pytest.mark.asyncio

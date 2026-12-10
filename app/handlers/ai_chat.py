@@ -11,6 +11,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram.error import TelegramError
 
 from app.config import is_gemini_chat_model_id, settings
 from app.database import ChatState
@@ -20,7 +21,8 @@ from app.handlers.chat_logic import classify_resolution
 from app.i18n import detect_language, t
 from app.observability.events import emit
 from app.prompt_registry import get_registry
-from app.repos.chats import SharedTurnState, ensure_chat_generation, get_shared_turn_state, update_user_chat
+from app.repos.chat_turns import save_chat_turn
+from app.repos.chats import SharedTurnState, ensure_chat_generation, get_shared_turn_state
 from app.runtime_settings.lifecycle import runtime_settings_scope
 from app.utils.chat_actions import send_chat_action
 from app.utils.formatting import TelegramFormatter
@@ -446,9 +448,7 @@ async def _handle_regular_chat(
             break
 
     history_before_request = list(chat_state.history)
-    assembly_history = (
-        retry_history(logical_request, chat_state.history) if retry_request is not None else chat_state.history
-    )
+    assembly_history = retry_history(logical_request, chat_state) if retry_request is not None else chat_state.history
     assembled = assembler.assemble(
         history=assembly_history,
         user_message=user_message,
@@ -745,6 +745,7 @@ async def _handle_regular_chat(
             placeholder_message=placeholder_message,
             lang=lang,
             logical_request=logical_request,
+            input_length=len(assembly_history),
             replace_retry_history=retry_request is not None,
             private_turn=private_turn,
         )
@@ -778,6 +779,7 @@ async def _complete_regular_chat_response(
     placeholder_message: Message,
     lang: str,
     logical_request=None,
+    input_length: int,
     replace_retry_history: bool = False,
     private_turn: bool = True,
 ) -> None:
@@ -829,7 +831,14 @@ async def _complete_regular_chat_response(
         if private_turn:
             chat_state.history = history_before_request
             chat_state.context_summary = existing_summary
-            await update_user_chat(user_id, chat_state, expected_epoch=request_epoch)
+            await save_chat_turn(
+                user_id,
+                chat_state,
+                expected_epoch=request_epoch,
+                previous_summary=existing_summary,
+                input_length=len(history_before_request),
+                complete=False,
+            )
         if user_message_id:
             await set_error_reaction(bot, chat_id, user_message_id)
         return
@@ -886,14 +895,26 @@ async def _complete_regular_chat_response(
         if logical_request is not None:
             logical_request.history_start = len(chat_state.history) - 2
         chat_state.token_count = new_token_count
-        await update_user_chat(
+        saved = await save_chat_turn(
             user_id,
             chat_state,
-            rewrite_history=assembled.was_truncated or replace_retry_history,
             expected_epoch=request_epoch,
+            previous_summary=existing_summary,
+            input_length=input_length,
+            dropped=assembled.messages_dropped,
         )
+        if saved in ("stale", "stale_retry"):
+            mark_operation_failed()
+            if logical_request is not None:
+                logical_request.replayable = False
+            if saved == "stale_retry":
+                with suppress(TelegramError):
+                    await placeholder_message.reply_text(t("error.retry_history_changed", lang))
+            return
+        if logical_request is not None:
+            logical_request.saved_tail_id = getattr(chat_state, "_history_tail_id", None)
 
-        if pending_llm_summary is not None:
+        if pending_llm_summary is not None and saved == "saved":
             dropped_messages, expected_local_summary = pending_llm_summary
             summary_epoch = request_epoch
 

@@ -199,7 +199,7 @@ async def request_flow(monkeypatch):
             return_value=SimpleNamespace(explicit=False, models=(chat_state.model,), strategy="legacy", revision=0)
         ),
     )
-    monkeypatch.setattr(ai_chat, "update_user_chat", AsyncMock())
+    monkeypatch.setattr(ai_chat, "save_chat_turn", AsyncMock())
     monkeypatch.setattr("app.repos.memory.bind_retrieved_edges_to_response", lambda *args, **kwargs: None)
     monkeypatch.setattr("app.metrics.metrics_collector.record_api_call", AsyncMock())
     monkeypatch.setattr("app.metrics.metrics_collector.record_request", AsyncMock())

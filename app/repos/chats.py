@@ -64,18 +64,17 @@ SELECT
     c.live_thinking_level,
     c.live_connection_mode{history}
 FROM public.users u
-LEFT JOIN public.chats c ON u.user_id = c.user_id
+LEFT JOIN public.chats c ON u.user_id = c.user_id{join}
 WHERE u.user_id = $1
 """
-_CHAT_METADATA_READ = _CHAT_READ.format(history="")
+_CHAT_METADATA_READ = _CHAT_READ.format(history="", join="")
 _CHAT_HISTORY_READ = _CHAT_READ.format(
-    history=""",
-COALESCE(
-    (SELECT array_agg(ARRAY[role,content] ORDER BY id)
-     FROM public.active_chat_messages
-     WHERE user_id = u.user_id AND c.token_count IS NOT NULL),
-    ARRAY[]::text[]
-) AS messages"""
+    history=", h.tail_id, COALESCE(h.messages, ARRAY[]::text[]) AS messages",
+    join="""
+LEFT JOIN LATERAL (
+    SELECT array_agg(ARRAY[role,content] ORDER BY id) AS messages, max(id) AS tail_id
+    FROM public.active_chat_messages WHERE user_id = u.user_id AND c.token_count IS NOT NULL
+) h ON true""",
 )
 
 
@@ -166,6 +165,11 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
 
             chat_state._original_length = len(chat_state.history)
             chat_state._has_persisted_chat = has_chat
+            if include_history:
+                chat_state._history_owner_id = user_id
+                chat_state._history_tail_id = row_dict.get("tail_id")
+                chat_state._default_model_pending = not has_chat or not row_dict.get("model")
+                chat_state._legacy_chat_origin = not has_chat
 
             return chat_state
         finally:

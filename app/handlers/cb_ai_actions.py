@@ -509,7 +509,7 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer(_BUSY_TOAST)
             return
         if request.kind == "chat":
-            retry_history(request, chat_state.history)
+            retry_history(request, chat_state)
         request.running = True
         await query.answer()
         reply_text = getattr(message, "reply_text", None)

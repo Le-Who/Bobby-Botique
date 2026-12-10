@@ -222,7 +222,7 @@ async def test_happy_path_text_message(run_background_sync):
             new_callable=AsyncMock,
             return_value=fake_chat_state,
         ),
-        patch("app.handlers.ai_chat.update_user_chat", new_callable=AsyncMock) as m_update_chat,
+        patch("app.handlers.ai_chat.save_chat_turn", new_callable=AsyncMock) as m_update_chat,
         patch(
             "app.handlers.ai_chat._resolve_ai_request",
             new_callable=AsyncMock,

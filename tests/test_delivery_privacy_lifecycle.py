@@ -237,6 +237,8 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
         def record(*args, **kwargs):
             assert active_leases == ["ltm:chat"]
             effects.append((name, args, kwargs))
+            if name == "persist":
+                return "saved"
 
         return record
 
@@ -258,7 +260,7 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
     monkeypatch.setattr("app.repos.memory.get_current_retrieved_edge_ids", lambda uid: [42, 43])
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", tracked_lease)
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
-    monkeypatch.setattr(ai_chat, "update_user_chat", AsyncMock(side_effect=side_effect("persist")))
+    monkeypatch.setattr(ai_chat, "save_chat_turn", AsyncMock(side_effect=side_effect("persist")))
     monkeypatch.setattr("app.repos.memory.bind_retrieved_edges_to_response", side_effect("provenance"))
     monkeypatch.setattr(voice_engine, "fire_voice_reply", AsyncMock(side_effect=side_effect("voice")))
     monkeypatch.setattr("app.context.summarizer.schedule_llm_summarization", side_effect("summary"))
@@ -309,7 +311,12 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
             assert effects[0][2] == {"edge_ids": [42, 43]}
             assert effects[1][2]["reply_to_message_id"] == 503
             assert effects[1][2]["expected_epoch"] == 7
-            assert effects[2][2] == {"rewrite_history": True, "expected_epoch": 7}
+            assert effects[2][2] == {
+                "input_length": 2,
+                "dropped": 2,
+                "previous_summary": "durable old summary",
+                "expected_epoch": 7,
+            }
             assert effects[3][2]["dropped_messages"] == original_history
             assert effects[4][2] == {"expected_epoch": 7}
         else:
