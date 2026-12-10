@@ -623,9 +623,9 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     message_id = message.message_id
 
     try:
-        from app.repos.chats import get_user_chat
+        from app.repos.chats import get_voice_reply_settings
 
-        chat_state = await get_user_chat(query.from_user.id)
+        chat_state = await get_voice_reply_settings(query.from_user.id)
         from app.voice_engine import fire_voice_reply, voice_enqueue_feedback
         from app.voice_intent import build_voice_source_key
 

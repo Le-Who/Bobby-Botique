@@ -41,7 +41,7 @@ async def test_ai_callback_answers_once_when_telegram_message_is_unavailable(han
         patch("app.handlers.cb_ai_actions.state") as callback_state,
         patch("app.state.ensure_state_loaded", new_callable=AsyncMock) as load_state,
         patch("app.handlers.cb_ai_actions.get_user_chat", new_callable=AsyncMock) as get_chat,
-        patch("app.repos.chats.get_user_chat", new_callable=AsyncMock) as get_tts_chat,
+        patch("app.repos.chats.get_voice_reply_settings", new_callable=AsyncMock) as get_tts_chat,
         patch("app.handlers.cb_ai_actions._schedule_ai_callback", new_callable=AsyncMock) as schedule,
     ):
         await getattr(cb_ai_actions, handler_name)(Update(1, callback_query=query), MagicMock())

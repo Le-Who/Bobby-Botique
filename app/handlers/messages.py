@@ -807,11 +807,11 @@ async def _handle_request(
                     _bind_request_response(user_id, direct_reply.message_id, chat_id)
                     if reply_with_voice:
                         try:
-                            from app.repos.chats import get_user_chat
+                            from app.repos.chats import get_voice_reply_settings
                             from app.voice_engine import fire_voice_reply
                             from app.voice_intent import build_voice_source_key
 
-                            chat_state = await get_user_chat(user_id)
+                            chat_state = await get_voice_reply_settings(user_id)
                             await fire_voice_reply(
                                 bot=context.bot,
                                 user_id=user_id,

@@ -138,7 +138,7 @@ async def test_read_aloud_button_uses_admin_default_without_user_preference(monk
     monkeypatch.setattr(voice_engine, "_run_gemini_pipeline", synthesize)
     monkeypatch.setattr("app.repos.memory_consent.resolve_current_epoch", AsyncMock(return_value=0))
     monkeypatch.setattr(
-        "app.repos.chats.get_user_chat",
+        "app.repos.chats.get_voice_reply_settings",
         AsyncMock(return_value=SimpleNamespace(voice_id=preference, tts_temperature=None)),
     )
     monkeypatch.setattr("app.utils.audio.crossfade_pcm_chunks", lambda _: b"pcm")
