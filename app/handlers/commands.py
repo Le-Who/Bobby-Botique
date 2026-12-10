@@ -286,6 +286,7 @@ async def new_chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         chat_state.history = []
         chat_state.token_count = 0
         chat_state.system_prompt = None
+        chat_state.context_summary = None
         if not await update_user_chat(user_id, chat_state):
             await update.message.reply_text("❌ Не удалось начать новый чат. Попробуйте снова.")
             return

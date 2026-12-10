@@ -55,6 +55,7 @@ def make_application(wire):
         ("start", commands.start_command),
         ("settings", commands.settings_command),
         ("model", commands.model_command),
+        ("newchat", commands.new_chat_command),
     ):
         app.add_handler(CommandHandler(cmd, callback))
     app.add_handler(CallbackQueryHandler(cb_navigation.model_menu_callback, pattern="^model_menu$"))
@@ -137,3 +138,25 @@ async def test_menus_preserve_every_outgoing_field_without_reading_chat_history(
     assert await db_conn.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", uid) == int(
         profile != "missing"
     )
+
+
+async def test_new_chat_discards_both_history_forms_but_keeps_user_preferences(db_conn):
+    uid = 83232
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", uid)
+    await db_conn.execute(
+        """INSERT INTO chats(user_id,token_count,context_summary,system_prompt,model,search_enabled,ltm_enabled)
+           VALUES($1,31,'previous topic summary','previous role','preferred',true,false)""",
+        uid,
+    )
+    await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','old turn')", uid)
+    wire = MenuWire()
+    async with make_application(wire) as app:
+        await dispatch(app, wire, uid, "newchat")
+    assert any("Новый чат" in data.get("text", "") for endpoint, data in wire.calls if endpoint == "sendMessage")
+    assert tuple(
+        await db_conn.fetchrow(
+            "SELECT token_count,context_summary,system_prompt,model,search_enabled,ltm_enabled FROM chats WHERE user_id=$1",
+            uid,
+        )
+    ) == (0, None, None, "preferred", True, False)
+    assert not await db_conn.fetchval("SELECT EXISTS(SELECT 1 FROM active_chat_messages WHERE user_id=$1)", uid)

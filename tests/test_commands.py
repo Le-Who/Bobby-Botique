@@ -23,6 +23,7 @@ async def test_new_chat_command():
     mock_chat_state.search_enabled = False
     mock_chat_state.model = "gemini-pro"
     mock_chat_state.system_prompt = "Old prompt"
+    mock_chat_state.context_summary = "Previous topic"
     mock_chat_state.history = [{"role": "user", "content": "hello"}]
     mock_chat_state.token_count = 100
 
@@ -48,6 +49,7 @@ async def test_new_chat_command():
         assert mock_chat_state.history == []
         assert mock_chat_state.token_count == 0
         assert mock_chat_state.system_prompt is None
+        assert mock_chat_state.context_summary is None
 
         update.message.reply_text.assert_called_once()
         args, kwargs = update.message.reply_text.call_args
