@@ -610,6 +610,11 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     break
 
     if not response_text or len(response_text.strip()) < 5:
+        await query.answer(
+            "Нет текста для озвучивания."
+            if not (response_text or "").strip()
+            else "Ответ слишком короткий для озвучки."
+        )
         return
 
     response_text = _strip_tts_code_blocks(response_text)
@@ -621,7 +626,7 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         from app.repos.chats import get_user_chat
 
         chat_state = await get_user_chat(query.from_user.id)
-        from app.voice_engine import fire_voice_reply
+        from app.voice_engine import fire_voice_reply, voice_enqueue_feedback
         from app.voice_intent import build_voice_source_key
 
         enqueue_result = await fire_voice_reply(
@@ -634,21 +639,11 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             tts_temperature=chat_state.tts_temperature,
             source_key=build_voice_source_key("tts_button", chat_id, message_id),
         )
-        if enqueue_result.deduped:
-            feedback = "🔊 Озвучка уже в очереди"
-        elif enqueue_result.queued:
-            feedback = "🔊 Генерирую голос..."
-        else:
-            feedback = {
-                "capacity": "⏳ Очередь озвучки заполнена. Попробуйте позже.",
-                "user_capacity": "⏳ Дождитесь завершения вашей очереди озвучки.",
-                "text_too_large": "❌ Текст слишком длинный для озвучки.",
-                "closed": "⏳ Озвучка временно недоступна. Попробуйте позже.",
-            }.get(enqueue_result.reason_code or "", "❌ Озвучка недоступна. Обновите ответ и попробуйте снова.")
-        await query.answer(feedback)
+        feedback = voice_enqueue_feedback(enqueue_result)
     except Exception as e:
         logging.error("TTS reply callback failed: %s", e)
-        await query.answer("❌ Ошибка озвучки")
+        feedback = "Не удалось подтвердить озвучку. Попробуйте позже."
+    await query.answer(feedback)
 
 
 _INTERRUPTION_FOOTERS = (

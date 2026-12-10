@@ -97,6 +97,20 @@ class VoiceEnqueueResult:
     reason_code: str | None = None
 
 
+def voice_enqueue_feedback(result: VoiceEnqueueResult) -> str:
+    if result.deduped:
+        return "🔊 Озвучка уже в очереди"
+    if result.queued:
+        return "🔊 Озвучка в очереди"
+    return {
+        "capacity": "⏳ Очередь озвучки заполнена. Попробуйте позже.",
+        "user_capacity": "⏳ Дождитесь завершения вашей очереди озвучки.",
+        "text_too_large": "❌ Текст слишком длинный для озвучки.",
+        "empty_text": "❌ Нет текста для озвучивания.",
+        "closed": "⏳ Озвучка временно недоступна. Попробуйте позже.",
+    }.get(result.reason_code or "", "❌ Озвучка недоступна. Обновите ответ и попробуйте снова.")
+
+
 @dataclass(frozen=True)
 class VoiceMergeAdmission:
     allowed: bool

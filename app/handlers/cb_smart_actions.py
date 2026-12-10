@@ -238,12 +238,12 @@ async def _route_tts(
     user_id: int,
 ) -> None:
     """Route to TTS — read the bot's response aloud."""
-    try:
-        response_text = msg.text
-        if not response_text:
-            await msg.reply_text("❌ Нет текста для озвучивания.")
-            return
+    response_text = msg.text
+    if not response_text or not response_text.strip():
+        await msg.reply_text("❌ Нет текста для озвучивания.")
+        return
 
+    try:
         _user_id = user_id
         tts_voice = ""
         tts_temperature_val: float | None = None
@@ -254,10 +254,10 @@ async def _route_tts(
             tts_voice = chat_state.voice_id or ""
             tts_temperature_val = chat_state.tts_temperature
 
-        from app.voice_engine import fire_voice_reply
+        from app.voice_engine import fire_voice_reply, voice_enqueue_feedback
         from app.voice_intent import build_voice_source_key
 
-        await fire_voice_reply(
+        result = await fire_voice_reply(
             bot=context.bot,
             user_id=int(_user_id),
             chat_id=msg.chat_id,
@@ -267,10 +267,11 @@ async def _route_tts(
             tts_temperature=tts_temperature_val,
             source_key=build_voice_source_key("smart_tts", msg.chat_id, msg.message_id),
         )
-        await msg.reply_text("🎧 Генерирую аудио...")
+        feedback = voice_enqueue_feedback(result)
     except Exception as e:
         logging.warning("Intent route:tts failed: %s", e)
-        await msg.reply_text("❌ Ошибка при генерации аудио.")
+        feedback = "Не удалось подтвердить озвучку. Попробуйте позже."
+    await msg.reply_text(feedback)
 
 
 async def edit_query_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
