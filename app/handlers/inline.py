@@ -658,6 +658,7 @@ async def handle_chosen_inline_result(update: Update, context: ContextTypes.DEFA
             user_query=user_query,
             tone_id=result_id,
             user_id=user_id,
+            lang=_get_lang(chosen),
         )
     )
 

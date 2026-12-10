@@ -1,4 +1,4 @@
-"""A retry button must have one non-blocking owner in the bot's real PTB registration."""
+"""Exercise inline selections and buttons through the bot's real PTB registration."""
 
 import asyncio
 import json
@@ -33,7 +33,7 @@ class CallbackTransport(BaseRequest):
         if endpoint == "getMe":
             result = {"id": 1, "is_bot": True, "first_name": "Fixture"}
         else:
-            assert endpoint in {"answerCallbackQuery", "editMessageText"}
+            assert endpoint in {"answerCallbackQuery", "answerInlineQuery", "editMessageText"}
             self.calls.append((endpoint, request_data.parameters))
             if endpoint == "answerCallbackQuery":
                 self.acknowledging.set()
@@ -126,3 +126,55 @@ async def test_inline_click_has_one_nonblocking_owner(registered, monkeypatch, a
     else:
         generation.assert_not_called()
         queue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("telegram_lang", "expected", "tone"),
+    [("en-US", "en", "friendly"), ("ru-RU", "ru", "formal"), ("uk-UA", "en", "sarcastic"), (None, "en", "friendly")],
+)
+async def test_selected_tone_uses_the_language_of_its_preview(registered, monkeypatch, telegram_lang, expected, tone):
+    app, wire = registered
+    jobs = []
+    monkeypatch.setattr("app.utils.background_tasks.get_task_manager", lambda: SimpleNamespace(submit=jobs.append))
+    monkeypatch.setattr(inline, "_GEN_PROGRESS_AFTER_S", 0)
+    monkeypatch.setattr(inline, "get_inline_model", AsyncMock(return_value="fixture-model"))
+    monkeypatch.setattr(inline, "get_global_setting", AsyncMock(return_value="off"))
+    monkeypatch.setattr(inline, "store_inline_context", AsyncMock(return_value=False))
+    monkeypatch.setattr(inline, "api_logger", Mock())
+    monkeypatch.setattr(inline, "metrics_collector", AsyncMock())
+
+    async def answer_after_progress(**_):
+        async with asyncio.timeout(3):
+            while not any(endpoint == "editMessageText" for endpoint, _ in wire.calls):
+                await asyncio.sleep(0)
+        return "4", [], "fixture-model"
+
+    generate = AsyncMock(side_effect=answer_after_progress)
+    monkeypatch.setattr(inline, "_generate_inline_answer", generate)
+    user = {"id": 7, "is_bot": False, "first_name": "Fixture"}
+    if telegram_lang is not None:
+        user["language_code"] = telegram_lang
+
+    async def dispatch(kind, **fields):
+        update = Update.de_json({"update_id": 1, kind: {"from": user, "query": "2 + 2", **fields}}, app.bot)
+        await app.process_update(update)
+
+    await dispatch("inline_query", id="choose", offset="")
+    [(method, preview)] = wire.calls
+    assert method == "answerInlineQuery"
+    title = next(card["title"] for card in preview["results"] if card["id"] == tone)
+    assert title == t(f"inline.tone_{tone}", expected)
+    await dispatch("chosen_inline_result", result_id=tone, inline_message_id="selected")
+    [job] = jobs
+    assert len(wire.calls) == 1
+    await job
+
+    assert [ep for ep, _ in wire.calls] == ["answerInlineQuery", "editMessageText", "editMessageText"]
+    progress, final = wire.calls[1][1], wire.calls[2][1]
+    assert progress["inline_message_id"] == final["inline_message_id"] == "selected"
+    assert progress["text"] == t("inline.delayed", expected, bot_name="Fixture")
+    assert final["text"].startswith(f"<b>{title}</b>") and final["text"].endswith("4")
+    assert final["reply_markup"]["inline_keyboard"][0][0]["text"] == t("inline.btn_ask_more", expected)
+    generate.assert_awaited_once()
+    assert t(f"inline.tone_hint_{tone}", expected) in generate.await_args.kwargs["system_instruction"]
+    assert generate.await_args.kwargs["user_id"] == 7
