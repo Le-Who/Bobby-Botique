@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping
 
 from app.observability.redaction import sanitize_event
-from app.observability.schema import JsonValue, serialize_exception
+from app.observability.schema import ExceptionEvidence, JsonValue
 
 type Level = str
 
@@ -60,7 +60,7 @@ def emit(
 
 def record_exception(
     event: str,
-    error: BaseException,
+    error: BaseException | ExceptionEvidence,
     *,
     operation: str,
     level: Level = "error",
@@ -71,13 +71,14 @@ def record_exception(
     numeric_level = _LEVELS.get(level)
     if numeric_level is None:
         raise ValueError(f"Invalid observability level: {level!r}")
+    evidence = ExceptionEvidence.capture(error)
     error_id = uuid.uuid4().hex
     safe_fields = sanitize_event(dict(fields or {}))
     extra: dict[str, JsonValue] = {
         "_event_name": event,
         "operation": operation,
         "error_id": error_id,
-        "_exception_snapshot": serialize_exception(error, include_message=False),
+        "_exception_snapshot": evidence.snapshot,
         **safe_fields,
     }
     try:
@@ -88,7 +89,7 @@ def record_exception(
         pass
     _LOGGER.log(
         numeric_level,
-        f"{type(error).__name__} in {operation}",
+        f"{evidence.kind} in {operation}",
         extra=extra,
         stacklevel=2,
     )

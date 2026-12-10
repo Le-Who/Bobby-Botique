@@ -21,9 +21,11 @@ from PIL import Image
 
 from app.errors import ErrorCode, classify_error_from_exception, classify_error_from_status_code, tag_error
 from app.observability.provider_events import record_provider_exception, record_provider_validation_failure
+from app.observability.schema import ExceptionEvidence
 from app.providers import openrouter as openrouter_provider
 from app.providers.base import AIResponse
 from app.providers.openrouter import OpenRouterProvider
+from app.providers.sse import json_sse_events
 from app.providers.stream_types import (
     FailurePhase,
     FinishReason,
@@ -35,14 +37,12 @@ from app.providers.stream_types import (
     RouteUsed,
     StreamCompleted,
     StreamFailed,
-    TextDelta,
     TokenUsage,
     VisibleTextBuffer,
 )
 from app.providers.typed_payloads import anthropic_messages_payload
 from app.request_context import get_request_id
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
-from app.utils.json_compat import json
 
 
 class OpencodeGoProvider(OpenRouterProvider):
@@ -82,7 +82,7 @@ class OpencodeGoProvider(OpenRouterProvider):
                 provider=self.provider_name,
                 requested_model=request.models[0],
                 actual_model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 validation_code="empty_messages",
             )
             yield StreamFailed(
@@ -125,21 +125,7 @@ class OpencodeGoProvider(OpenRouterProvider):
                 timeout=request.provider_timeout_seconds,
             ) as response:
                 response.raise_for_status()
-                current_event: str | None = None
-                data_lines: list[str] = []
-
-                async def _decode_event():
-                    nonlocal finish_reason, prompt_tokens, completion_tokens, cached_tokens
-                    if not data_lines:
-                        return None
-                    data_str = "\n".join(data_lines).strip()
-                    if not data_str or data_str == "[DONE]":
-                        return None
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        return None
-
+                async for current_event, data in json_sse_events(response.aiter_bytes(), chat_completions=False):
                     event_type = current_event or data.get("type")
                     native_usage = data.get("usage")
                     if not isinstance(native_usage, dict):
@@ -160,7 +146,9 @@ class OpencodeGoProvider(OpenRouterProvider):
                         delta = data.get("delta", {})
                         if isinstance(delta, dict) and delta.get("type") == "text_delta":
                             text = delta.get("text")
-                            return text_buffer.push(text) if isinstance(text, str) else None
+                            if isinstance(text, str) and (visible := text_buffer.push(text)) is not None:
+                                text_emitted = True
+                                yield visible
                     elif event_type == "message_delta":
                         delta = data.get("delta", {})
                         if isinstance(delta, dict) and delta.get("stop_reason"):
@@ -179,51 +167,24 @@ class OpencodeGoProvider(OpenRouterProvider):
                         else:
                             code = ErrorCode.GENERIC
                             key = KeyDisposition.TRANSIENT_FAILURE
-                        return StreamFailed(
+                        yield StreamFailed(
                             code=code,
                             phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT),
                             retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
                             key=(KeyDisposition.UNCHANGED if text_emitted else key),
-                            diagnostic=f"Opencode SSE error: {error_type} {message}"[:500],
+                            diagnostic=f"Opencode SSE error; reason={code.value}",
                             route=route,
                         )
-                    return None
-
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip("\r")
-                    if line == "":
-                        event = await _decode_event()
-                        current_event = None
-                        data_lines = []
-                        if isinstance(event, TextDelta):
-                            text_emitted = True
-                            yield event
-                        elif isinstance(event, StreamFailed):
-                            yield event
-                            return
-                        continue
-                    if line.startswith("event:"):
-                        current_event = line[6:].strip()
-                    elif line.startswith("data:"):
-                        data_lines.append(line[5:].strip())
-
-                if data_lines:
-                    event = await _decode_event()
-                    if isinstance(event, TextDelta):
-                        text_emitted = True
-                        yield event
-                    elif isinstance(event, StreamFailed):
-                        yield event
                         return
 
         except asyncio.CancelledError:
             raise
         except httpx.HTTPStatusError as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
             body_error_type: str | None
@@ -263,10 +224,10 @@ class OpencodeGoProvider(OpenRouterProvider):
             return
         except Exception as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
             yield StreamFailed(
@@ -274,7 +235,7 @@ class OpencodeGoProvider(OpenRouterProvider):
                 phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
                 retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
                 key=(KeyDisposition.UNCHANGED if text_emitted else KeyDisposition.TRANSIENT_FAILURE),
-                diagnostic=f"{type(exc).__name__}: {exc}"[:500].replace(self.api_key, "[redacted]"),
+                diagnostic=self._safe_diagnostic(f"{type(exc).__name__}: {exc}"),
                 route=route,
                 error_id=error_id,
             )
@@ -494,7 +455,7 @@ class OpencodeGoProvider(OpenRouterProvider):
             start_time = openrouter_provider.api_logger.log_request(
                 "opencode",
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 transport="messages",
             )
 
@@ -547,7 +508,7 @@ class OpencodeGoProvider(OpenRouterProvider):
                 )
             except httpx.HTTPError as e:
                 self._record_legacy_error(e, model_name)
-                msg = f"Opencode Messages API error: {e!r}"
+                msg = self._safe_diagnostic(f"Opencode Messages API error: {type(e).__name__}: {e}")
                 logging.error(msg)
                 await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
                 self._log_failure(start_time, model_name, msg, user_id, chat_id)
@@ -570,7 +531,7 @@ class OpencodeGoProvider(OpenRouterProvider):
                         "provider": "opencode",
                         "model": model_name,
                         "response_type": type(response_data).__name__,
-                        "response_fields": sorted(response_data)[:16] if isinstance(response_data, dict) else [],
+                        "response_field_count": len(response_data) if isinstance(response_data, dict) else 0,
                     },
                 )
                 await openrouter_provider.metrics_collector.record_error("opencode_empty_response", msg)
@@ -615,14 +576,15 @@ class OpencodeGoProvider(OpenRouterProvider):
             )
         except Exception as e:
             self._record_legacy_error(e, model_name)
-            logging.error("Opencode Messages API generic error: %s", e, exc_info=True)
-            await openrouter_provider.metrics_collector.record_error("opencode_api", str(e))
-            self._log_failure(start_time, model_name, str(e), user_id, chat_id)
+            msg = self._safe_diagnostic(str(e))
+            logging.error("Opencode Messages API generic error: %s", msg)
+            await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
+            self._log_failure(start_time, model_name, msg, user_id, chat_id)
             return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {e}"),
+                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}"),
                 token_count=0,
                 success=False,
-                error_message=str(e),
+                error_message=msg,
                 provider=self.provider_name,
                 model=model_name,
             )

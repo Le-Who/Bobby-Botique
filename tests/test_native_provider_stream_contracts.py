@@ -79,8 +79,9 @@ class HttpStream:
     def raise_for_status(self):
         self.response.raise_for_status()
 
-    def aiter_lines(self):
-        return self.lines
+    async def aiter_bytes(self):
+        async for line in self.lines:
+            yield (line + "\n").encode()
 
 
 def request_for(model, **kwargs):

@@ -51,6 +51,12 @@ def _register_secret(secret: str) -> None:
             _KNOWN_SECRETS.discard(expired)
 
 
+def register_provider_credential(credential: str) -> Fingerprint:
+    """Register for bounded exact-match scrubbing; never emit an event or retain a request."""
+    _register_secret(credential)
+    return fingerprint(credential.encode("utf-8"))
+
+
 def provider_key_fields(
     provider: str,
     api_key: str | None,
@@ -65,8 +71,7 @@ def provider_key_fields(
             "key_suffix": None,
             "key_fingerprint": None,
         }
-    _register_secret(api_key)
-    canonical = fingerprint(api_key.encode("utf-8"))
+    canonical = register_provider_credential(api_key)
     key_fingerprint = key_hash[:16] if key_hash else canonical
     if len(key_fingerprint) in _FINGERPRINT_LENGTHS["key_fingerprint"] and canonical.startswith(key_fingerprint):
         key_fingerprint = Fingerprint(key_fingerprint)
@@ -75,6 +80,13 @@ def provider_key_fields(
         "key_suffix": api_key[-4:],
         "key_fingerprint": key_fingerprint,
     }
+
+
+def provider_key_reference_fields(reference: Fingerprint) -> dict[str, JsonValue]:
+    """Accept only a canonical digest, not a credential or a user-supplied string."""
+    if not isinstance(reference, Fingerprint) or len(reference) != 16 or not _LOWER_HEX.fullmatch(reference):
+        raise ValueError("Invalid provider key reference")
+    return {"key_present": True, "key_suffix": None, "key_fingerprint": reference}
 
 
 def register_sensitive_credential(kind: str, credential: str | None) -> dict[str, JsonValue]:

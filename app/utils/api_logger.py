@@ -8,8 +8,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from app.observability.redaction import provider_key_fields, sanitize_event
-from app.observability.schema import serialize_exception
+from app.observability.redaction import provider_key_fields, provider_key_reference_fields, sanitize_event
+from app.observability.schema import ExceptionEvidence
 
 _PROTECTED_FIELDS = {
     "schema_version",
@@ -67,11 +67,14 @@ class APILogger:
     def _safe_fields(api: str, fields: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         raw_key = fields.pop("api_key", _MISSING)
         key_hash = fields.pop("key_hash", None)
+        reference = fields.pop("key_reference", _MISSING)
         for protected in _PROTECTED_FIELDS:
             fields.pop(protected, None)
 
         identity: dict[str, Any] = {}
-        if raw_key is not _MISSING:
+        if reference is not _MISSING:
+            identity = provider_key_reference_fields(reference)
+        elif raw_key is not _MISSING:
             identity = provider_key_fields(
                 api,
                 raw_key if isinstance(raw_key, str) else None,
@@ -152,10 +155,10 @@ class APILogger:
     def log_error(
         self,
         api: str,
-        error: Exception,
+        error: Exception | ExceptionEvidence,
         context: dict[str, Any] | None = None,
     ) -> str:
-        """Log one exception with a stable ID and a real traceback tuple."""
+        """Log a detached structural snapshot and a stable error ID."""
         safe_fields, identity = self._safe_fields(api, dict(context or {}))
         error_id = uuid.uuid4().hex
         self.logger.error(
@@ -165,7 +168,7 @@ class APILogger:
                 "operation": "api.request",
                 "api": api,
                 "error_id": error_id,
-                "_exception_snapshot": serialize_exception(error, include_message=False),
+                "_exception_snapshot": ExceptionEvidence.capture(error).snapshot,
                 **safe_fields,
                 **identity,
             },

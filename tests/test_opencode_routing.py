@@ -20,6 +20,7 @@ import pytest
 
 from app import model_selector
 from app.errors import ErrorCode, extract_error_code
+from app.observability.schema import fingerprint
 
 
 class TestIsOpencodeModel:
@@ -72,9 +73,9 @@ class TestOpencodeGoProvider:
         def raise_for_status(self):
             return None
 
-        async def aiter_lines(self):
+        async def aiter_bytes(self):
             for line in self._lines:
-                yield line
+                yield (line + "\n").encode()
 
     def test_url_is_opencode_endpoint(self):
         p = self._make_provider()
@@ -259,7 +260,7 @@ class TestOpencodeGoProvider:
             provider="opencode",
             requested_model="opencode-go/minimax-m2.7",
             actual_model="opencode-go/minimax-m2.7",
-            api_key="test-key-9876",
+            key_reference=fingerprint(b"test-key-9876"),
             validation_code="empty_messages",
         )
         client.stream.assert_not_called()

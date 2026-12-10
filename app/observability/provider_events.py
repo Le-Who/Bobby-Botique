@@ -10,8 +10,8 @@ from dataclasses import dataclass
 
 from app.errors import ErrorCode
 from app.observability.events import emit, record_exception
-from app.observability.redaction import provider_key_fields
-from app.observability.schema import JsonValue
+from app.observability.redaction import provider_key_fields, provider_key_reference_fields
+from app.observability.schema import ExceptionEvidence, Fingerprint, JsonValue
 from app.providers.stream_types import (
     GenerationEvent,
     RouteUsed,
@@ -108,12 +108,13 @@ def _request_fields() -> dict[str, JsonValue]:
 
 
 def record_provider_exception(
-    error: BaseException,
+    error: BaseException | ExceptionEvidence,
     *,
     provider: str,
     model: str,
-    api_key: str | None,
+    api_key: str | None = None,
     key_hash: str | None = None,
+    key_reference: Fingerprint | None = None,
     failure_phase: str,
     **fields: JsonValue,
 ) -> str:
@@ -126,7 +127,11 @@ def record_provider_exception(
             "provider": provider,
             "actual_model": model,
             "failure_phase": failure_phase,
-            **provider_key_fields(provider, api_key, key_hash=key_hash),
+            **(
+                provider_key_reference_fields(key_reference)
+                if key_reference is not None
+                else provider_key_fields(provider, api_key, key_hash=key_hash)
+            ),
             **fields,
         },
     )
@@ -137,7 +142,8 @@ def record_provider_validation_failure(
     provider: str,
     requested_model: str,
     actual_model: str,
-    api_key: str | None,
+    api_key: str | None = None,
+    key_reference: Fingerprint | None = None,
     validation_code: str,
 ) -> None:
     """Record a terminal local-validation result before any HTTP attempt."""
@@ -153,7 +159,11 @@ def record_provider_validation_failure(
         requested_model=requested_model,
         actual_model=actual_model,
         transport_started=False,
-        **provider_key_fields(provider, api_key),
+        **(
+            provider_key_reference_fields(key_reference)
+            if key_reference is not None
+            else provider_key_fields(provider, api_key)
+        ),
     )
 
 

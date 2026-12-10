@@ -12,7 +12,10 @@ from PIL import Image
 from app.errors import ErrorCode, classify_error_from_exception, classify_error_from_status_code, tag_error
 from app.metrics import metrics_collector
 from app.observability.provider_events import record_provider_exception, record_provider_validation_failure
+from app.observability.redaction import register_provider_credential, sanitize_event
+from app.observability.schema import ExceptionEvidence, fingerprint
 from app.providers.base import AIResponse, BaseAIProvider
+from app.providers.sse import json_sse_events
 from app.providers.stream_types import (
     FailurePhase,
     FinishReason,
@@ -32,7 +35,6 @@ from app.providers.typed_payloads import openai_messages
 from app.request_context import get_request_id
 from app.utils.api_logger import api_logger
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
-from app.utils.json_compat import json
 from app.utils.network import NetworkErrorHandler
 
 _openrouter_http_client: httpx.AsyncClient | None = NetworkErrorHandler.create_robust_http_client()
@@ -62,6 +64,15 @@ class OpenRouterProvider(BaseAIProvider):
 
     provider_name = "openrouter"
 
+    def __init__(self, api_key: str):
+        super().__init__(api_key)
+        self._key_reference = register_provider_credential(self.api_key)
+
+    def _safe_diagnostic(self, value: str) -> str:
+        """Remove the selected credential before any diagnostic length bound."""
+        scrubbed = value.replace(self.api_key, "[redacted]")
+        return str(sanitize_event({"diagnostic": scrubbed})["diagnostic"])[:500]
+
     def _provider_kind(self) -> ProviderKind:
         if self.provider_name == "opencode":
             return ProviderKind.OPENCODE
@@ -82,7 +93,7 @@ class OpenRouterProvider(BaseAIProvider):
                 provider=self.provider_name,
                 requested_model=request.models[0],
                 actual_model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 validation_code="empty_messages",
             )
             yield StreamFailed(
@@ -133,18 +144,7 @@ class OpenRouterProvider(BaseAIProvider):
                 timeout=request.provider_timeout_seconds,
             ) as response:
                 response.raise_for_status()
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip()
-                    if not line.startswith("data: "):
-                        continue
-                    data_str = line[6:]
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-
+                async for _, data in json_sse_events(response.aiter_bytes(), chat_completions=True):
                     if "error" in data:
                         error = data["error"]
                         status = error.get("code") if isinstance(error, dict) else None
@@ -201,10 +201,10 @@ class OpenRouterProvider(BaseAIProvider):
             raise
         except httpx.HTTPStatusError as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
             body_error_type: str | None
@@ -264,13 +264,13 @@ class OpenRouterProvider(BaseAIProvider):
             return
         except Exception as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
-            diagnostic = f"{type(exc).__name__}: {exc}"[:500].replace(self.api_key, "[redacted]")
+            diagnostic = self._safe_diagnostic(f"{type(exc).__name__}: {exc}")
             yield StreamFailed(
                 code=classify_error_from_exception(exc),
                 phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
@@ -380,7 +380,7 @@ class OpenRouterProvider(BaseAIProvider):
             start_time = api_logger.log_request(
                 self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 transport="chat_completions",
             )
 
@@ -446,7 +446,7 @@ class OpenRouterProvider(BaseAIProvider):
                 )
             except (APIError, httpx.HTTPError) as e:
                 self._record_legacy_error(e, model_name)
-                msg = f"OpenRouter API error: {e!r}"
+                msg = self._safe_diagnostic(f"OpenRouter API error: {type(e).__name__}: {e}")
                 logging.error(msg)
                 await metrics_collector.record_error("openrouter_api", msg)
                 self._log_failure(start_time, model_name, msg, user_id, chat_id)
@@ -527,14 +527,15 @@ class OpenRouterProvider(BaseAIProvider):
 
         except (APIError, httpx.HTTPError) as e:
             self._record_legacy_error(e, model_name)
-            logging.error("OpenRouter API generic error: %s", e, exc_info=True)
-            await metrics_collector.record_error("openrouter_api", str(e))
-            self._log_failure(start_time, model_name, str(e), user_id, chat_id)
+            msg = self._safe_diagnostic(str(e))
+            logging.error("OpenRouter API generic error: %s", msg)
+            await metrics_collector.record_error("openrouter_api", msg)
+            self._log_failure(start_time, model_name, msg, user_id, chat_id)
             return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {e}"),
+                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}"),
                 token_count=0,
                 success=False,
-                error_message=str(e),
+                error_message=msg,
                 provider=self.provider_name,
                 model=model_name,
             )
@@ -634,6 +635,7 @@ class OpenRouterProvider(BaseAIProvider):
         chat_id,
     ) -> AIResponse:
         error_id = self._record_legacy_error(e, model)
+        request_id = e.response.headers.get("x-request-id")
         msg = f"OpenRouter API HTTP error: {e.response.status_code}"
         logging.error(
             "OpenRouter API HTTP error",
@@ -643,7 +645,7 @@ class OpenRouterProvider(BaseAIProvider):
                 "model": model,
                 "status_code": e.response.status_code,
                 "response_chars": len(e.response.text),
-                "provider_request_id": e.response.headers.get("x-request-id"),
+                "provider_request_id_fingerprint": fingerprint(request_id.encode("utf-8")) if request_id else None,
                 "error_id": error_id,
             },
         )
@@ -665,9 +667,9 @@ class OpenRouterProvider(BaseAIProvider):
     def _record_legacy_error(self, error: Exception, model: str) -> str:
         return api_logger.log_error(
             self.provider_name,
-            error,
+            ExceptionEvidence.capture(error),
             context={
-                "api_key": self.api_key,
+                "key_reference": self._key_reference,
                 "model": model,
                 "failure_phase": "request",
             },

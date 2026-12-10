@@ -21,17 +21,22 @@ messages or frame locals.
 
 ```text
 Telegram/HTTP ingress (request_id + trace_id)
-  ├─ provider attempt(s) (attempt_id, race_id, model, key suffix)
+  ├─ provider attempt(s) (attempt_id, race_id, model, key fingerprint)
   ├─ delivery (delivery_id, semantic outcome, upstream error_id)
   └─ deferred/background job (task_id + execution_id)
        └─ database/cache/memory operations
 ```
 
-`key_suffix` is the last four characters of every actually selected provider
-credential, and is deliberately present on request-start and terminal/error
-events. `key_fingerprint` is a non-reversible bounded correlation value. Full
-credentials are always removed, including from exception strings and nested
-extras. Actor IDs are retained in the protected operational stream; untrusted
+Use `key_fingerprint` to search credential-related events without entering a credential.
+OpenRouter, FreeTheAI and Opencode adapter validation/exception events and their
+legacy API request lifecycle carry a SHA-256 prefix (16 hex characters),
+`key_present=true`, and `key_suffix=null`. Their HTTP exceptions are detached
+before logging; no request headers, response body, or frame locals accompany
+the structural snapshot. Credential selection still registers an exact-match
+redaction rule in bounded process memory, without emitting a log event. Upstream request IDs on their legacy HTTP errors are
+also represented by a fingerprint. The router's separate attempt/key-selection
+events and older provider APIs may still include the legacy four-character
+suffix. Actor IDs are retained in the protected operational stream; untrusted
 client request IDs never replace the server request ID.
 
 Protected operational logs default to `full` content mode. Authorized chat
@@ -140,7 +145,7 @@ and contains `events.ndjson`, `incident.md` and
 `manifest.json` with checksums, selection/redaction flags and integrity findings.
 Identifiers are pseudonymized and content hidden by default. `--include-identifiers`
 and `--include-content` relax those two presentation filters; credential
-scrubbing is never disabled. `key_suffix` remains visible in all modes. Selection
+scrubbing is never disabled. Legacy events that emit a `key_suffix` retain it in all modes. Selection
 performs a bounded transitive closure over trace/span/request/task/attempt/delivery/
 error links, and the manifest distinguishes direct from correlated rows.
 

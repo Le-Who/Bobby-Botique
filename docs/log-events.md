@@ -5,6 +5,11 @@ contracts. Optional fields may be added without changing `schema_version`.
 Owners emit exactly one semantic terminal for controlled completion; a process
 kill can leave a start without a terminal, which means `unknown`.
 
+For OpenRouter, FreeTheAI and Opencode's own adapter error/validation and
+compatibility API events, search `key_fingerprint` (16 hex digits) or `error_id`.
+These events carry no credential suffix. The router attempt/selection events
+and other providers still use their existing contracts.
+
 | Events | Owner | Required domain fields | Terminal outcomes / meaning | Privacy |
 | --- | --- | --- | --- | --- |
 | `logging.configured`, `logging.invalid_configuration`, `logging.configuration_conflict` | logging bootstrap | queue limits or invalid/conflicting parameter names | startup configuration evidence | metadata |

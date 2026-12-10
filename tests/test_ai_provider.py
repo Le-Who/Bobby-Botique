@@ -11,6 +11,7 @@ import pytest
 
 from app.circuit_breaker import CircuitBreaker
 from app.errors import ErrorCode, extract_error_code
+from app.observability.schema import fingerprint
 from app.providers import (
     AIResponse,
     BaseAIProvider,
@@ -468,10 +469,13 @@ class TestProviders:
             def raise_for_status(self):
                 return None
 
-            async def aiter_lines(self):
-                yield 'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}'
-                yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'
-                yield "data: [DONE]"
+            async def aiter_bytes(self):
+                yield ('data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}' + "\n").encode()
+                yield (
+                    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'
+                    + "\n"
+                ).encode()
+                yield ("data: [DONE]" + "\n").encode()
 
         request = GenerationRequest(
             models=("openai/gpt-4o",),
@@ -522,7 +526,7 @@ class TestProviders:
             provider="openrouter",
             requested_model="openai/gpt-4o",
             actual_model="openai/gpt-4o",
-            api_key="test-key-9876",
+            key_reference=fingerprint(b"test-key-9876"),
             validation_code="empty_messages",
         )
         client.stream.assert_not_called()
