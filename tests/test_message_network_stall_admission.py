@@ -207,8 +207,8 @@ async def network_flow(monkeypatch):
         owner = asyncio.create_task(messages.handle_request(update, context))
         owners.append(owner)
         if kind == "text":
-            await checkpoint_until(lambda: uid in debounce._debounce_slots, owner)
-            debounce._debounce_slots[uid].ready_event.set()
+            await checkpoint_until(lambda: (uid, uid, None) in debounce._debounce_slots, owner)
+            debounce._debounce_slots[uid, uid, None].ready_event.set()
         return owner
 
     async def start(index=1, **kwargs):

@@ -184,7 +184,7 @@ class DebounceResult:
 
 
 class _DebounceSlot:
-    """Per-user accumulator."""
+    """One sender’s burst in one Telegram chat/topic."""
 
     __slots__ = ("entries", "first_ts", "timer_task", "ready_event", "is_forward_burst")
 
@@ -196,7 +196,12 @@ class _DebounceSlot:
         self.is_forward_burst: bool = entry.is_forwarded
 
 
-_debounce_slots: dict[int, _DebounceSlot] = {}
+type _BatchAudience = tuple[int, int, int | None]
+_debounce_slots: dict[_BatchAudience, _DebounceSlot] = {}
+
+
+def _batch_audience(user_id: int, message: Message) -> _BatchAudience:
+    return user_id, message.chat_id, getattr(message, "message_thread_id", None)
 
 
 @dataclass
@@ -542,16 +547,6 @@ async def _retire_speech_notices(notices: list[Message], *, cancellation: asynci
         raise cancellation
 
 
-def has_open_slot(user_id: int) -> bool:
-    """Return True when user_id has an active debounce window that hasn't fired yet.
-
-    Used by msg_media.py to check if a forwarded photo should be merged into the
-    current text debounce slot instead of processed independently.
-    """
-    slot = _debounce_slots.get(user_id)
-    return slot is not None and not slot.ready_event.is_set()
-
-
 async def inject_forwarded_photo(user_id: int, message: Message, *, bot=None) -> bool:
     """Inject a forwarded photo Message into an existing open debounce slot.
 
@@ -565,7 +560,7 @@ async def inject_forwarded_photo(user_id: int, message: Message, *, bot=None) ->
         True  → photo was injected (caller in msg_media.py should return early).
         False → no open slot; caller should process photo normally.
     """
-    slot = _debounce_slots.get(user_id)
+    slot = _debounce_slots.get(_batch_audience(user_id, message))
     if slot is None or slot.ready_event.is_set():
         return False
 
@@ -600,7 +595,8 @@ async def debounce_message(
             user_id, message, bot=bot, speech_epoch=speech_epoch, load_speech_epoch=load_speech_epoch
         )
     entry = await _build_entry(message, bot=bot)
-    slot = _debounce_slots.get(user_id)
+    audience = _batch_audience(user_id, message)
+    slot = _debounce_slots.get(audience)
 
     async def _timer(wait_time: float) -> None:
         await asyncio.sleep(wait_time)
@@ -627,7 +623,7 @@ async def debounce_message(
         return None
 
     slot = _DebounceSlot(entry)
-    _debounce_slots[user_id] = slot
+    _debounce_slots[audience] = slot
 
     current_timeout = _FORWARD_WINDOW_S if entry.is_forwarded else _DEFAULT_WINDOW_S
     slot.timer_task = asyncio.create_task(_timer(current_timeout))
@@ -643,7 +639,7 @@ async def debounce_message(
         cancellation = error
         raise
     finally:
-        await _release_slot(user_id, slot, cancel_stt=not completed, cancellation=cancellation)
+        await _release_slot(audience, slot, cancel_stt=not completed, cancellation=cancellation)
 
     if len(slot.entries) > 1:
         logger.info(
@@ -658,15 +654,15 @@ async def debounce_message(
 
 
 async def _release_slot(
-    user_id: int,
+    audience: _BatchAudience,
     slot: _DebounceSlot,
     *,
     cancel_stt: bool,
     cancellation: asyncio.CancelledError | None = None,
 ) -> None:
     """Release only this owner's slot and await its cancelled child work."""
-    if _debounce_slots.get(user_id) is slot:
-        _debounce_slots.pop(user_id, None)
+    if _debounce_slots.get(audience) is slot:
+        _debounce_slots.pop(audience, None)
     tasks = [slot.timer_task] if slot.timer_task is not None else []
     if cancel_stt:
         for entry in slot.entries:
