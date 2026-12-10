@@ -271,17 +271,18 @@ class AliasCommandFilter(filters.MessageFilter):
         if not is_published_snapshot(snapshot):
             return None
         if snapshot is not self._snapshot:
-            index: dict[str, bool] | None = {}
+            index: dict[str, bool] = {}
             for row in self.rows:
                 values = snapshot.values.get(PREFIX + row["id"])
                 if values is None:
                     continue
                 if type(values) is not tuple or not all(type(value) is str for value in values):
-                    index = None
+                    self._by_alias = None
                     break
                 for value in values:
                     index.setdefault(value, not row["text_patterns"])
-            self._by_alias = index
+            else:
+                self._by_alias = index
             self._snapshot = snapshot
         return self._by_alias
 
