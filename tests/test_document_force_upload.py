@@ -46,7 +46,10 @@ def flow(monkeypatch, tmp_path):
         edit_message_text=AsyncMock(),
     )
     context = SimpleNamespace(user_data={}, bot=SimpleNamespace(local_mode=False))
-    update = SimpleNamespace(effective_user=SimpleNamespace(id=101), message=message)
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=101), effective_chat=SimpleNamespace(id=101, type="private"), message=message
+    )
+    monkeypatch.setattr("app.repos.memory_consent.resolve_current_epoch", AsyncMock(return_value=None))
     monkeypatch.setattr(msg_document, "process_uploaded_document", process)
     monkeypatch.setattr(state, "_schedule_persist", lambda _state: None)
     from app.document_processor import document_processor
@@ -193,7 +196,7 @@ async def test_documents_entrypoints_clear_confirmed_force_intent(flow, monkeypa
     if entrypoint == "command":
         monkeypatch.setattr(decorators, "is_authorized", AsyncMock(return_value=True))
         flow.update.callback_query = None
-        flow.update.effective_chat = SimpleNamespace(id=101)
+        flow.update.effective_chat = SimpleNamespace(id=101, type="private")
         flow.update.message.text = "/documents"
         await commands.documents_command(flow.update, flow.context)
     else:

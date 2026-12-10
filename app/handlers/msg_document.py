@@ -157,6 +157,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text(t("doc.unsupported_format", ext=file_ext))
         return
 
+    from app.repos.memory_consent import resolve_current_epoch
+
+    private = update.effective_chat is not None and update.effective_chat.type == "private"
+    _memory_epoch = await resolve_current_epoch(user_id, require_ltm=True) if private else None
     processing_msg = await message.reply_text(t("doc.processing"))
 
     try:
@@ -285,10 +289,6 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         set_document_mode(user_id, True)
 
         doc_content = result.get("content", "")
-        chat_state = await get_user_chat(user_id)
-        from app.repos.memory_consent import capture_epoch
-
-        _memory_epoch = capture_epoch(chat_state)
         if doc_content and len(doc_content) > 100 and _memory_epoch is not None:
             from app.repos.memory_autosave import submit_memory_task
 
