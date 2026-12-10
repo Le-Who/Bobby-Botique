@@ -74,7 +74,7 @@ async def test_speech_during_a_reply_waits_for_provider_idle_instead_of_being_di
     with (
         patch("app.web_miniapp._resolve_live_transport", AsyncMock(return_value=(client, model, object(), None, None))),
         patch("app.games.crocodile_flags.is_live_audio_enabled", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=None)),
+        patch("app.repos.chats.get_live_session_settings", AsyncMock(return_value=None)),
         patch("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock()),
     ):
         task = asyncio.create_task(_handle_live_session(socket, 777, {}, "", transport_mode="standard"))
@@ -190,7 +190,7 @@ async def test_automatic_audio_receives_two_turns_and_same_event_session_metadat
             AsyncMock(return_value=(client, "gemini-3.8-live", object(), None, None)),
         ),
         patch("app.games.crocodile_flags.is_live_audio_enabled", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=None)),
+        patch("app.repos.chats.get_live_session_settings", AsyncMock(return_value=None)),
         patch("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock()),
     ):
         task = asyncio.create_task(_handle_live_session(socket, 777, {}, "", transport_mode="standard"))

@@ -3115,18 +3115,7 @@ async def _handle_live_session(
 
     from app.games.crocodile_flags import is_live_audio_enabled
     from app.live_audio_pacing import LiveAudioPacer
-    from app.repos.chats import get_user_chat
-
-    session_resumption_token: str | None = None
-    chat_state = await get_user_chat(user_id)
-    live_voice_name = _resolve_live_voice_name(chat_state)
-    live_thinking_level = _resolve_live_thinking_level(chat_state)
-    system_instruction = _build_live_system_instruction(
-        chat_state,
-        user_first_name=user_first_name,
-        user_language=user_language,
-        transport_mode=transport_mode,
-    )
+    from app.repos.chats import get_live_session_settings
 
     if not await is_live_audio_enabled():
         await _send_live_fatal(
@@ -3135,6 +3124,17 @@ async def _handle_live_session(
             message="Голосовой режим временно отключён администратором. Продолжите текстом.",
         )
         return
+
+    session_resumption_token: str | None = None
+    chat_state = await get_live_session_settings(user_id)
+    live_voice_name = _resolve_live_voice_name(chat_state)
+    live_thinking_level = _resolve_live_thinking_level(chat_state)
+    system_instruction = _build_live_system_instruction(
+        chat_state,
+        user_first_name=user_first_name,
+        user_language=user_language,
+        transport_mode=transport_mode,
+    )
 
     client, model_name, live_config, failure_reason, failure_detail = await _resolve_live_transport(
         transport_mode=transport_mode,

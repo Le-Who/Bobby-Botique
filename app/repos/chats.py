@@ -300,15 +300,24 @@ async def _set_chat_role(conn, user_id: int, key: str | None) -> tuple[RoleChang
 @timed_operation("get_chat_settings")
 async def get_chat_settings(user_id: int, *, live_only: bool = False) -> ChatStateRow:
     """Read the ordinary or Live Mini App settings without loading history."""
-    if not db_manager.is_connected:
-        await reconnect_database()
-
     columns = (
         "c.live_voice_name, c.live_thinking_level, c.live_connection_mode"
         if live_only
         else "c.model, c.system_prompt, c.thinking_level, c.search_enabled, "
         "c.ltm_enabled, c.temperature, c.voice_id, c.tts_temperature"
     )
+    return await _read_chat_settings(user_id, columns)
+
+
+@timed_operation("get_live_session_settings")
+async def get_live_session_settings(user_id: int) -> ChatStateRow:
+    """Read the microphone session's instruction and preferences, not its text transcript."""
+    return await _read_chat_settings(user_id, "c.system_prompt, c.live_voice_name, c.live_thinking_level")
+
+
+async def _read_chat_settings(user_id: int, columns: str) -> ChatStateRow:
+    if not db_manager.is_connected:
+        await reconnect_database()
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(user_id, False, conn=conn)
         try:
