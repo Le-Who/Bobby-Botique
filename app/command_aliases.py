@@ -8,7 +8,7 @@ from telegram.ext import CommandHandler, ConversationHandler, MessageHandler, fi
 
 from app.command_inventory import registered_commands
 from app.runtime_settings.lifecycle import current_operation_snapshot
-from app.runtime_settings.store import SettingsSnapshot
+from app.runtime_settings.store import SettingsSnapshot, is_published_snapshot
 
 PREFIX = "command_aliases:"
 MAX_ALIASES = 40
@@ -261,14 +261,43 @@ class AliasCommandFilter(filters.MessageFilter):
     def __init__(self, rows: list[dict[str, Any]]):
         super().__init__(name="filters.COMMAND")
         self.rows = rows
+        self._snapshot: SettingsSnapshot | None = None
+        self._by_alias: dict[str, bool] | None = None
+
+    def _published_aliases(self) -> dict[str, bool] | None:
+        snapshot = current_operation_snapshot()
+        if snapshot is None:
+            return {}
+        if not is_published_snapshot(snapshot):
+            return None
+        if snapshot is not self._snapshot:
+            index: dict[str, bool] | None = {}
+            for row in self.rows:
+                values = snapshot.values.get(PREFIX + row["id"])
+                if values is None:
+                    continue
+                if type(values) is not tuple or not all(type(value) is str for value in values):
+                    index = None
+                    break
+                for value in values:
+                    index.setdefault(value, not row["text_patterns"])
+            self._by_alias = index
+            self._snapshot = snapshot
+        return self._by_alias
 
     def filter(self, message: Message) -> bool:
         if filters.COMMAND.filter(message):
             return True
+        index = self._published_aliases()
+        if index is not None and not index:
+            return False
         parsed = alias_message_input(message, check_mention=False)
         if parsed is None:
             return False
         alias, _ = parsed
+        if index is not None:
+            plain = index.get(alias)
+            return plain is not None and (alias.startswith("/") or (plain and message.chat.type == "private"))
         for row in self.rows:
             aliases = _override(row["id"])
             if aliases is not None and alias in aliases:
@@ -276,14 +305,14 @@ class AliasCommandFilter(filters.MessageFilter):
         return False
 
 
-def _alias_filter(value: Any, rows: list[dict[str, Any]]) -> Any:
+def _alias_filter(value: Any, rows: list[dict[str, Any]], command: AliasCommandFilter) -> Any:
     if isinstance(value, (AliasRegex, AliasCommandFilter)):
         return value
     if value is filters.COMMAND:
-        return AliasCommandFilter(rows)
+        return command
     inverted = getattr(value, "inv_filter", None)
     if inverted is not None:
-        return ~_alias_filter(inverted, rows)
+        return ~_alias_filter(inverted, rows, command)
     if type(value) is filters.Regex:
         matches = {
             row["id"]: {
@@ -303,7 +332,7 @@ def _alias_filter(value: Any, rows: list[dict[str, Any]]) -> Any:
         for attribute, operation in (("and_filter", "and"), ("or_filter", "or"), ("xor_filter", "xor")):
             other = getattr(value, attribute, None)
             if other is not None:
-                left, right = _alias_filter(base, rows), _alias_filter(other, rows)
+                left, right = _alias_filter(base, rows, command), _alias_filter(other, rows, command)
                 return left & right if operation == "and" else left | right if operation == "or" else left ^ right
     return value
 
@@ -316,6 +345,7 @@ def install_command_aliases(application: Any) -> None:
         id(handler): row for row in rows for handler in bindings[row["id"]] if isinstance(handler, CommandHandler)
     }
     replacements: dict[int, Any] = {}
+    command = AliasCommandFilter(rows)
 
     def install(handlers: list[Any]) -> None:
         for index, handler in enumerate(handlers):
@@ -332,7 +362,7 @@ def install_command_aliases(application: Any) -> None:
                     )
                 handlers[index] = replacements[id(handler)]
             elif isinstance(handler, MessageHandler):
-                handler.filters = _alias_filter(handler.filters, rows)
+                handler.filters = _alias_filter(handler.filters, rows, command)
 
     for handlers in application.handlers.values():
         install(handlers)
