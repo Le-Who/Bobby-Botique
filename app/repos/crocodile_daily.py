@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app import database as db
 from app.config import KYIV_TZ
+from app.repos.daily_prompt_addresses import PromptAddresses
 from app.utils.json_compat import json
 
 logger = logging.getLogger(__name__)
@@ -1274,48 +1275,9 @@ async def deactivate_result_message(message_id_pk: int) -> None:
     )
 
 
-async def register_prompt_message(
-    *,
-    user_id: int,
-    puzzle_date: date,
-    chat_id: int,
-    message_id: int,
-) -> None:
-    """Store the scheduled delivery photo message so we can swap it later."""
-    await db.db_query(
-        """
-        INSERT INTO public.crocodile_daily_prompt_messages (user_id, puzzle_date, chat_id, message_id)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (user_id, puzzle_date) DO UPDATE SET
-            chat_id    = EXCLUDED.chat_id,
-            message_id = EXCLUDED.message_id,
-            is_active  = TRUE
-        """,
-        (user_id, puzzle_date, chat_id, message_id),
-    )
-
-
-async def get_active_prompt_message(user_id: int, puzzle_date: date) -> dict[str, Any] | None:
-    rows = await db.db_query(
-        """
-        SELECT id, user_id, puzzle_date, chat_id, message_id
-        FROM public.crocodile_daily_prompt_messages
-        WHERE user_id = $1 AND puzzle_date = $2 AND is_active = TRUE
-        """,
-        (user_id, puzzle_date),
-    )
-    return rows[0] if rows else None
-
-
-async def deactivate_prompt_message(user_id: int, puzzle_date: date) -> None:
-    await db.db_query(
-        """
-        UPDATE public.crocodile_daily_prompt_messages
-        SET is_active = FALSE
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-    )
+register_prompt_message = PromptAddresses.CROCODILE.register
+get_active_prompt_message = PromptAddresses.CROCODILE.get_active
+deactivate_prompt_message = PromptAddresses.CROCODILE.deactivate
 
 
 async def unsubscribe(user_id: int) -> None:

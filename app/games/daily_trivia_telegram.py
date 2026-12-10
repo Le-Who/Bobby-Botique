@@ -4,11 +4,10 @@ import html
 from datetime import date
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto
-from telegram.constants import ParseMode
-from telegram.error import BadRequest, TelegramError
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile
 
 from app.games import cover_photo
+from app.games.daily_result_card import ResultCardEdit, send_new_result
 from app.repos import daily_trivia as repo
 
 _RUSSIAN_MONTHS = (
@@ -135,87 +134,21 @@ async def render_result_body(
     return "\n".join(lines), keyboard
 
 
-async def _edit_prompt_to_result(
-    bot,
-    prompt: dict[str, Any],
-    text: str,
-    keyboard: InlineKeyboardMarkup,
-) -> bool:
-    """Try to edit the original invite message with the result. Returns True on success."""
-    try:
+async def _edit_prompt_to_result(bot, prompt: dict[str, Any], text: str, keyboard: InlineKeyboardMarkup) -> bool:
+    card = ResultCardEdit(bot, prompt, text, keyboard)
+
+    async def primary() -> None:
         cover = await _get_cover_photo()
         if cover:
-            await bot.edit_message_media(
-                chat_id=prompt["chat_id"],
-                message_id=prompt["message_id"],
-                media=InputMediaPhoto(
-                    media=cover,
-                    caption=text,
-                    parse_mode=ParseMode.HTML,
-                ),
-                reply_markup=keyboard,
-            )
+            await card.media_edit(cover)
         else:
-            await bot.edit_message_text(
-                chat_id=prompt["chat_id"],
-                message_id=prompt["message_id"],
-                text=text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-                disable_web_page_preview=True,
-            )
-        return True
-    except BadRequest as exc:
-        message = str(exc).lower()
-        if "message is not modified" in message:
-            return True
-        if "there is no text" not in message and "message to edit not found" not in message:
-            try:
-                await bot.edit_message_text(
-                    chat_id=prompt["chat_id"],
-                    message_id=prompt["message_id"],
-                    text=text,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=keyboard,
-                    disable_web_page_preview=True,
-                )
-                return True
-            except TelegramError:
-                return False
-    except OSError, TelegramError:
-        return False
-    return False
+            await card.text_edit()
+
+    return await card.with_recovery(primary)
 
 
-async def _send_result_photo(
-    bot,
-    user_id: int,
-    text: str,
-    keyboard: InlineKeyboardMarkup,
-) -> None:
-    """Fallback: send a new result message if we can't edit the original."""
-    cover = await _get_cover_photo()
-    if cover:
-        try:
-            message = await bot.send_photo(
-                chat_id=user_id,
-                photo=cover,
-                caption=text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-            )
-            await _remember_cover_file_id(message)
-            return
-        except OSError, TelegramError:
-            pass
-
-    await bot.send_message(
-        chat_id=user_id,
-        text=text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=keyboard,
-        disable_web_page_preview=True,
-    )
+async def _send_result_photo(bot, user_id: int, text: str, keyboard: InlineKeyboardMarkup) -> None:
+    await send_new_result(bot, user_id, text, keyboard, await _get_cover_photo() or None, _remember_cover_file_id)
 
 
 async def send_trivia_result_message(bot, user_id: int, puzzle_date: date) -> None:
