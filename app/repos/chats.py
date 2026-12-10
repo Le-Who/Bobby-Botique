@@ -23,7 +23,6 @@ from app.database import (
     set_user_context,
 )
 from app.providers.base import is_freetheai_model, is_opencode_model, is_openrouter_model
-from app.utils.json_compat import json
 from app.utils.logging_config import timed_operation
 
 
@@ -72,10 +71,10 @@ _CHAT_METADATA_READ = _CHAT_READ.format(history="")
 _CHAT_HISTORY_READ = _CHAT_READ.format(
     history=""",
 COALESCE(
-    (SELECT jsonb_agg(jsonb_build_object('role', role, 'content', content) ORDER BY id ASC)
+    (SELECT array_agg(ARRAY[role,content] ORDER BY id)
      FROM public.active_chat_messages
-     WHERE user_id = u.user_id),
-    '[]'::jsonb
+     WHERE user_id = u.user_id AND c.token_count IS NOT NULL),
+    ARRAY[]::text[]
 ) AS messages"""
 )
 
@@ -98,17 +97,12 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
             row = result[0]
             row_dict = dict(row)
 
-            messages = row_dict.get("messages", [])
-            if isinstance(messages, str):
-                messages = json.loads(messages)
-
-            history = [{"role": m.get("role", "user"), "parts": [m.get("content", "")]} for m in (messages or [])]
-
             has_chat = row_dict.get("token_count") is not None
 
             if not has_chat:
                 chat_state = _default_chat_state()
             else:
+                history = [{"role": role, "parts": [content]} for role, content in row_dict.get("messages") or ()]
                 try:
                     validated = ChatStateRow.model_validate(row_dict)
                 except ValidationError as ve:

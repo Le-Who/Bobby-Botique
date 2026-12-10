@@ -22,11 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatStateRow(BaseModel):
-    """Validated representation of a row from the ``chats`` table.
-
-    Used by ``repos.chats.get_user_chat`` to validate the ``chat_info``
-    JSONB payload returned by the composite SQL query.
-    """
+    """Chat settings validated independently of the optional active transcript."""
 
     model_config = ConfigDict(extra="ignore")
 
