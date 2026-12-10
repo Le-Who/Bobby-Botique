@@ -9,6 +9,7 @@ import pytest
 from app import state
 from app.handlers import cb_documents, msg_document
 from app.i18n import t
+from app.repos.chats import OrdinaryPreferencesRow
 
 
 @pytest.fixture
@@ -59,7 +60,8 @@ def flow(monkeypatch, tmp_path):
         "get_user_document_stats",
         AsyncMock(return_value={"document_count": 2, "limit_reached": False}),
     )
-    monkeypatch.setattr(msg_document, "get_user_chat", AsyncMock(return_value=SimpleNamespace(ltm_enabled=False)))
+    prefs = OrdinaryPreferencesRow(user_id=101, epoch=7, model="selected", thinking_level=None, legacy=False)
+    monkeypatch.setattr(msg_document, "get_ordinary_preferences_row", AsyncMock(return_value=prefs))
     monkeypatch.setattr(msg_document.metrics_collector, "record_api_call", AsyncMock())
     monkeypatch.setattr(msg_document.metrics_collector, "record_error", AsyncMock())
     monkeypatch.setattr(
@@ -212,6 +214,8 @@ async def test_documents_entrypoints_clear_confirmed_force_intent(flow, monkeypa
 async def test_upload_storage_failure_has_no_success_mode_or_memory_effect(flow, monkeypatch, failure):
     from app.repos import memory_autosave
 
+    origin = AsyncMock(return_value=7)
+    monkeypatch.setattr("app.repos.memory_consent.resolve_current_epoch", origin)
     memory_jobs = []
     monkeypatch.setattr(memory_autosave, "submit_memory_task", lambda *args, **kwargs: memory_jobs.append(args))
     if failure == "error_result":
@@ -225,4 +229,5 @@ async def test_upload_storage_failure_has_no_success_mode_or_memory_effect(flow,
     assert memory_jobs == []
     assert flow.processing_message.edit_text.await_count == 1
     assert flow.processing_message.edit_text.await_args.args[0] in {t("doc.process_failed"), t("doc.error_processing")}
-    msg_document.get_user_chat.assert_not_awaited()
+    origin.assert_awaited_once_with(101, require_ltm=True)
+    msg_document.get_ordinary_preferences_row.assert_not_awaited()
