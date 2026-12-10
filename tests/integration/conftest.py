@@ -38,7 +38,7 @@ def pytest_collection_modifyitems(config, items):
         return
     skip_marker = pytest.mark.skip(reason="TEST_DATABASE_URL not set")
     for item in items:
-        if "integration" in item.keywords:
+        if item.get_closest_marker("integration") is not None:
             item.add_marker(skip_marker)
 
 
