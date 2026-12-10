@@ -111,50 +111,14 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
             else:
                 try:
                     validated = ChatStateRow.model_validate(row_dict)
-                    chat_state = ChatState(
-                        history=history,
-                        model=validated.model or _default_model(),
-                        token_count=validated.token_count,
-                        search_enabled=validated.search_enabled,
-                        system_prompt=validated.system_prompt,
-                        context_summary=validated.context_summary,
-                        thinking_level=validated.thinking_level,
-                        ltm_enabled=validated.ltm_enabled,
-                        memory_epoch=validated.memory_epoch,
-                        private_data_blocked=validated.private_data_blocked,
-                        branch_id=validated.branch_id,
-                        temperature=validated.temperature,
-                        voice_id=validated.voice_id,
-                        tts_temperature=validated.tts_temperature,
-                        live_voice_name=validated.live_voice_name,
-                        live_thinking_level=validated.live_thinking_level,
-                        live_connection_mode=validated.live_connection_mode,
-                    )
                 except ValidationError as ve:
                     logging.warning(
-                        "ChatStateRow validation failed for user %s, falling back to .get(): %s",
-                        user_id,
-                        ve,
+                        "ChatStateRow validation failed for user %s; using stored field values: %s", user_id, ve
                     )
-                    chat_state = ChatState(
-                        history=history,
-                        model=row_dict.get("model") or _default_model(),
-                        token_count=row_dict.get("token_count", 0),
-                        search_enabled=row_dict.get("search_enabled", False),
-                        system_prompt=row_dict.get("system_prompt"),
-                        context_summary=row_dict.get("context_summary"),
-                        thinking_level=row_dict.get("thinking_level"),
-                        ltm_enabled=row_dict.get("ltm_enabled", True),
-                        memory_epoch=row_dict.get("memory_epoch", 0),
-                        private_data_blocked=row_dict.get("private_data_blocked", False),
-                        branch_id=row_dict.get("branch_id"),
-                        temperature=row_dict.get("temperature"),
-                        voice_id=row_dict.get("voice_id"),
-                        tts_temperature=row_dict.get("tts_temperature"),
-                        live_voice_name=row_dict.get("live_voice_name"),
-                        live_thinking_level=row_dict.get("live_thinking_level"),
-                        live_connection_mode=row_dict.get("live_connection_mode"),
-                    )
+                    validated = ChatStateRow.model_construct(**row_dict)
+                fields = dict(validated)
+                fields["model"] = fields["model"] or _default_model()
+                chat_state = ChatState(history=history, **fields)
 
             try:
                 u = UserInfoRow.model_validate(row_dict)

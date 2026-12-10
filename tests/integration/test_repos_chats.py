@@ -27,6 +27,32 @@ class TestChatStateLifecycle:
         assert state._has_persisted_chat is False
         assert await db_conn_with_user.fetchval("SELECT COUNT(*) FROM chats WHERE user_id = $1", test_user_id) == 0
 
+    @pytest.mark.parametrize("search", [False, None])
+    async def test_settings_types_and_user_flags_survive_both_read_shapes(
+        self, db_conn_with_user, test_user_id, search
+    ):
+        await db_conn_with_user.execute(
+            """INSERT INTO chats(user_id,model,token_count,search_enabled,context_summary,temperature,voice_id)
+               VALUES($1,'',21,$2,'context',0.625,'voice')""",
+            test_user_id,
+            search,
+        )
+        await db_conn_with_user.execute("UPDATE users SET is_deep_dive=true WHERE user_id=$1", test_user_id)
+        await db_conn_with_user.execute(
+            "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'model','reply')", test_user_id
+        )
+        for full in (True, False):
+            loaded = await chats.get_user_chat(test_user_id, include_history=full)
+            assert loaded is not None and loaded.is_deep_dive and loaded.search_enabled is search
+            assert (loaded.model, loaded.token_count, loaded.context_summary, loaded.temperature, loaded.voice_id) == (
+                "gemini-3.1-flash-lite",
+                21,
+                "context",
+                0.625,
+                "voice",
+            )
+            assert loaded.history == ([{"role": "model", "parts": ["reply"]}] if full else [])
+
     async def test_ensure_chat_generation_creates_missing_row(self, db_conn_with_user, test_user_id):
         epoch = await chats.ensure_chat_generation(test_user_id, expected_epoch=None)
 
