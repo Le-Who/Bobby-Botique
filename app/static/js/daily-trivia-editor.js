@@ -98,7 +98,6 @@ const TriviaModule = (() => {
     const element = focus && document.querySelector(focus.selector);
     if (!element) return;
     element.focus();
-    // Radios do not support ranges. Text controls clamp offsets if a server update shortened the value.
     if (focus.start !== null && element.selectionStart !== null) element.setSelectionRange(focus.start, focus.end, focus.direction);
   }
 
@@ -593,7 +592,6 @@ const TriviaModule = (() => {
     loadPuzzles();
 
     const pane = document.getElementById('trivia-editor-pane');
-    // Explicit return from a dialog, unlike an asynchronous redraw, can restore a field the user left.
     pane.addEventListener('focusout', event => {editorFocus = questionFocus(event.target) || editorFocus;});
     pane.addEventListener('input', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
     pane.addEventListener('change', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});

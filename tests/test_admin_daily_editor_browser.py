@@ -217,7 +217,6 @@ async def test_save_response_retains_typing_started_after_submission(active_afte
     assert.match(await page.locator('#trivia-editor-status').textContent(),/обычные несохранены.*супер несохранены/);
     assert.deepEqual(await active.evaluate(selection),expected,'A late save must not move focus or selection, including its direction');
     if(which==='question') {
-      // A later accepted edit may shorten the text: native ranges clamp at the new end.
       await page.evaluate(p=>{
         const sent=window.TriviaModule.capture('main').submitted;
         window.TriviaModule.saved(p.date,'main',sent,{...p,revision:3,questions:sent.map((q,i)=>i?q:{...q,question:'OK'})});
