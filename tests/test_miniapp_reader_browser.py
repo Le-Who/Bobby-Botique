@@ -40,6 +40,9 @@ def _run_page(page_name: str, scenario: str, *, probe="miniapp_reader_probe.cjs"
             '<p><code>строка</code><a href="#test">пример</a><strong>привет</strong>'
             "<b>важно</b></p><pre>First</pre>"
         )
+    if scenario == "code_actions":
+        fences = "\n".join(f"```{lang}\n{snippet}```" for lang, snippet in fixtures["snippets"])
+        body_html = markdown_to_reader_html(fences, [])
     if scenario == "untrusted_content":
         markdown = (
             "# </script><script>window.readerInjected=true</script>\n\n## Details\n\n"
@@ -140,6 +143,15 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
 )
 def test_reader_controls_have_observable_browser_results(scenario):
     _run_page("reader", scenario)
+
+
+def test_reader_code_actions_keep_literal_program_text():
+    snippets = [
+        ("python", "return n % 2  # 90%\n"),
+        ("go", 'query := "/a%2Fb?q=%D1%91&n=%2525"\r\n// чай 🧪 &amp; <x>\rконец\n'),
+        ("text", ""),
+    ]
+    _run_page("reader", "code_actions", probe="reader_code_actions_probe.cjs", snippets=snippets)
 
 
 def test_memory_window_keeps_all_matches_reachable_with_bounded_rows():

@@ -608,11 +608,13 @@
       if (e.changedTouches[0].clientY - touchStartY > 60) closeTOC();
     }, { passive: true });
 
+    function codeSource(block) {
+      const el = block.querySelector('code');
+      return el?.dataset.code || el?.innerText || '';
+    }
+
     window.copyCode = function(btn) {
-      const codeEl = btn.closest('.code-block').querySelector('code');
-      const raw = codeEl?.dataset?.code
-        ? decodeURIComponent(codeEl.dataset.code)
-        : (codeEl?.innerText || '');
+      const raw = codeSource(btn.closest('.code-block'));
       navigator.clipboard.writeText(raw)
         .then(() => {
           const orig = btn.textContent;
@@ -626,11 +628,8 @@
 
     window.expandCode = function(btn) {
       const block = btn.closest('.code-block');
-      const codeEl = block.querySelector('code');
       const lang = block.dataset.lang || 'plaintext';
-      const raw = codeEl?.dataset?.code
-        ? decodeURIComponent(codeEl.dataset.code)
-        : (codeEl?.innerText || '');
+      const raw = codeSource(block);
 
       document.getElementById('code-modal-lang').textContent = lang;
       const modalCode = document.getElementById('code-modal-code');
@@ -659,12 +658,9 @@
 
     window.downloadCode = function(btn) {
       const block = btn.closest('.code-block');
-      const codeEl = block.querySelector('code');
       const lang = (block.dataset.lang || 'txt').toLowerCase();
       const ext = _EXT_MAP[lang] || 'txt';
-      const raw = codeEl?.dataset?.code
-        ? decodeURIComponent(codeEl.dataset.code)
-        : (codeEl?.innerText || '');
+      const raw = codeSource(block);
       const blob = new Blob([raw], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
