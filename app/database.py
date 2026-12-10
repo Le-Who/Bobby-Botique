@@ -421,10 +421,9 @@ async def db_query_for_owner(user_id: int, query: str, params: tuple):
     async def fetch_owned(conn):
         async with conn.transaction():
             await set_user_context(user_id, False, conn=conn)
-            try:
-                return await db_query(query, params, conn=conn)
-            finally:
-                await clear_user_context(conn=conn)
+            rows = await db_query(query, params, conn=conn)
+            await clear_user_context(conn=conn, raise_on_error=True)
+            return rows
 
     return await db_manager._execute_with_retry("database.query", fetch_owned, query)
 
@@ -550,7 +549,7 @@ async def set_user_context(user_id: int, is_admin: bool = False, conn=None):
         raise
 
 
-async def clear_user_context(conn=None):
+async def clear_user_context(conn=None, *, raise_on_error: bool = False):
     try:
         await db_query(
             """
@@ -562,3 +561,5 @@ async def clear_user_context(conn=None):
         )
     except (asyncpg.PostgresError, asyncpg.InterfaceError) as e:
         logging.warning("Failed to clear user context: %s", e)
+        if raise_on_error:
+            raise
