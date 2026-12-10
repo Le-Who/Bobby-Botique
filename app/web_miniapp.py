@@ -1045,8 +1045,11 @@ async def api_memory_stats(user_id: int):
             if stats.get(key):
                 stats[key] = stats[key].isoformat()
         return jsonify(stats)
+    except DatabaseConnectionError:
+        logger.warning("Mini App memory stats unavailable")
+        return jsonify({"error": "temporarily_unavailable"}), 503
     except Exception as e:
-        logger.error("Mini App memory stats error: %s", e, exc_info=True)
+        logger.error("Mini App memory stats failed: %s", type(e).__name__)
         return jsonify({"error": "internal_error"}), 500
 
 
