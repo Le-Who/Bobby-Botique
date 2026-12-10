@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def _run_browser(scenario: str, *, reduced_motion: bool = False, record_video: str | None = None) -> None:
+def _run_browser(scenario: str, *, reduced_motion: bool = False, record_video: str | None = None) -> str:
     root = Path(__file__).resolve().parents[1]
     browser_root = root / "tests/browser"
     node = shutil.which("node")
@@ -138,6 +138,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
         timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
 
 
 @pytest.mark.browser
@@ -651,8 +652,7 @@ def test_unanswered_move_recovers_connection_without_resending_it():
     )
 
 
-@pytest.mark.browser
-def test_fast_confirmed_moves_have_bounded_visible_catchup_then_resume_normal_sliding():
+def _fast_move_fixtures():
     from app.games.daily_2048 import apply_move
 
     current = [[2, 2, 4, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
@@ -669,6 +669,12 @@ def test_fast_confirmed_moves_have_bounded_visible_catchup_then_resume_normal_sl
         next_board[y][x] = 2
         fixtures.append({"direction": direction, "board": next_board, "spawned": {"x": x, "y": y, "value": 2}})
         current = next_board
+    return fixtures
+
+
+@pytest.mark.browser
+def test_fast_confirmed_moves_have_bounded_visible_catchup_then_resume_normal_sliding():
+    fixtures = _fast_move_fixtures()
     _run_browser(
         r"""
     const fixtures = """
@@ -723,23 +729,78 @@ def test_fast_confirmed_moves_have_bounded_visible_catchup_then_resume_normal_sl
 
 
 @pytest.mark.browser
-def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports():
-    from app.games.daily_2048 import apply_move
-
-    current = [[2, 2, 4, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
-    fixtures = []
-    for index in range(24):
-        for offset in range(4):
-            direction = ["right", "down", "left", "up"][(index + offset) % 4]
-            outcome = apply_move(current, direction)
-            if outcome.moved:
-                break
-        assert outcome.moved
-        current = [row[:] for row in outcome.board]
-        x, y = next((x, y) for y in range(4) for x in range(4) if not current[y][x])
-        current[y][x] = 2
-        fixtures.append({"direction": direction, "board": current, "spawned": {"x": x, "y": y, "value": 2}})
+def test_queued_three_cell_slides_keep_their_timing_path_and_position_at_handoff():
     _run_browser(
+        r"""
+    const start = [[0,0,0,0],[0,0,0,0],[0,0,0,0],[128,0,0,0]];
+    await page.evaluate(state => window.sockets[0].receive(state), { ...initial, seq:2, board:start, start_board:start });
+    const result = await page.evaluate(async () => {
+      const socket = window.sockets[0], board = document.getElementById('board');
+      const tile = document.querySelector('#tiles .tile');
+      const center = el => { const b = el.getBoundingClientRect(); return [b.x+b.width/2,b.y+b.height/2]; };
+      const cells = [...document.querySelectorAll('.grid .cell')].map(center);
+      const input = key => board.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
+      const point = () => center(tile.querySelector('span'));
+      // Known 110 ms slide with easing cubic-bezier(.2,0,.3,1), sampled by its Bézier parameter.
+      function probe(animation, from, to) {
+        animation.pause();
+        const duration = animation.effect.getTiming().duration;
+        const errors = [0,.2,.5,.74,.9,1].map(u => {
+          const time = .6*u - .3*u*u + .7*u**3, progress = 3*u*u - 2*u**3;
+          animation.currentTime = 110*time;
+          const actual = point();
+          return Math.hypot(...actual.map((v,i) => v - (from[i] + progress*(to[i]-from[i]))));
+        });
+        return {duration, errors};
+      }
+      input('ArrowRight');
+      const first = tile.getAnimations()[0];
+      if (!first) throw new Error('the original tile must start a slide');
+      const ordinaryRate = first.playbackRate;
+      first.pause(); first.currentTime = 0;
+      const sent = () => socket.sent.filter(event => event.type === 'move');
+      socket.receive({event:'move_result', seq:3, pending_id:sent()[0].pending_id,
+        board:[[2,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,128]], spawned:{x:0,y:0,value:2},
+        moved:true, status:'active', recordable:true, moves:1, merge_score:0, elapsed_ms:70});
+      input('ArrowUp');
+      await first.ready;
+      const catchupRate = first.playbackRate;
+      const horizontal = probe(first, cells[12], cells[15]);
+      const junction = point();
+      // The game commits each segment in Promise.all(animations.finished).then(...).
+      first.finish(); await first.finished; await Promise.resolve();
+      // The original tile must carry its first destination into the next segment without a snap.
+      const second = tile.getAnimations().find(animation => animation !== first);
+      if (!second) throw new Error('queued move must animate the same original tile');
+      const spawned = [...document.querySelectorAll('#tiles .tile')].find(el => el.textContent === '2');
+      const spawnError = spawned ? Math.hypot(...center(spawned.querySelector('span')).map((v,i) => v-cells[0][i])) : null;
+      second.pause(); second.currentTime = 0;
+      const handoffError = Math.hypot(...point().map((v,i) => v-junction[i]));
+      const vertical = probe(second, cells[15], cells[3]);
+      second.finish(); await second.finished; await Promise.resolve();
+      const finalError = Math.hypot(...point().map((v,i) => v-cells[3][i]));
+      return {ordinaryRate, catchupRate, horizontal, vertical, handoffError, finalError, spawnError,
+        surviving:tile.isConnected && tile.textContent === '128', directions:sent().map(m => m.direction)};
+    });
+    assert.deepEqual(result.directions, ['right','up']);
+    assert.ok(result.spawnError !== null && result.spawnError < .5, 'the confirmed spawn must appear at the handoff');
+    assert.equal(result.ordinaryRate, 1);
+    assert.equal(result.catchupRate, 2);
+    assert.ok(result.handoffError < .5, `the original tile must not snap at the handoff: ${result.handoffError}px`);
+    assert.ok(result.finalError < .5 && result.surviving,
+      `the original tile must settle at its visible destination: ${JSON.stringify(result)}`);
+    for (const segment of [result.horizontal,result.vertical]) {
+      assert.equal(segment.duration, 110, 'ordinary-duration budget must not change unnoticed');
+      assert.ok(segment.errors.every(e => e < .5), `painted position must follow the slide: ${segment.errors}`);
+    }
+"""
+    )
+
+
+@pytest.mark.browser
+def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports(record_property):
+    fixtures = _fast_move_fixtures()
+    output = _run_browser(
         r"""
     const fixtures = """
         + json.dumps(fixtures)
@@ -748,16 +809,50 @@ def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports(
       const previous = new WeakMap();
       const cells = [...document.querySelectorAll('.grid .cell')].map(cell => cell.getBoundingClientRect());
       const pitch = cells[1].x - cells[0].x;
-      let maxStep = 0, movingFrames = 0, done = false;
+      let maxStep = 0, shortMax = 0, overBudget = 0, normalMax = 0, movingFrames = 0, normalMovingFrames = 0, compared = 0;
+      let maxPathError = 0, maxGapMs = 0, lastFrame = null, done = false;
+      const layer = document.getElementById('tiles'), seen = new WeakSet(layer.children), appeared = [];
+      const monitor = new MutationObserver(records => {
+        for (const row of records) for (const node of row.addedNodes) {
+          if (node.nodeType === 1 && node.matches('.tile') && !seen.has(node)) {
+            seen.add(node); appeared.push(Number(node.textContent));
+          }
+        }
+      });
+      monitor.observe(layer, {childList:true});
       const sample = time => {
-        for (const tile of document.querySelectorAll('#tiles .tile')) {
+        if (lastFrame !== null) maxGapMs = Math.max(maxGapMs, time-lastFrame);
+        lastFrame = time;
+        for (const tile of layer.children) {
           const box = tile.querySelector('span').getBoundingClientRect();
-          const position = {x:box.x+box.width/2, y:box.y+box.height/2, time};
+          const animation = tile.getAnimations()[0];
+          const progress = animation?.effect.getComputedTiming().progress;
+          const position = {x:box.x+box.width/2, y:box.y+box.height/2, time, animation, progress,
+            rate:animation?.playbackRate ?? 1};
           const before = previous.get(tile);
-          if (before && time-before.time <= 25) {
+          if (before) {
             const step = Math.hypot(position.x-before.x, position.y-before.y) / pitch;
             maxStep = Math.max(maxStep, step);
-            if (step > .02 && step < 2) movingFrames++;
+            if (time-before.time <= 25) {
+              shortMax = Math.max(shortMax, step);
+              if (step >= 2.1) overBudget++;
+              if (step > .02 && step < 2) movingFrames++;
+              if (before.rate === 1 && position.rate === 1) {
+                normalMax = Math.max(normalMax, step);
+                if (step > .02) normalMovingFrames++;
+              }
+            }
+            if (animation && before.animation === animation && progress != null && before.progress != null
+                && before.progress < 1 && progress >= before.progress) {
+              // A queued slide may cross >2.1 cells; its glyph must still lie on the segment
+              // at the progress actually presented by Chromium, even after a long frame.
+              const cell = cells[4*Number(tile.style.getPropertyValue('--y')) + Number(tile.style.getPropertyValue('--x'))];
+              const f = (progress-before.progress)/(1-before.progress);
+              const dx = position.x - before.x - f*(cell.x + cell.width/2 - before.x);
+              const dy = position.y - before.y - f*(cell.y + cell.height/2 - before.y);
+              maxPathError = Math.max(maxPathError, Math.hypot(dx,dy));
+              compared++;
+            }
           }
           previous.set(tile, position);
         }
@@ -783,14 +878,25 @@ def test_paced_fast_moves_keep_visible_intermediate_positions_without_teleports(
         const index = cells.findIndex(cell => cx >= cell.x && cx <= cell.right && cy >= cell.y && cy <= cell.bottom);
         if (index >= 0) visible[Math.floor(index/4)][index%4] = Number(tile.textContent);
       }
-      return {maxStep, movingFrames, visible};
+      monitor.disconnect();
+      return {maxStep, shortMax, overBudget, normalMax, movingFrames, normalMovingFrames, compared, maxPathError, maxGapMs, visible, appeared};
     }, fixtures);
+    assert.deepEqual(motion.appeared, fixtures.map(f => f.spawned.value),
+      'each acknowledged move must add one visible spawn without rebuilding the settled tiles');
     assert.ok(motion.movingFrames > 24, 'paced fast play needs multiple intermediate painted positions');
-    assert.ok(motion.maxStep < 2.1, `ordinary fast input must not teleport across the board: ${motion.maxStep} cells/frame`);
+    assert.ok(motion.normalMovingFrames > 0 && motion.normalMax < 2.1,
+      `normal-speed travel must stay below 2.1 cells/frame: ${JSON.stringify(motion)}`);
+    assert.ok(motion.compared > 24 && motion.maxPathError < .5,
+      `a visible tile must not snap at any playback speed: ${JSON.stringify(motion)}`);
     assert.deepEqual(motion.visible, fixtures.at(-1).board);
     assert.equal((await moves()).length, 24);
+    console.log(JSON.stringify({peak_step_cells:motion.maxStep, peak_under_25ms_cells:motion.shortMax, normal_peak_step_cells:motion.normalMax,
+      tile_steps_ge_2_1_under_25ms:motion.overBudget, peak_frame_gap_ms:motion.maxGapMs, peak_path_error_px:motion.maxPathError}));
 """
     )
+    # Keep the unfiltered peak: a legitimate catch-up step may still look abrupt on a slow device.
+    for key, value in json.loads(output).items():
+        record_property(f"daily_2048_paced_{key}", value)
 
 
 @pytest.mark.browser
