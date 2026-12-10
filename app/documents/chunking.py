@@ -63,33 +63,32 @@ def _merge_parts(
     max_chars: int,
     overlap_chars: int,
 ) -> list[str]:
-    """Merge small parts into chunks up to max_chars, with overlap."""
+    """Materialize each chunk at its boundary; retain the same code-point overlap."""
     chunks: list[str] = []
-    current = ""
+    buffered: list[str] = []
+    length = 0
+    separator_len = len(separator)
 
     for part in parts:
-        candidate = (current + separator + part) if current else part
+        new_length = length + separator_len + len(part) if length else len(part)
+        if new_length <= max_chars:
+            if new_length:
+                buffered.append(part)
+            length = new_length
+            continue
 
-        if len(candidate) <= max_chars:
-            current = candidate
-        else:
-            if current:
-                chunks.append(current.strip())
-            if chunks and overlap_chars > 0:
-                prev = chunks[-1]
-                overlap = prev[-overlap_chars:]
-                current = overlap + separator + part
-            else:
-                current = part
+        if length:
+            chunks.append(separator.join(buffered).strip())
+        current = chunks[-1][-overlap_chars:] + separator + part if chunks and overlap_chars > 0 else part
+        if len(current) > max_chars:
+            sub_chunks = _hard_split(current, max_chars, overlap_chars)
+            chunks.extend(sub_chunks[:-1])
+            current = sub_chunks[-1] if sub_chunks else ""
+        buffered = [current] if current else []
+        length = len(current)
 
-            if len(current) > max_chars:
-                sub_chunks = _hard_split(current, max_chars, overlap_chars)
-                chunks.extend(sub_chunks[:-1])
-                current = sub_chunks[-1] if sub_chunks else ""
-
-    if current and current.strip():
-        chunks.append(current.strip())
-
+    if length and (last := separator.join(buffered).strip()):
+        chunks.append(last)
     return chunks
 
 
