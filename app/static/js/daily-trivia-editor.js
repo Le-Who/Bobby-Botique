@@ -38,6 +38,12 @@ function createDailyTriviaDrafts() {
     state.mainDirty = !same(state.draftMain, state.baseMain);
     state.superDirty = !same(state.draftSuper, state.baseSuper);
   }
+  function editRow(state, row) {
+    const key = row.superGame ? 'Super' : 'Main', dirty = row.superGame ? 'superDirty' : 'mainDirty';
+    const value = row.read(), draft = state['draft' + key], base = state['base' + key];
+    const next = draft.slice(); next[row.i] = value; state['draft' + key] = next;
+    state[dirty] = !same(value, base[row.i]) || state[dirty] && !same(state['draft' + key], base);
+  }
   function saved(date, section, submitted, puzzle) {
     const state = entries.get(date);
     if (!state) return receive(puzzle);
@@ -52,7 +58,7 @@ function createDailyTriviaDrafts() {
     state.mainDirty = !same(state.draftMain, nextMain); state.superDirty = !same(state.draftSuper, nextSuper);
     return state;
   }
-  return {get:date => entries.get(date), receive, replace, edit, saved, clone,
+  return {get:date => entries.get(date), receive, replace, edit, editRow, saved, clone,
     hasDirty:()=>[...entries.values()].some(state=>state.mainDirty || state.superDirty)};
 }
 
@@ -66,9 +72,18 @@ const TriviaModule = (() => {
   const drafts = createDailyTriviaDrafts();
   let editorFocus = null;
 
-  function captureDraft() {
-    if (selectedDate && drafts.get(selectedDate)) drafts.edit(selectedDate, getFormQuestions(), getFormSuperQuestions());
-    return drafts.get(selectedDate);
+  let questionRows = [], knownFields = new WeakSet();
+  function captureDraft(control) {
+    const state = drafts.get(selectedDate);
+    if (!state) return state;
+    if (control && knownFields.has(control)) {
+      for (const row of questionRows) if (row.changed()) drafts.editRow(state, row);
+    }
+    else {
+      questionRows = []; knownFields = new WeakSet();
+      drafts.edit(selectedDate, readForm(false), readForm(true));
+    }
+    return state;
   }
 
   function rememberFocus(element) {
@@ -95,6 +110,7 @@ const TriviaModule = (() => {
   }
 
   function renderDraft(state) {
+    questionRows = []; knownFields = new WeakSet();
     renderEditorQuestions(state.draftMain, state.draftSuper);
     renderDraftStatus(state);
     restoreFocus();
@@ -401,53 +417,31 @@ const TriviaModule = (() => {
   }
 
 
-  function getFormQuestions() {
-    const container = document.getElementById('trivia-editor-questions');
-    const questions = [];
-    for (let i = 0; i < 5; i++) {
-      const topic = container.querySelector(`.t-q-topic[data-idx="${i}"]`)?.value || 'Общие знания';
-      const question = container.querySelector(`.t-q-text[data-idx="${i}"]`)?.value || '';
-      const opt0 = container.querySelector(`.t-q-opt-0[data-idx="${i}"]`)?.value || '';
-      const opt1 = container.querySelector(`.t-q-opt-1[data-idx="${i}"]`)?.value || '';
-      const opt2 = container.querySelector(`.t-q-opt-2[data-idx="${i}"]`)?.value || '';
-      const opt3 = container.querySelector(`.t-q-opt-3[data-idx="${i}"]`)?.value || '';
-      const correctRadio = container.querySelector(`input[name="t-q-correct-${i}"]:checked`);
-      const correct_index = correctRadio ? parseInt(correctRadio.value) : 0;
-      const explanation = container.querySelector(`.t-q-exp[data-idx="${i}"]`)?.value || '';
-      const subject = container.querySelector(`.t-q-subject[data-idx="${i}"]`)?.value || question;
-      const relation = container.querySelector(`.t-q-relation[data-idx="${i}"]`)?.value || 'правильный ответ';
-
-      questions.push({
-        id: i + 1,
-        topic,
-        question,
-        options: [opt0, opt1, opt2, opt3],
-        correct_index,
-        explanation,
-        identity: { subject, relation, answer: [opt0, opt1, opt2, opt3][correct_index] || '' }
-      });
-    }
-    return questions;
-  }
-
-  function getFormSuperQuestions() {
-    const container = document.getElementById('trivia-editor-super-questions');
-    const questions = [];
-    for (let i = 0; i < 3; i++) {
-      const topic = container.querySelector(`.t-sq-topic[data-idx="${i}"]`)?.value || 'Общие знания';
-      const question = container.querySelector(`.t-sq-text[data-idx="${i}"]`)?.value || '';
-      const opt0 = container.querySelector(`.t-sq-opt-0[data-idx="${i}"]`)?.value || '';
-      const opt1 = container.querySelector(`.t-sq-opt-1[data-idx="${i}"]`)?.value || '';
-      const opt2 = container.querySelector(`.t-sq-opt-2[data-idx="${i}"]`)?.value || '';
-      const opt3 = container.querySelector(`.t-sq-opt-3[data-idx="${i}"]`)?.value || '';
-      const correctRadio = container.querySelector(`input[name="t-sq-correct-${i}"]:checked`);
-      const correct_index = correctRadio ? parseInt(correctRadio.value) : 0;
-      const explanation = container.querySelector(`.t-sq-exp[data-idx="${i}"]`)?.value || '';
-      const subject = container.querySelector(`.t-sq-subject[data-idx="${i}"]`)?.value || question;
-      const relation = container.querySelector(`.t-sq-relation[data-idx="${i}"]`)?.value || 'правильный ответ';
-      questions.push({ id: i + 1, topic, question, options: [opt0, opt1, opt2, opt3], correct_index, explanation, identity: { subject, relation, answer: [opt0, opt1, opt2, opt3][correct_index] || '' } });
-    }
-    return questions;
+  function readForm(superGame) {
+    const prefix = superGame ? 't-sq-' : 't-q-';
+    const container = document.getElementById(superGame ? 'trivia-editor-super-questions' : 'trivia-editor-questions');
+    return Array.from({length:superGame ? 3 : 5}, (_, i) => {
+      const controls = container.querySelectorAll(`[data-idx="${i}"],input[name="${prefix}correct-${i}"]`);
+      const fields = {}, radios = [], value = field => fields[field]?.value || '';
+      const raw = el => el.type === 'radio' && !el.checked ? null : el.value, observed = Array.from(controls, raw);
+      const row = {i, superGame, changed() {
+        let dirty = false;
+        controls.forEach((el, j) => { const v = raw(el); if (v !== observed[j]) { observed[j] = v; dirty = true; } });
+        return dirty;
+      }, read() {
+        const checked = radios.find(el => el.checked), correct_index = checked ? parseInt(checked.value) : 0;
+        const question = value('text'), options = Array.from({length:4}, (_, j) => value('opt-' + j));
+        return {id:i+1, topic:value('topic') || 'Общие знания', question, options, correct_index, explanation:value('exp'),
+          identity:{subject:value('subject') || question, relation:value('relation') || 'правильный ответ', answer:options[correct_index] || ''}};
+      }};
+      for (const el of controls) {
+        if (el.name === prefix + 'correct-' + i) radios.push(el);
+        else for (const cls of el.classList) if (cls.startsWith(prefix)) fields[cls.slice(prefix.length)] ??= el;
+        knownFields.add(el);
+      }
+      questionRows.push(row);
+      return row.read();
+    });
   }
 
   async function currentServerPuzzle(date) {
@@ -645,8 +639,8 @@ const TriviaModule = (() => {
 
     const pane = document.getElementById('trivia-editor-pane');
     pane.addEventListener('focusin', event => rememberFocus(event.target));
-    pane.addEventListener('input', event => {rememberFocus(event.target); const state = captureDraft(); if (state) renderDraftStatus(state);});
-    pane.addEventListener('change', () => {const state = captureDraft(); if (state) renderDraftStatus(state);});
+    pane.addEventListener('input', event => {rememberFocus(event.target); const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
+    pane.addEventListener('change', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
     document.getElementById('trivia-refresh-list').addEventListener('click', () => loadPuzzles());
     document.getElementById('trivia-editor-reload').addEventListener('click', () => loadPuzzles({discard:true}));
     document.getElementById('trivia-editor-continue').addEventListener('click', () => {document.getElementById('trivia-editor-conflict').hidden=true;restoreFocus();});

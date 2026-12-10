@@ -245,3 +245,48 @@ async def test_dirty_drafts_survive_date_navigation_and_neighbor_regeneration():
     assert.equal(await page.locator('.t-sq-text[data-idx="0"]').inputValue(),'GENERATED SUPER');
 """,
     )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_typing_tracks_browser_owned_values_and_restores_derived_fields_on_revert():
+    client = quart_app.test_client()
+    async with client.session_transaction() as session:
+        session["authenticated"] = True
+    response = await client.get("/admin_daily")
+    _run_state_browser(
+        {"html": (await response.get_data()).decode("utf-8"), "headers": dict(response.headers)},
+        r"""
+    const initial = i => ({id:i+1,topic:'Тема',question:'Вопрос '+i,options:['1','2','3','4'],correct_index:0,explanation:''});
+    const puzzle={date:'2032-03-01',revision:7,status:'ready',
+      questions:Array.from({length:5},(_,i)=>initial(i)),super_questions:Array.from({length:3},(_,i)=>initial(i))};
+    await page.route('**/api/**',r=>r.fulfill({json:new URL(r.request().url()).pathname==='/api/admin/dailytrivia'
+      ? {puzzles:[puzzle],today:puzzle.date} : {}}));
+    await page.goto('http://natal.test/admin_daily#trivia');
+    await page.locator('#trivia-puzzles-list [data-date="2032-03-01"]').click();
+    const topic=page.locator('.t-q-topic[data-idx="0"]'), sibling=page.locator('.t-sq-topic[data-idx="1"]');
+    await topic.fill('Разминка'); await topic.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    const checked=page.locator('input[name="t-sq-correct-1"]:checked');
+    await checked.evaluate(el=>{el.value='2';});
+    await topic.fill('Космос');
+    assert.match(await page.locator('#trivia-editor-status').textContent(), /обычные несохранены.*супер несохранены/);
+    await checked.evaluate(el=>{el.value='0';});
+    await topic.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    await sibling.evaluate(el=>{el.value='Автозаполнение';});
+    await topic.fill('Космос');
+    assert.match(await page.locator('#trivia-editor-status').textContent(), /обычные несохранены.*супер несохранены/);
+    await topic.fill('Тема'); await sibling.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    await page.locator('.t-q-subject[data-idx="0"]').fill('');
+    await page.locator('.t-q-text[data-idx="0"]').fill('Новый вопрос');
+    await page.locator('input[name="t-q-correct-0"][value="2"]').check();
+    await page.locator('.t-q-opt-2[data-idx="0"]').fill('Выбранный вариант');
+    const receipt=await page.evaluate(()=>window.TriviaModule.capture('main'));
+    assert.equal(receipt.revision,7);
+    assert.deepEqual(receipt.submitted[0].identity,{subject:'Новый вопрос',relation:'правильный ответ',answer:'Выбранный вариант'});
+    assert.equal(receipt.submitted[0].correct_index,2);
+    assert.equal(receipt.submitted[1].question,'Вопрос 1');
+    """,
+    )
