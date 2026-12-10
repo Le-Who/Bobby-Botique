@@ -16,6 +16,10 @@ New command saves carry a version-one object with the exact prompt, display titl
 
 The save API owns a fresh pooled connection and its top-level repeatable-read transaction; it does not accept a caller transaction. The account, active role, bounded title seed, and header/transcript copy come from that committed snapshot. Uncommitted writes on another connection are not saved, and rolling that caller back does not undo a successful independent save. It uses the existing database procedure to copy eligible turns, not a second independently implemented filter. The owning chat row is held against conflicting updates during capture. New messages committed after the snapshot belong to a later save. Existing importers with an explicit numeric role retain legacy reference semantics. Restoring an owned, validated archive initializes an absent active chat in the same transaction and checks privacy again if another initializer won the insert. A foreign or unreadable archive never initializes a chat. Scope belongs to the transaction, not the connection pool. Failed commits are not acknowledged as success; an ambiguous lost commit acknowledgement yields an error without automatic re-submission.
 
+### Compressed conversation history
+
+The active `chats.context_summary` belongs to the same topic as its turns. Save copies it directly inside PostgreSQL, in that same snapshot, to the existing private `conversations.summary` field. A missing or uninitialized chat has no captured summary. Switch replaces the active summary alongside the turns, including a stored empty string or SQL NULL; it never borrows from the topic being left. This is historical context, not a system instruction. The owner can export or delete it with that archive. No schema change or historical backfill is required. Older workers cannot provide this guarantee; drain them before advertising it.
+
 ## Rollout and rollback
 
 1. Back up using the normal database process. Rehearse on a throwaway clone; run the numbered migration runner, check mode, native save/restore contracts and commit/error tests. No production service is needed for qualification.

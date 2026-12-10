@@ -142,6 +142,7 @@ async def test_legacy_numeric_and_unknown_role_do_not_reinterpret_history(db_con
 async def test_role_account_state_and_copy_keep_the_same_snapshot(db_conn, contract_pool, monkeypatch):
     uid = 93213
     await owner(db_conn, uid, "before")
+    await db_conn.execute("UPDATE chats SET context_summary='first topic' WHERE user_id=$1", uid)
     await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','initial')", uid)
     saved_header = asyncio.Event()
     release = asyncio.Event()
@@ -164,7 +165,9 @@ async def test_role_account_state_and_copy_keep_the_same_snapshot(db_conn, contr
             )
             source_pid = source.get_server_pid()
             changed = asyncio.create_task(
-                source.execute("UPDATE chats SET system_prompt='after' WHERE user_id=$1", uid)
+                source.execute(
+                    "UPDATE chats SET system_prompt='after',context_summary='next topic' WHERE user_id=$1", uid
+                )
             )
             try:
                 async with asyncio.timeout(4):
@@ -177,10 +180,15 @@ async def test_role_account_state_and_copy_keep_the_same_snapshot(db_conn, contr
     finally:
         release.set()
         await asyncio.gather(job, return_exceptions=True)
-    row = await db_conn.fetchrow("SELECT title,role_snapshot FROM conversations WHERE user_id=$1 AND id=$2", uid, cid)
-    assert row["title"] == "initial" and row["role_snapshot"]["prompt"] == "before"
+    row = await db_conn.fetchrow(
+        "SELECT title,role_snapshot,summary FROM conversations WHERE user_id=$1 AND id=$2", uid, cid
+    )
+    assert row["title"] == "initial" and row["role_snapshot"]["prompt"] == "before" and row["summary"] == "first topic"
     assert [r["content"] for r in await repo.get_conversation_messages(cid, uid)] == ["initial"]
-    assert await db_conn.fetchval("SELECT system_prompt FROM chats WHERE user_id=$1", uid) == "after"
+    assert tuple(await db_conn.fetchrow("SELECT system_prompt,context_summary FROM chats WHERE user_id=$1", uid)) == (
+        "after",
+        "next topic",
+    )
     await db_conn.execute("UPDATE chats SET private_data_blocked=true WHERE user_id=$1", uid)
     assert await repo.save_conversation(uid, None) is None
     assert await repo.get_conversation_count(uid) == 1

@@ -162,8 +162,9 @@ async def save_conversation(
             elif role_id is not None:
                 return None
             rows = await db_query(
-                """INSERT INTO public.conversations (user_id,title,role_type,role_id,token_budget,role_snapshot)
-                   VALUES($1,$2,$3,$4,$5,$6::text::jsonb) RETURNING id""",
+                """INSERT INTO public.conversations (user_id,title,role_type,role_id,token_budget,role_snapshot,summary)
+                   VALUES($1,$2,$3,$4,$5,$6::text::jsonb,(SELECT context_summary FROM public.chats
+                         WHERE user_id=$1 AND token_count IS NOT NULL)) RETURNING id""",
                 (
                     user_id,
                     _snapshot_title(title, profile["title_seed"]),
@@ -314,14 +315,14 @@ async def switch_to_conversation(user_id: int, conversation_id: int) -> bool:
 
             if role_prompt is not None or snapshot is not None:
                 await db_query(
-                    "UPDATE public.chats SET token_count = 0, system_prompt = $1 WHERE user_id = $2",
-                    (role_prompt, user_id),
+                    "UPDATE public.chats SET token_count = 0, system_prompt = $1, context_summary = $3 WHERE user_id = $2",
+                    (role_prompt, user_id, conv_data[0]["summary"]),
                     conn=conn,
                 )
             else:
                 await db_query(
-                    "UPDATE public.chats SET token_count = 0 WHERE user_id = $1",
-                    (user_id,),
+                    "UPDATE public.chats SET token_count = 0, context_summary = $2 WHERE user_id = $1",
+                    (user_id, conv_data[0]["summary"]),
                     conn=conn,
                 )
 
