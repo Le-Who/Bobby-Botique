@@ -65,6 +65,11 @@ def test_automatic_turns_keep_capturing_and_resume_only_after_provider_setup():
     _run_lifecycle("automatic_turns")
 
 
+@pytest.mark.parametrize("codec", ["native", "missing", "failed"])
+def test_microphone_wire_is_identical_with_native_failed_or_missing_base64(codec):
+    _run_lifecycle(f"pcm_wire_{codec}")
+
+
 def test_manual_mode_still_uses_explicit_turn_boundaries():
     _run_lifecycle("manual_stop")
 

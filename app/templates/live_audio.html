@@ -1317,8 +1317,15 @@ function endSession() {
   haptic?.notificationOccurred('success');
 }
 
+let useNativeMicBase64 = true;
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
+  if (useNativeMicBase64) {
+    try {
+      if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+    } catch {}
+    useNativeMicBase64 = false;
+  }
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);

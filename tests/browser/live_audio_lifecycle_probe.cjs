@@ -136,6 +136,32 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       assert.deepEqual(value.stops, payload.scenario === 'permission_denied' ? [] : [1]);
       assert.deepEqual(value.closes, payload.scenario === 'worklet_failure' ? [1] : []);
       assert.deepEqual(value.events, []);
+    } else if (payload.scenario.startsWith('pcm_wire_')) {
+      await page.waitForFunction(() => recording);
+      const mode = payload.scenario.slice('pcm_wire_'.length);
+      const result = await page.evaluate(mode => {
+        const send = data => metrics.worklets.at(-1).port.onmessage({ data });
+        const sock = metrics.sockets.at(-1);
+        const original = Uint8Array.prototype.toBase64;
+        const native = original || function() { return btoa(String.fromCharCode(...this)); };
+        let calls = 0;
+        try {
+          Uint8Array.prototype.toBase64 = mode === 'missing' ? undefined : function() {
+            calls++;
+            if (mode === 'failed') throw Error('codec unavailable');
+            return native.call(this);
+          };
+          send(Uint8Array.of(13, 251, 255, 25).subarray(1, 3));
+          send(new ArrayBuffer(0));
+          send(Uint8Array.of(255).buffer);
+          return { calls, frames: sock.sent };
+        } finally { Uint8Array.prototype.toBase64 = original; }
+      }, mode);
+      assert.equal(result.calls, { native: 3, missing: 0, failed: 1 }[mode]);
+      assert.deepEqual(result.frames, ['+/8=', '', '/w=='].map(data => ({
+        type: 'realtime_input', mime_type: 'audio/pcm;rate=16000', data,
+      })));
+      await page.locator('#mic-btn').click();
     } else if (payload.scenario === 'automatic_turns') {
       await page.waitForFunction(() => document.getElementById('mic-btn').classList.contains('recording'));
       const result = await page.evaluate(() => {
