@@ -331,3 +331,64 @@ def test_search_cities_covers_release_smoke_set(query: str, timezone_prefix: str
 
     assert results, query
     assert results[0].timezone.startswith(timezone_prefix)
+
+
+def _timezone_city(index, latitude, longitude):
+    return CityRecord(str(index), str(index), "", "", latitude, longitude, f"zone-{index}", 1)
+
+
+def _exhaustive_zone(cities, latitude, longitude):
+    nearest = min(
+        cities,
+        key=lambda city: city_catalog._distance_key(latitude, longitude, city.latitude, city.longitude),
+        default=None,
+    )
+    return nearest.timezone if nearest is not None else None
+
+
+@pytest.mark.parametrize(
+    ("points", "query"),
+    [
+        ([], (0, 0)),
+        ([(60, 4), (-1, 7), (1, 7)], (0, 7)),
+        ([(60, 4), (1, 7), (-1, 7)], (0, 7)),
+        ([(38, 5), (0, 0), (0, 0)], (0, 0)),
+        ([(89.99, -179.99), (89.99, 179.99), (89.8, -12)], (90, -180)),
+        ([(-89, -180), (-89, 0), (-89, 180)], (-90, 180)),
+        ([(0, -179), (0, 170)], (0, 179.99)),
+        ([(1, 2), (3, 4)], (float("nan"), 2)),
+        ([(1, 2), (3, 4)], (2, float("inf"))),
+        ([(float("nan"), 1), (2, 2), (2, 3)], (2, 2)),
+        ([(1, 1), (2, float("nan")), (2, 3)], (2, 2)),
+    ],
+)
+def test_nearest_timezone_preserves_metric_order_and_legacy_fallback(points, query):
+    cities = [_timezone_city(index, *point) for index, point in enumerate(points)]
+    assert CityCatalog(cities).nearest_timezone(*query) == _exhaustive_zone(cities, *query)
+
+
+def test_nearest_timezone_matches_exhaustive_lookup_on_seeded_catalog():
+    import random
+
+    rng = random.Random(19315)
+    cities = [_timezone_city(index, rng.uniform(-90, 90), rng.uniform(-180, 180)) for index in range(240)]
+    catalog = CityCatalog(cities)
+    for _ in range(250):
+        point = rng.uniform(-90, 90), rng.uniform(-180, 180)
+        assert catalog.nearest_timezone(*point) == _exhaustive_zone(cities, *point)
+
+
+def test_nearest_timezone_skips_cities_outside_the_winning_latitude_band(monkeypatch):
+    cities = [_timezone_city(index, index - 90, 0) for index in range(181)]
+    catalog = CityCatalog(cities)
+    calls = 0
+    actual = city_catalog._distance_key
+
+    def count(*args):
+        nonlocal calls
+        calls += 1
+        return actual(*args)
+
+    monkeypatch.setattr(city_catalog, "_distance_key", count)
+    assert catalog.nearest_timezone(0.11, 0) == "zone-90"
+    assert calls < 10

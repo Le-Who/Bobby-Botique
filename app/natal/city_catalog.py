@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -181,6 +182,11 @@ class CityRecord:
 class CityCatalog:
     def __init__(self, cities: Iterable[CityRecord], countries: Iterable[CountryRecord] = ()) -> None:
         self._cities = list(cities)
+        self._latitude_order = (
+            sorted(range(len(self._cities)), key=lambda index: self._cities[index].latitude)
+            if all(-90 <= city.latitude <= 90 and -180 <= city.longitude <= 180 for city in self._cities)
+            else []
+        )
         self._countries = list(countries)
         self._by_id = {city.geoname_id: city for city in self._cities}
         self._search_rows = [(city, _city_search_names(city)) for city in self._cities]
@@ -249,14 +255,29 @@ class CityCatalog:
         return self._by_id.get(str(geoname_id))
 
     def nearest_timezone(self, latitude: float, longitude: float) -> str | None:
-        nearest = min(
-            self._cities,
-            key=lambda city: _distance_key(latitude, longitude, city.latitude, city.longitude),
-            default=None,
-        )
-        if nearest is None:
-            return None
-        return nearest.timezone
+        """Find the same nearest city as a full scan; break exact ties by original position."""
+        cities = self._cities
+        order = self._latitude_order
+        if not order or not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            nearest = min(
+                cities, key=lambda city: _distance_key(latitude, longitude, city.latitude, city.longitude), default=None
+            )
+            return nearest.timezone if nearest is not None else None
+
+        pivot = bisect_left(order, latitude, key=lambda index: cities[index].latitude)
+        best_index = 0
+        best_distance = _distance_key(latitude, longitude, cities[0].latitude, cities[0].longitude)
+        for offsets in (range(pivot, len(order)), range(pivot - 1, -1, -1)):
+            for offset in offsets:
+                index = order[offset]
+                city = cities[index]
+                delta = latitude - city.latitude
+                if delta * delta > best_distance:
+                    break
+                distance = _distance_key(latitude, longitude, city.latitude, city.longitude)
+                if distance < best_distance or (distance == best_distance and index < best_index):
+                    best_distance, best_index = distance, index
+        return cities[best_index].timezone
 
 
 def search_cities(query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:
