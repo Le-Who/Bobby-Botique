@@ -484,7 +484,6 @@ const CrocModule = (() => {
       const old = previous?.querySelector('img[data-file-id]');
       if (!missing && old && old.dataset.fileId === image.dataset.fileId &&
           (old.naturalWidth || old.parentNode.querySelector('.image-spinner'))) {
-        // Keep the displayed or pending preview on this card; this is not a cross-view image cache.
         image.parentNode.replaceWith(old.parentNode);
       } else if (image.dataset.fileId) loadImage(image);
       if (previous) { releasePictures(previous); previous.remove(); }
