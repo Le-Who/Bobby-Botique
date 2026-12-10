@@ -23,7 +23,7 @@ from app.utils.json_compat import json
 from app.utils.logging_config import timed_operation
 
 
-async def get_role_data(role_key: str, user_id: int) -> dict[str, Any] | None:
+async def get_role_data(role_key: str, user_id: int, *, conn=None) -> dict[str, Any] | None:
     """
     Получает data roles (название, промпт) по keyу.
     Поддерживает системные roles (from prompts.py) и userские (from БД).
@@ -36,9 +36,12 @@ async def get_role_data(role_key: str, user_id: int) -> dict[str, Any] | None:
     if role_key.startswith("user_role:"):
         try:
             role_id = int(role_key.split(":")[1])
+            if not -(2**31) <= role_id < 2**31:
+                return None
             res = await db_query(
                 "SELECT id, title, prompt FROM user_roles WHERE id = $1 AND user_id = $2",
                 (role_id, user_id),
+                conn=conn,
             )
             if res:
                 return {
@@ -48,8 +51,11 @@ async def get_role_data(role_key: str, user_id: int) -> dict[str, Any] | None:
                     "is_custom": True,
                     "key": role_key,
                 }
-        except ValueError, IndexError, asyncpg.PostgresError:
+        except ValueError, IndexError:
             pass
+        except asyncpg.PostgresError:
+            if conn is not None:
+                raise
     elif role_key in DEFAULT_ROLES:
         meta = DEFAULT_ROLES[role_key]
         return {

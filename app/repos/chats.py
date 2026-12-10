@@ -7,6 +7,7 @@ and is re-exported here for convenience.
 """
 
 import logging
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -226,6 +227,75 @@ async def _insert_exchange(conn, user_id: int, question: str, answer: str) -> bo
     if len(inserted) == 1:
         raise RuntimeError("Incomplete chat exchange")
     return len(inserted) == 2
+
+
+RoleChange = Literal["changed", "unchanged", "refused", "not_found", "invalid_prompt"]
+
+
+async def set_chat_role(user_id: int, role_key: str | None) -> tuple[RoleChange, str]:
+    """Return a decision only after commit. The same owner transaction resolves the role and stores its prompt."""
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        result = await _set_chat_role(conn, user_id, role_key)
+        await clear_user_context(conn=conn, raise_on_error=True)
+    return result
+
+
+async def _set_chat_role(conn, user_id: int, key: str | None) -> tuple[RoleChange, str]:
+    from app.repos.conversations import get_role_data
+    from app.repos.users import is_admin
+
+    await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+    admin = is_admin(user_id)
+    authorized = await conn.fetchval(
+        "SELECT TRUE FROM public.users WHERE user_id=$1 AND (is_authorized=1 OR $2::boolean) FOR KEY SHARE",
+        user_id,
+        admin,
+    )
+    if not authorized:
+        return "refused", ""
+    title, prompt = "", None
+    if key is not None:
+        role = await get_role_data(key, user_id, conn=conn)
+        if not role:
+            return "not_found", ""
+        if not role["prompt"]:
+            return "invalid_prompt", ""
+        title, prompt = role["title"], role["prompt"]
+
+    # The account lock protects erasure. Other initializers need not use our advisory lock.
+    await conn.execute(
+        """INSERT INTO public.chats (user_id, model) SELECT $1, $2
+           WHERE NOT EXISTS (SELECT 1 FROM public.chats WHERE user_id=$1)
+           ON CONFLICT (user_id) DO NOTHING""",
+        user_id,
+        _default_model(),
+    )
+    row = await conn.fetchrow(
+        """SELECT system_prompt, token_count IS NULL AS legacy, private_data_blocked
+           FROM public.chats WHERE user_id=$1 FOR UPDATE""",
+        user_id,
+    )
+    if not row or row["private_data_blocked"]:
+        return "refused", ""
+    if not row["legacy"] and row["system_prompt"] == prompt:
+        return "unchanged", title
+    saved = await conn.fetchval(
+        """UPDATE public.chats SET system_prompt=$2,
+           model=CASE WHEN token_count IS NULL THEN COALESCE(NULLIF(model, ''), $3) ELSE model END,
+           token_count=COALESCE(token_count, 0) WHERE user_id=$1 AND EXISTS (
+               SELECT 1 FROM public.users WHERE user_id=$1 AND (is_authorized=1 OR $4::boolean)
+           ) RETURNING TRUE""",
+        user_id,
+        prompt,
+        _default_model(),
+        admin,
+    )
+    if not saved:
+        return "refused", ""
+    return ("unchanged" if row["legacy"] and prompt is None else "changed"), title
 
 
 @timed_operation("get_chat_settings")

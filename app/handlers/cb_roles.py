@@ -21,7 +21,7 @@ from app.handlers.interaction_work import (
 from app.metrics import role_conv_metrics
 from app.observability.content import content_fields
 from app.prompt_registry import get_registry
-from app.repos.chats import get_user_chat, update_user_chat
+from app.repos.chats import get_user_chat, set_chat_role, update_user_chat
 from app.repos.conversations import get_role_data
 from app.repos.roles import (
     create_custom_role,
@@ -123,55 +123,51 @@ async def start_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def role_apply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = await editable_callback(update)
-    if query is None:
-        return
-    user_id = query.from_user.id
-    if await reject_busy_interaction(user_id, query.answer):
-        return
-    key = callback_argument(query)
-    if not key:
-        await query.answer("❌ Роль не найдена.")
-        return
-    role_title = ""
-
-    chat_state, role_data = await asyncio.gather(get_user_chat(user_id), get_role_data(key, user_id))
-
-    if not role_data:
-        await query.answer("❌ Роль не найдена.")
-        return
-
-    if not role_data.get("prompt"):
-        await query.answer("❌ Выбранная роль содержит некорректный промпт.")
-        return
-
-    chat_state.system_prompt = role_data["prompt"]
-    role_title = role_data["title"]
-
-    await role_conv_metrics.record_role_application(role_data["key"])
-
-    await update_user_chat(user_id, chat_state)
-
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
-    await _edit_role_menu(query, text, parse_mode, reply_markup)
-    await query.answer(f"✅ Роль '{role_title}' применена.")
+    await _change_role(update, clear=False)
 
 
 async def role_clear_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _change_role(update, clear=True)
+
+
+async def _change_role(update: Update, *, clear: bool) -> None:
     query = await editable_callback(update)
     if query is None:
         return
     user_id = query.from_user.id
     if await reject_busy_interaction(user_id, query.answer):
         return
-    chat_state = await get_user_chat(user_id)
-    chat_state.system_prompt = None
-    await update_user_chat(user_id, chat_state)
-    await role_conv_metrics.record_role_clear()
+    key = None if clear else callback_argument(query)
+    if key == "":
+        await query.answer("❌ Роль не найдена.")
+        return
+    try:
+        outcome, title = await set_chat_role(user_id, key)
+    except Exception as exc:
+        logging.warning("Could not confirm role change: %s", type(exc).__name__)
+        await query.answer("Не удалось подтвердить изменение. Открой меню ролей и проверь.")
+        return
+    if outcome == "refused":
+        await query.answer("Сейчас изменить роль нельзя. Открой меню позже.")
+        return
+    if outcome == "not_found":
+        await query.answer("❌ Роль не найдена.")
+        return
+    if outcome == "invalid_prompt":
+        await query.answer("❌ Выбранная роль содержит некорректный промпт.")
+        return
+    if outcome == "unchanged":
+        await query.answer("Роль уже сброшена." if clear else "Эта роль уже выбрана.")
+    elif key is None:
+        await query.answer("🧹 Роль сброшена.")
+        await role_conv_metrics.record_role_clear()
+    else:
+        await query.answer(f"✅ Роль '{title}' применена.")
+        await role_conv_metrics.record_role_application(key)
 
-    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, chat_state, view_mode="hub")
+    # Read the durable view, not an optimistic copy. A rendering failure cannot reverse a confirmed change.
+    text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="hub")
     await _edit_role_menu(query, text, parse_mode, reply_markup)
-    await query.answer("🧹 Роль сброшена.")
 
 
 async def role_create_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
