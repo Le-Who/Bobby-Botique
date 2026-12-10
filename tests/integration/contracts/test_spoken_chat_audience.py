@@ -77,7 +77,6 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
             return await super().do_request(url, method, request_data, *args, **kwargs)
 
     monkeypatch.setattr(multimodal_processor, "transcribe_voice", asr)
-    monkeypatch.setattr(ai_chat, "_handle_regular_chat", answer)
     monkeypatch.setattr("app.intent_router.try_direct_intent", AsyncMock(return_value=None))
     monkeypatch.setattr(
         "app.voice_intent.detect_tts_intent", AsyncMock(return_value=SimpleNamespace(explicit_tts=False))
@@ -96,6 +95,7 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
     )
     messages.register(app)
     callbacks.register(app)
+    monkeypatch.setattr(ai_chat, "_handle_regular_chat", answer)
     state.purge_user_runtime_state(OWNER)
     dedup.clear_user_dedup(OWNER)
     root = {"chat": owner_chat, "from": BOT, "date": 1, "message_id": 23, "text": f"Полное предложение: {QUOTE}"}
