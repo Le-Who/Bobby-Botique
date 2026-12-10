@@ -42,6 +42,7 @@ def reasoning_web(monkeypatch):
     monkeypatch.setattr(web.settings, "AVAILABLE_MODELS", [GEMINI])
     monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=state))
+    monkeypatch.setattr("app.repos.chats.get_chat_settings", AsyncMock(return_value=state))
     monkeypatch.setattr("app.repos.chats.update_user_chat", writes)
     monkeypatch.setattr("app.repos.chats.set_ltm_enabled", consent)
     monkeypatch.setattr("app.repos.roles.get_user_custom_roles", AsyncMock(return_value=[]))
@@ -76,7 +77,12 @@ def select_profile(web, provider, effort="none"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effort,source", [("none", "admin"), ("low", "admin"), (None, "model_default")])
-async def test_get_effective_openai_reasoning_uses_pinned_profile_not_saved_gemini(reasoning_web, effort, source):
+async def test_get_effective_openai_reasoning_uses_pinned_profile_not_saved_gemini(
+    reasoning_web, effort, source, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.repos.chats.get_user_chat", AsyncMock(side_effect=AssertionError("unexpected history read"))
+    )
     web = reasoning_web
     select_profile(web, "openai", effort)
     response = await web.client.get("/webapp/api/settings", headers=web.headers)

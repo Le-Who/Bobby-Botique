@@ -1080,10 +1080,10 @@ async def api_get_settings(user_id: int):
     """Get current chat settings for the user."""
     try:
         from app.handlers import menus
-        from app.repos.chats import get_user_chat
+        from app.repos.chats import get_chat_settings
         from app.repos.roles import get_user_custom_roles
 
-        chat_state = await get_user_chat(user_id)
+        chat_state = await get_chat_settings(user_id)
         if not chat_state:
             return jsonify({"error": "no_chat"}), 404
         thinking_editable = not menus.openai_reasoning_readonly(chat_state)

@@ -165,6 +165,37 @@ async def get_user_chat(user_id: int) -> ChatState | None:
             await clear_user_context(conn=conn)
 
 
+@timed_operation("get_chat_settings")
+async def get_chat_settings(user_id: int) -> ChatStateRow:
+    """Read the Mini App settings without loading the conversation history."""
+    if not db_manager.is_connected:
+        await reconnect_database()
+
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        try:
+            rows = await db_query(
+                """
+                SELECT c.model, c.system_prompt, c.thinking_level, c.search_enabled,
+                       c.ltm_enabled, c.temperature, c.voice_id, c.tts_temperature
+                FROM public.users u
+                JOIN public.chats c ON c.user_id = u.user_id
+                WHERE u.user_id = $1 AND c.token_count IS NOT NULL
+                """,
+                (user_id,),
+                conn=conn,
+            )
+        finally:
+            await clear_user_context(conn=conn)
+
+    fields = dict(rows[0]) if rows else {}
+    fields["model"] = fields.get("model") or _default_model()
+    try:
+        return ChatStateRow.model_validate(fields)
+    except ValidationError:
+        return ChatStateRow.model_construct(**fields)
+
+
 def _default_model() -> str:
     return settings.DEFAULT_MODEL if settings else "gemini-3.1-flash-lite"
 

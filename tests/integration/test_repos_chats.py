@@ -1,5 +1,6 @@
 """Integration tests for the real chat-state repository APIs."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -111,6 +112,65 @@ class TestChatStateLifecycle:
         assert loaded is not None
         assert loaded.token_count == 25
         assert loaded.history == [{"role": "user", "parts": ["Current message"]}]
+
+
+class TestChatSettingsProjection:
+    fields = (
+        "model",
+        "system_prompt",
+        "thinking_level",
+        "search_enabled",
+        "ltm_enabled",
+        "temperature",
+        "voice_id",
+        "tts_temperature",
+    )
+
+    @pytest.mark.parametrize("kind", ["missing_user", "missing_chat", "null_count", "legacy_null", "custom"])
+    async def test_matches_full_chat_without_touching_history(self, kind, db_conn_with_user, test_user_id, monkeypatch):
+        conn = db_conn_with_user
+        user_id = test_user_id + 1 if kind == "missing_user" else test_user_id
+        if kind not in {"missing_user", "missing_chat"}:
+            await conn.execute(
+                """
+                INSERT INTO chats(user_id, model, system_prompt, thinking_level, search_enabled,
+                                  ltm_enabled, temperature, voice_id, tts_temperature, token_count)
+                VALUES($1, $2, 'Привет 🌿', 'high', $3, false, 0.7, 'Kore', 0.3, $4)
+                """,
+                user_id,
+                None if kind == "legacy_null" else "custom-model",
+                None if kind == "legacy_null" else True,
+                None if kind == "null_count" else 42,
+            )
+            await conn.execute(
+                "INSERT INTO active_chat_messages(user_id, role, content) VALUES ($1, 'user', 'synthetic')",
+                user_id,
+            )
+        original = await chats.get_user_chat(user_id)
+        assert original is not None
+        relations = set()
+        original_query = chats.db_query
+
+        async def inspect_query(sql, params, *, conn):
+            plan = json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + sql, *params))
+            pending = [plan[0]["Plan"]]
+            while pending:
+                node = pending.pop()
+                if relation := node.get("Relation Name"):
+                    relations.add(relation)
+                pending.extend(node.get("Plans", []))
+            return await original_query(sql, params, conn=conn)
+
+        monkeypatch.setattr(chats, "db_query", inspect_query)
+        settings = await chats.get_chat_settings(user_id)
+        assert {name: getattr(settings, name) for name in self.fields} == {
+            name: getattr(original, name) for name in self.fields
+        }
+        assert not hasattr(settings, "history")
+        assert relations == {"users", "chats"}
+        count = int(kind not in {"missing_user", "missing_chat"})
+        assert await conn.fetchval("SELECT COUNT(*) FROM chats WHERE user_id = $1", user_id) == count
+        assert await conn.fetchval("SELECT COUNT(*) FROM active_chat_messages WHERE user_id = $1", user_id) == count
 
 
 class TestActiveChatMessages:
