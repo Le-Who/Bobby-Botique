@@ -538,12 +538,11 @@ async def _handle_regular_chat(
         from app.metrics import role_conv_metrics
         from app.prompt_registry import estimate_tokens_cyrillic
 
-        tokens_saved = sum(estimate_tokens_cyrillic(assembler._extract_text(msg)) for msg in assembled.dropped_messages)
         summary_len = estimate_tokens_cyrillic(assembled.summary) if assembled.summary else 0
         tier = "llm" if assembled.llm_summarization_scheduled else "local"
         await role_conv_metrics.record_summarization(
             reason=f"{tier}: dropped {assembled.messages_dropped} msgs",
-            tokens_saved=tokens_saved,
+            tokens_saved=assembled.dropped_tokens,
             summary_length=summary_len,
         )
 

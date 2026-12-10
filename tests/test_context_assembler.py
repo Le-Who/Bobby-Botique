@@ -85,6 +85,39 @@ def test_summary_context_uses_controlled_preamble_and_ack_without_reexpanding_da
     ]
 
 
+@pytest.mark.parametrize("cost", [29_999, 30_000, 30_001])
+def test_dropped_tokens_and_digest_measure_different_views_of_the_turn(cost):
+    import hashlib
+
+    history = [make_msg("user", "Q" * (3 * cost)), *(make_msg("model", "ю") for _ in range(4))]
+    result = ContextAssembler().assemble(history, " 🐈 ", "system|user:🛠", token_budget=12_000)
+    assert result.dropped_tokens == cost and result.messages_dropped == 1
+    assert result.llm_summarization_scheduled is (cost >= LLM_SUMMARY_TOKEN_THRESHOLD)
+    text = [" ".join(m["parts"]) for m in result.history]
+    full = result.system_instruction + "".join(f"|{m['role']}:{t}" for m, t in zip(result.history, text, strict=True))
+    assert result.audit_hash == hashlib.sha256(full.encode()).hexdigest()[:12]
+    assert result.budget.history + result.budget.summary + result.budget.user_message == sum(
+        estimate_tokens_cyrillic(t) for t in text
+    )
+    assert result.retained_history == history[1:] and len(result.history) < len(result.retained_history) + 3
+
+
+def test_summary_keeps_last_nonempty_snippets_per_role_in_chronological_order():
+    history = [
+        *(make_msg("user", str(i)) for i in range(12)),
+        make_msg("tool", "must not appear"),
+        make_msg("user", ""),
+        *(make_msg("model", f"answer {i}") for i in range(7)),
+        make_msg("model", "я" * 151),
+        *(make_msg("model", "retained") for _ in range(4)),
+    ]
+    result = ContextAssembler().assemble(history, "?", "s", existing_summary=" prior ", token_budget=12_000)
+    assert result.summary == (
+        "prior\nТемы пользователя: 7 | 8 | 9 | 10 | 11\nКлючевые ответы: answer 5 | answer 6 | " + "я" * 150 + "..."
+    )
+    assert result.retained_history == history[-4:]
+
+
 def test_edited_summary_wrapper_counts_toward_provider_context_budget():
     from app.prompt_registry import prompt_scope
 

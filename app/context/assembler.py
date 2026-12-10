@@ -91,26 +91,10 @@ class ContextAssembler:
             existing_summary = truncate_to_token_budget(existing_summary, SUMMARY_BUDGET)
             budget.summary = self._summary_token_cost(existing_summary)
 
-        available = budget.available_for_history
-        total_history_tokens = sum(estimate_tokens_cyrillic(self._extract_text(message)) for message in history)
-        if total_history_tokens > available:
-            summary_allowance = SUMMARY_BUDGET + self._summary_token_cost("")
-            available = max(0, available - max(0, summary_allowance - budget.summary))
-        trimmed_history, was_truncated, dropped_count, new_summary = self._fit_history(
-            history, available, existing_summary
-        )
-
+        trimmed_history, dropped_msgs, dropped_tokens, was_truncated = self._fit_history(history, budget)
+        new_summary = self._create_summary_local(dropped_msgs, existing_summary) if dropped_msgs else existing_summary
         if new_summary and new_summary != existing_summary:
             budget.summary = self._summary_token_cost(new_summary)
-
-        llm_scheduled = False
-        dropped_msgs: list[dict[str, Any]] = []
-        if was_truncated:
-            kept_count = len(trimmed_history)
-            dropped_msgs = list(history[: len(history) - kept_count])
-            dropped_tokens = sum(estimate_tokens_cyrillic(self._extract_text(msg)) for msg in dropped_msgs)
-            if dropped_tokens >= LLM_SUMMARY_TOKEN_THRESHOLD:
-                llm_scheduled = True
 
         final_history = self._build_final_history(
             trimmed_history,
@@ -119,10 +103,10 @@ class ContextAssembler:
             user_parts=user_parts,
         )
 
-        final_history_tokens = sum(estimate_tokens_cyrillic(self._extract_text(msg)) for msg in final_history)
+        final_history_tokens, audit_hash = self._measure_prompt(final_history, system_instruction)
         budget.history = final_history_tokens - budget.summary - budget.user_message
-
-        audit_hash = self._compute_audit_hash(final_history, system_instruction)
+        dropped_count = len(dropped_msgs)
+        llm_scheduled = was_truncated and dropped_tokens >= LLM_SUMMARY_TOKEN_THRESHOLD
 
         result = AssembledContext(
             history=final_history,
@@ -133,6 +117,7 @@ class ContextAssembler:
             was_truncated=was_truncated,
             dropped_messages=dropped_msgs,
             messages_dropped=dropped_count,
+            dropped_tokens=dropped_tokens,
             audit_hash=audit_hash,
             llm_summarization_scheduled=llm_scheduled,
         )
@@ -157,62 +142,32 @@ class ContextAssembler:
         return result
 
     def _fit_history(
-        self,
-        history: list[dict[str, Any]],
-        available_tokens: int,
-        existing_summary: str | None,
-    ) -> tuple[list[dict[str, Any]], bool, int, str | None]:
-        """Fit history within available token budget.
+        self, history: list[dict[str, Any]], budget: TokenBudget
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, bool]:
+        """Split canonical turns, counting their tokens once before provider role merging."""
+        available = budget.available_for_history
+        weights = [estimate_tokens_cyrillic(self._extract_text(message)) for message in history]
+        total = sum(weights)
+        if total <= available:
+            return history, [], 0, False
 
-        Strategy:
-        - Keep the most recent messages (they're most relevant).
-        - If history exceeds budget, drop oldest messages.
-        - Create a text summary of dropped messages.
-
-        Returns:
-            (trimmed_history, was_truncated, dropped_count, summary)
-        """
-        if not history:
-            return [], False, 0, existing_summary
-
-        message_tokens = []
-        for msg in history:
-            text = self._extract_text(msg)
-            tokens = estimate_tokens_cyrillic(text)
-            message_tokens.append(tokens)
-
-        total_history_tokens = sum(message_tokens)
-
-        if total_history_tokens <= available_tokens:
-            return list(history), False, 0, existing_summary
-
-        kept_indices: list[int] = []
-        accumulated = 0
-        for i in range(len(history) - 1, -1, -1):
-            msg_tokens = message_tokens[i]
-            if accumulated + msg_tokens > available_tokens and len(kept_indices) >= MIN_HISTORY_MESSAGES:
+        summary_allowance = SUMMARY_BUDGET + self._summary_token_cost("")
+        available = max(0, available - max(0, summary_allowance - budget.summary))
+        start = len(history)
+        kept_tokens = 0
+        for weight in reversed(weights):
+            if kept_tokens + weight > available and len(history) - start >= MIN_HISTORY_MESSAGES:
                 break
-            accumulated += msg_tokens
-            kept_indices.append(i)
-
-        kept_indices.reverse()
-
-        first_kept = kept_indices[0] if kept_indices else len(history)
-
-        dropped_messages = history[:first_kept]
-        trimmed_history = [history[i] for i in kept_indices]
-        dropped_count = len(dropped_messages)
-
-        summary = self._create_summary_local(dropped_messages, existing_summary)
-
+            kept_tokens += weight
+            start -= 1
+        dropped_tokens = total - kept_tokens
         logger.info(
             "Context trimmed: dropped %d messages, kept %d, saved ~%d tokens",
-            dropped_count,
-            len(trimmed_history),
-            total_history_tokens - accumulated,
+            start,
+            len(history) - start,
+            dropped_tokens,
         )
-
-        return trimmed_history, True, dropped_count, summary
+        return history[start:], history[:start], dropped_tokens, True
 
     def _create_summary_local(
         self,
@@ -230,21 +185,19 @@ class ContextAssembler:
         user_questions: list[str] = []
         assistant_points: list[str] = []
 
-        for msg in dropped_messages:
+        for msg in reversed(dropped_messages):
             role = msg.get("role", "")
-            text = self._extract_text(msg)
-
-            if not text:
+            if role == "user" and len(user_questions) < 5:
+                snippets = user_questions
+            elif role == "model" and len(assistant_points) < 3:
+                snippets = assistant_points
+            else:
                 continue
-
-            snippet = text[:150].strip()
-            if len(text) > 150:
-                snippet += "..."
-
-            if role == "user":
-                user_questions.append(snippet)
-            elif role == "model":
-                assistant_points.append(snippet)
+            text = self._extract_text(msg)
+            if text:
+                snippets.append(text[:150].strip() + ("..." if len(text) > 150 else ""))
+            if len(user_questions) == 5 and len(assistant_points) == 3:
+                break
 
         parts: list[str] = []
 
@@ -252,12 +205,10 @@ class ContextAssembler:
             parts.append(existing_summary.strip())
 
         if user_questions:
-            recent_questions = user_questions[-5:]
-            parts.append("Темы пользователя: " + " | ".join(recent_questions))
+            parts.append("Темы пользователя: " + " | ".join(reversed(user_questions)))
 
         if assistant_points:
-            recent_points = assistant_points[-3:]
-            parts.append("Ключевые ответы: " + " | ".join(recent_points))
+            parts.append("Ключевые ответы: " + " | ".join(reversed(assistant_points)))
 
         summary = "\n".join(parts) if parts else None
 
@@ -344,12 +295,15 @@ class ContextAssembler:
         """Extract text content from a message dict."""
         return extract_text(msg)
 
-    def _compute_audit_hash(self, history: list[dict[str, Any]], system_instruction: str) -> str:
-        """Compute a hash of the assembled prompt for audit/debugging."""
-        content = system_instruction
+    def _measure_prompt(self, history: list[dict[str, Any]], system_instruction: str) -> tuple[int, str]:
+        """Measure and hash the exact post-merge provider text without retaining a joined copy."""
+        digest = hashlib.sha256(system_instruction.encode("utf-8"))
+        tokens = 0
         for msg in history:
-            content += f"|{msg.get('role', '')}:{self._extract_text(msg)}"
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
+            text = self._extract_text(msg)
+            tokens += estimate_tokens_cyrillic(text)
+            digest.update(f"|{msg.get('role', '')}:{text}".encode())
+        return tokens, digest.hexdigest()[:12]
 
 
 _assembler = ContextAssembler()

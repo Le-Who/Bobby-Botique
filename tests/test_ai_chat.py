@@ -686,13 +686,13 @@ async def test_failed_truncated_request_rolls_back_summary_and_does_not_schedule
         summary="new request-local summary",
         was_truncated=True,
         messages_dropped=2,
+        dropped_tokens=7,
         audit_hash="audit",
         llm_summarization_scheduled=True,
         dropped_messages=list(original_history),
     )
     assembler = MagicMock()
     assembler.assemble.return_value = assembled
-    assembler._extract_text.side_effect = lambda message: str(message["parts"][0])
     mock_boundaries["delivery"].stream.return_value = FailedDelivery(
         error_code=ErrorCode.EMPTY_RESPONSE,
         displayed_text="No response",
@@ -723,13 +723,13 @@ async def test_successful_async_summary_uses_context_only_compare_and_swap(mock_
         summary="local summary snapshot",
         was_truncated=True,
         messages_dropped=1,
+        dropped_tokens=4,
         audit_hash="audit",
         llm_summarization_scheduled=True,
         dropped_messages=dropped,
     )
     assembler = MagicMock()
     assembler.assemble.return_value = assembled
-    assembler._extract_text.side_effect = lambda message: str(message["parts"][0])
 
     with (
         patch("app.context_assembler.get_assembler", return_value=assembler),

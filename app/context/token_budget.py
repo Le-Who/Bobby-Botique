@@ -96,3 +96,4 @@ class AssembledContext:
     messages_dropped: int = 0
     audit_hash: str = ""
     llm_summarization_scheduled: bool = False
+    dropped_tokens: int = 0
