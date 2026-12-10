@@ -2016,6 +2016,72 @@ def _build_daily_word_mask(word: str) -> str:
     return " ".join("_" for _ in letters)
 
 
+async def _game_socket_player(daily_route: str | None = None) -> int | None:
+    raw = websocket.args.get("initData", "")
+    if not raw:
+        await websocket.close(4003, "initData required")
+        return None
+    token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
+    validated = _validate_init_data(raw, token) if token else None
+    if validated is None:
+        await websocket.close(4003, "Unauthorized")
+        return None
+    user_id = _extract_user_id(validated)
+    if not user_id:
+        await websocket.close(4003, "No user in initData")
+        return None
+    if not await _require_authorized_websocket_user(user_id):
+        return None
+    if daily_route is not None:
+        timezone = websocket.args.get("tz", "")
+        if timezone:
+            try:
+                await daily_delivery_repo.update_timezone_if_known(user_id, timezone)
+            except Exception as exc:
+                logger.debug("%s: timezone update failed user=%s: %s", daily_route, user_id, exc)
+        try:
+            user = validated.get("user") or {}
+            first = str(user.get("first_name") or "").strip()
+            last = str(user.get("last_name") or "").strip()
+            display_name = f"{first} {last}".strip() if last else first
+            if display_name:
+                await daily_delivery_repo.update_user_display_name(user_id, display_name)
+        except Exception as exc:
+            logger.debug("%s: display_name update failed user=%s: %s", daily_route, user_id, exc)
+    return user_id
+
+
+async def _send_game_event(game_id: str, payload: dict) -> None:
+    await websocket.send_json(await _croc_runtime.stamp_runtime_payload(game_id, payload))
+
+
+async def _game_socket_messages(stamp_errors_for: str | None = None) -> typing.AsyncIterator[Any]:
+    while True:
+        try:
+            raw = await asyncio.wait_for(websocket.receive(), timeout=300.0)
+        except TimeoutError:
+            await websocket.close(1000, "Idle timeout")
+            return
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError, TypeError:
+            error = {"event": "error", "message": "Invalid JSON"}
+            if stamp_errors_for is None:
+                await websocket.send_json(error)
+            else:
+                await _send_game_event(stamp_errors_for, error)
+            continue
+        yield msg
+
+
+async def _replay_game_socket_action(game_id: str, pending_id: str) -> bool:
+    cached = await _croc_runtime.get_cached_pending_action_result(game_id, pending_id) if pending_id else None
+    if cached is None:
+        return False
+    await websocket.send_json(cached)
+    return True
+
+
 @miniapp_blueprint.websocket("/daily2048/ws")
 async def daily2048_ws():
     """WebSocket endpoint for Daily 2048 Sprint."""
@@ -2025,48 +2091,15 @@ async def daily2048_ws():
         await_owned_game_action,
         cache_pending_action_result,
         game_mutation_lock,
-        get_cached_pending_action_result,
         stamp_runtime_payload,
     )
     from app.games.daily_2048 import get_daily_state, goal_payload, process_move, process_practice_move
     from app.games.daily_2048_telegram import render_completion_event, send_daily2048_result_message
     from app.repos import daily_2048 as daily2048_repo
-    from app.repos.crocodile_daily import update_timezone_if_known, update_user_display_name
 
-    raw_init_data = websocket.args.get("initData", "")
-    if not raw_init_data:
-        await websocket.close(4003, "initData required")
+    user_id = await _game_socket_player("daily2048_ws")
+    if user_id is None:
         return
-
-    bot_token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
-    validated = _validate_init_data(raw_init_data, bot_token) if bot_token else None
-    if validated is None:
-        await websocket.close(4003, "Unauthorized")
-        return
-
-    user_id = _extract_user_id(validated)
-    if not user_id:
-        await websocket.close(4003, "No user in initData")
-        return
-    if not await _require_authorized_websocket_user(user_id):
-        return
-
-    timezone = websocket.args.get("tz", "")
-    if timezone:
-        try:
-            await update_timezone_if_known(user_id, timezone)
-        except Exception as exc:
-            logger.debug("daily2048_ws: timezone update failed user=%s: %s", user_id, exc)
-
-    try:
-        tg_user = validated.get("user") or {}
-        first = str(tg_user.get("first_name") or "").strip()
-        last = str(tg_user.get("last_name") or "").strip()
-        display_name = f"{first} {last}".strip() if last else first
-        if display_name:
-            await update_user_display_name(user_id, display_name)
-    except Exception as exc:
-        logger.debug("daily2048_ws: display_name update failed user=%s: %s", user_id, exc)
 
     try:
         puzzle, result = await get_daily_state(user_id)
@@ -2170,61 +2203,45 @@ async def daily2048_ws():
             await cache_pending_action_result(runtime_id, pending_id, accepted)
         return accepted
 
-    await websocket.send_json(
-        await stamp_runtime_payload(
+    await _send_game_event(
+        runtime_id,
+        {
+            "event": "game_state",
+            "daily2048": True,
+            "puzzle_date": puzzle.puzzle_date.isoformat(),
+            "board": result.board,
+            "start_board": puzzle.board,
+            "goal": goal_payload(puzzle),
+            "moves": result.moves,
+            "merge_score": result.merge_score,
+            "elapsed_ms": result.elapsed_ms,
+            "final_score": result.final_score,
+            "status": result.status,
+            "recordable": result.status == "active" and result.recordable,
+            "can_practice": result.status in {"won", "lost"},
+            "par_moves": puzzle.par_moves,
+            "target_seconds": puzzle.target_seconds,
+        },
+    )
+    if result.status == "won":
+        completion = await _completion_payload()
+        await _send_game_event(
             runtime_id,
             {
-                "event": "game_state",
-                "daily2048": True,
-                "puzzle_date": puzzle.puzzle_date.isoformat(),
+                "event": "daily2048_completed",
                 "board": result.board,
                 "start_board": puzzle.board,
-                "goal": goal_payload(puzzle),
                 "moves": result.moves,
                 "merge_score": result.merge_score,
                 "elapsed_ms": result.elapsed_ms,
                 "final_score": result.final_score,
-                "status": result.status,
-                "recordable": result.status == "active" and result.recordable,
-                "can_practice": result.status in {"won", "lost"},
-                "par_moves": puzzle.par_moves,
-                "target_seconds": puzzle.target_seconds,
+                "recordable": bool(result.recordable),
+                **completion,
             },
-        )
-    )
-    if result.status == "won":
-        completion = await _completion_payload()
-        await websocket.send_json(
-            await stamp_runtime_payload(
-                runtime_id,
-                {
-                    "event": "daily2048_completed",
-                    "board": result.board,
-                    "start_board": puzzle.board,
-                    "moves": result.moves,
-                    "merge_score": result.merge_score,
-                    "elapsed_ms": result.elapsed_ms,
-                    "final_score": result.final_score,
-                    "recordable": bool(result.recordable),
-                    **completion,
-                },
-            )
         )
 
     try:
-        while True:
-            try:
-                raw = await asyncio.wait_for(websocket.receive(), timeout=300.0)
-            except TimeoutError:
-                await websocket.close(1000, "Idle timeout")
-                break
-
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError, TypeError:
-                await websocket.send_json({"event": "error", "message": "Invalid JSON"})
-                continue
-
+        async for msg in _game_socket_messages():
             msg_type = msg.get("type")
             client_elapsed_ms = _client_elapsed_ms(msg)
 
@@ -2239,11 +2256,9 @@ async def daily2048_ws():
                             )
                             if synced_result is not None:
                                 result = synced_result
-                                await websocket.send_json(
-                                    await stamp_runtime_payload(
-                                        runtime_id,
-                                        {"event": "timer_sync", "elapsed_ms": result.elapsed_ms},
-                                    )
+                                await _send_game_event(
+                                    runtime_id,
+                                    {"event": "timer_sync", "elapsed_ms": result.elapsed_ms},
                                 )
                     except daily2048_repo.DailyPuzzleUnavailable as exc:
                         await websocket.send_json(
@@ -2263,19 +2278,13 @@ async def daily2048_ws():
                 continue
             direction = str(msg.get("direction") or "")
             pending_id = str(msg.get("pending_id") or "")
-            if pending_id:
-                cached_event = await get_cached_pending_action_result(runtime_id, pending_id)
-                if cached_event is not None:
-                    await websocket.send_json(cached_event)
-                    continue
+            if await _replay_game_socket_action(runtime_id, pending_id):
+                continue
 
             try:
                 async with game_mutation_lock(f"daily2048:{puzzle.puzzle_date}:{user_id}"):
-                    if pending_id:
-                        cached_event = await get_cached_pending_action_result(runtime_id, pending_id)
-                        if cached_event is not None:
-                            await websocket.send_json(cached_event)
-                            continue
+                    if await _replay_game_socket_action(runtime_id, pending_id):
+                        continue
 
                     event = await await_owned_game_action(
                         apply_and_cache_move(direction, msg, client_elapsed_ms, pending_id, result)
@@ -2302,17 +2311,13 @@ async def daily2048_ws():
                 await websocket.close(4004, "Daily 2048 unavailable")
                 break
             except TimeoutError:
-                await websocket.send_json(
-                    await stamp_runtime_payload(
-                        runtime_id,
-                        {"event": "error", "message": "Сервер загружен, попробуйте через секунду."},
-                    )
+                await _send_game_event(
+                    runtime_id,
+                    {"event": "error", "message": "Сервер загружен, попробуйте через секунду."},
                 )
                 continue
             except ValueError:
-                await websocket.send_json(
-                    await stamp_runtime_payload(runtime_id, {"event": "error", "message": "Unknown direction"})
-                )
+                await _send_game_event(runtime_id, {"event": "error", "message": "Unknown direction"})
                 continue
 
             await websocket.send_json(event)
@@ -2347,52 +2352,17 @@ async def daily_game_ws():
         await_owned_game_action,
         cache_pending_action_result,
         game_mutation_lock,
-        get_cached_pending_action_result,
         stamp_runtime_payload,
     )
     from app.repos.crocodile_daily import (
         DAILY_MAX_ATTEMPTS,
         increment_hint_count,
         normalize_daily_difficulty,
-        update_timezone_if_known,
     )
 
-    raw_init_data = websocket.args.get("initData", "")
-    if not raw_init_data:
-        await websocket.close(4003, "initData required")
+    user_id = await _game_socket_player("daily_game_ws")
+    if user_id is None:
         return
-
-    bot_token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
-    validated = _validate_init_data(raw_init_data, bot_token) if bot_token else None
-    if validated is None:
-        await websocket.close(4003, "Unauthorized")
-        return
-
-    user_id = _extract_user_id(validated)
-    if not user_id:
-        await websocket.close(4003, "No user in initData")
-        return
-    if not await _require_authorized_websocket_user(user_id):
-        return
-
-    timezone = websocket.args.get("tz", "")
-    if timezone:
-        try:
-            await update_timezone_if_known(user_id, timezone)
-        except Exception as exc:
-            logger.debug("daily_game_ws: timezone update failed user=%s: %s", user_id, exc)
-
-    try:
-        from app.repos.crocodile_daily import update_user_display_name
-
-        tg_user = validated.get("user") or {}
-        first = str(tg_user.get("first_name") or "").strip()
-        last = str(tg_user.get("last_name") or "").strip()
-        display_name = f"{first} {last}".strip() if last else first
-        if display_name:
-            await update_user_display_name(user_id, display_name)
-    except Exception as exc:
-        logger.debug("daily_game_ws: display_name update failed user=%s: %s", user_id, exc)
 
     difficulty = normalize_daily_difficulty(websocket.args.get("difficulty", "easy"))
     try:
@@ -2434,85 +2404,67 @@ async def daily_game_ws():
             await cache_pending_action_result(runtime_id, pending_id, accepted)
         return accepted, was_active
 
-    await websocket.send_json(
-        await stamp_runtime_payload(
-            runtime_id,
-            {
-                "event": "game_state",
-                "category": f"Крокодил дня · {puzzle.puzzle_date.isoformat()}",
-                "lang": puzzle.lang,
-                "attempts": len(result.attempts),
-                "max_attempts": DAILY_MAX_ATTEMPTS,
-                "daily_topic": puzzle.topic,
-                "daily_word_mask": _build_daily_word_mask(puzzle.target_word) if difficulty == "easy" else "",
-                "is_creator": False,
-                "target_word": None,
-                "daily": True,
-                "difficulty": difficulty,
-                "daily_modes": [
-                    {
-                        "difficulty": item_difficulty,
-                        "label": item_difficulty.title(),
-                        "status": results[item_difficulty].status,
-                        "completed": results[item_difficulty].status != "active",
-                    }
-                    for item_difficulty in puzzles
-                ],
-            },
-        )
+    await _send_game_event(
+        runtime_id,
+        {
+            "event": "game_state",
+            "category": f"Крокодил дня · {puzzle.puzzle_date.isoformat()}",
+            "lang": puzzle.lang,
+            "attempts": len(result.attempts),
+            "max_attempts": DAILY_MAX_ATTEMPTS,
+            "daily_topic": puzzle.topic,
+            "daily_word_mask": _build_daily_word_mask(puzzle.target_word) if difficulty == "easy" else "",
+            "is_creator": False,
+            "target_word": None,
+            "daily": True,
+            "difficulty": difficulty,
+            "daily_modes": [
+                {
+                    "difficulty": item_difficulty,
+                    "label": item_difficulty.title(),
+                    "status": results[item_difficulty].status,
+                    "completed": results[item_difficulty].status != "active",
+                }
+                for item_difficulty in puzzles
+            ],
+        },
     )
     history = history_items(result, after_seq=last_seen_seq)
     if history:
-        await websocket.send_json(
-            await stamp_runtime_payload(
-                runtime_id,
-                {
-                    "event": "history_replay" if last_seen_seq > 0 else "history_sync",
-                    "items": history,
-                    "from_seq": last_seen_seq if last_seen_seq > 0 else None,
-                },
-            )
+        await _send_game_event(
+            runtime_id,
+            {
+                "event": "history_replay" if last_seen_seq > 0 else "history_sync",
+                "items": history,
+                "from_seq": last_seen_seq if last_seen_seq > 0 else None,
+            },
         )
     if result.status != "active":
         summary = await build_daily_completion_summary(user_id, puzzle.puzzle_date, focus_difficulty=difficulty)
-        await websocket.send_json(
-            await stamp_runtime_payload(
-                runtime_id,
-                {
-                    "event": "daily_completed",
-                    "status": result.status,
-                    "difficulty": difficulty,
-                    "word": puzzle.target_word,
-                    "attempts": len(result.attempts),
-                    "max_attempts": DAILY_MAX_ATTEMPTS,
-                    "points": result.points,
-                    "streak": result.streak_after,
-                    "share_grid": result.share_grid,
-                    "won": result.status == "won",
-                    "rank": summary["modes"].get(difficulty, {}).get("rank"),
-                    "leaderboard": summary["modes"].get(difficulty, {}).get("leaderboard", []),
-                    "modes": list(summary["modes"].values()),
-                    "next_difficulty": summary.get("next_difficulty"),
-                    "focus_difficulty": summary.get("focus_difficulty"),
-                },
-            )
+        await _send_game_event(
+            runtime_id,
+            {
+                "event": "daily_completed",
+                "status": result.status,
+                "difficulty": difficulty,
+                "word": puzzle.target_word,
+                "attempts": len(result.attempts),
+                "max_attempts": DAILY_MAX_ATTEMPTS,
+                "points": result.points,
+                "streak": result.streak_after,
+                "share_grid": result.share_grid,
+                "won": result.status == "won",
+                "rank": summary["modes"].get(difficulty, {}).get("rank"),
+                "leaderboard": summary["modes"].get(difficulty, {}).get("leaderboard", []),
+                "modes": list(summary["modes"].values()),
+                "next_difficulty": summary.get("next_difficulty"),
+                "focus_difficulty": summary.get("focus_difficulty"),
+            },
         )
         return
 
     try:
-        while True:
-            try:
-                raw = await asyncio.wait_for(websocket.receive(), timeout=300.0)
-            except TimeoutError:
-                await websocket.close(1000, "Idle timeout")
-                break
-
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError, TypeError:
-                await websocket.send_json({"event": "error", "message": "Invalid JSON"})
-                continue
-
+        async for msg in _game_socket_messages():
             msg_type = msg.get("type")
             pending_id = str(msg.get("pending_id", ""))
 
@@ -2521,30 +2473,26 @@ async def daily_game_ws():
                 hints = await get_daily_hints(puzzle)
                 if 0 <= hint_idx < len(hints):
                     used = await increment_hint_count(user_id, puzzle.puzzle_date, difficulty=difficulty)
-                    await websocket.send_json(
-                        await stamp_runtime_payload(
-                            runtime_id,
-                            {
-                                "event": "hint",
-                                "difficulty": difficulty,
-                                "text": hints[hint_idx],
-                                "hint_index": hint_idx,
-                                "used_hints_count": used,
-                                "available": True,
-                            },
-                        )
+                    await _send_game_event(
+                        runtime_id,
+                        {
+                            "event": "hint",
+                            "difficulty": difficulty,
+                            "text": hints[hint_idx],
+                            "hint_index": hint_idx,
+                            "used_hints_count": used,
+                            "available": True,
+                        },
                     )
                 else:
-                    await websocket.send_json(
-                        await stamp_runtime_payload(
-                            runtime_id,
-                            {
-                                "event": "hint",
-                                "difficulty": difficulty,
-                                "text": "⏳ Подсказки ещё готовятся или закончились...",
-                                "available": False,
-                            },
-                        )
+                    await _send_game_event(
+                        runtime_id,
+                        {
+                            "event": "hint",
+                            "difficulty": difficulty,
+                            "text": "⏳ Подсказки ещё готовятся или закончились...",
+                            "available": False,
+                        },
                     )
                 continue
 
@@ -2553,24 +2501,16 @@ async def daily_game_ws():
 
             word = str(msg.get("word", "")).strip()
             if not word:
-                await websocket.send_json(
-                    await stamp_runtime_payload(runtime_id, {"event": "error", "message": "Empty guess"})
-                )
+                await _send_game_event(runtime_id, {"event": "error", "message": "Empty guess"})
                 continue
 
-            if pending_id:
-                cached_event = await get_cached_pending_action_result(runtime_id, pending_id)
-                if cached_event is not None:
-                    await websocket.send_json(cached_event)
-                    continue
+            if await _replay_game_socket_action(runtime_id, pending_id):
+                continue
 
             try:
                 async with game_mutation_lock(f"daily:{puzzle.puzzle_date}:{difficulty}:{user_id}"):
-                    if pending_id:
-                        cached_event = await get_cached_pending_action_result(runtime_id, pending_id)
-                        if cached_event is not None:
-                            await websocket.send_json(cached_event)
-                            continue
+                    if await _replay_game_socket_action(runtime_id, pending_id):
+                        continue
                     event, was_active = await await_owned_game_action(apply_and_cache_guess(word, pending_id))
             except daily_croc_repo.DailyCrocConflict as exc:
                 if exc.reason != "progress_conflict":
@@ -2587,14 +2527,12 @@ async def daily_game_ws():
                 break
             except TimeoutError:
                 logger.warning("daily_game_ws: mutation lock timeout user=%s", user_id)
-                await websocket.send_json(
-                    await stamp_runtime_payload(
-                        runtime_id,
-                        {
-                            "event": "error",
-                            "message": "Сервер загружен, попробуйте через секунду.",
-                        },
-                    )
+                await _send_game_event(
+                    runtime_id,
+                    {
+                        "event": "error",
+                        "message": "Сервер загружен, попробуйте через секунду.",
+                    },
                 )
                 continue
 
@@ -2621,16 +2559,14 @@ async def daily_game_ws():
                     logger.warning("daily_game_ws: result message failed user=%s: %s", user_id, exc)
                 break
     except daily_croc_repo.DailyCrocNotReady, daily_croc_repo.DailyCrocConflict:
-        await websocket.send_json(
-            await stamp_runtime_payload(
-                runtime_id,
-                {
-                    "event": "error",
-                    "reason": "not_ready",
-                    "retryable": True,
-                    "message": "Игра ещё готовится. Попробуйте снова через минуту.",
-                },
-            )
+        await _send_game_event(
+            runtime_id,
+            {
+                "event": "error",
+                "reason": "not_ready",
+                "retryable": True,
+                "message": "Игра ещё готовится. Попробуйте снова через минуту.",
+            },
         )
         await websocket.close(1013, "Daily puzzle not ready")
     except Exception as exc:
@@ -2657,7 +2593,6 @@ async def game_ws():
         await_owned_game_action,
         cache_pending_action_result,
         game_mutation_lock,
-        get_cached_pending_action_result,
         get_runtime_hints,
         get_runtime_history,
         get_runtime_replay,
@@ -2666,22 +2601,8 @@ async def game_ws():
         stamp_runtime_payload,
     )
 
-    raw_init_data = websocket.args.get("initData", "")
-    if not raw_init_data:
-        await websocket.close(4003, "initData required")
-        return
-
-    bot_token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
-    validated = _validate_init_data(raw_init_data, bot_token) if bot_token else None
-    if validated is None:
-        await websocket.close(4003, "Unauthorized")
-        return
-
-    user_id = _extract_user_id(validated)
-    if not user_id:
-        await websocket.close(4003, "No user in initData")
-        return
-    if not await _require_authorized_websocket_user(user_id):
+    user_id = await _game_socket_player()
+    if user_id is None:
         return
 
     game_id = websocket.args.get("game_id", "")
@@ -2703,31 +2624,27 @@ async def game_ws():
         if user_id != game.creator_id:
             await websocket.close(4009, "Game already finished")
             return
-        await websocket.send_json(
-            await stamp_runtime_payload(
-                game_id,
-                {
-                    "event": "game_state",
-                    "category": game.category,
-                    "lang": game.lang,
-                    "attempts": len(game.attempts),
-                    "max_attempts": game.max_attempts,
-                    "is_creator": True,
-                    "target_word": game.target_word,
-                    "finished": True,
-                    "status": str(game.status),
-                },
-            )
+        await _send_game_event(
+            game_id,
+            {
+                "event": "game_state",
+                "category": game.category,
+                "lang": game.lang,
+                "attempts": len(game.attempts),
+                "max_attempts": game.max_attempts,
+                "is_creator": True,
+                "target_word": game.target_word,
+                "finished": True,
+                "status": str(game.status),
+            },
         )
         _creator_history = await get_runtime_history(game_id)
         if not _creator_history:
             _creator_history = get_game_history(game_id)
         if _creator_history:
-            await websocket.send_json(
-                await stamp_runtime_payload(
-                    game_id,
-                    {"event": "history_sync", "items": _creator_history, "from_seq": None},
-                )
+            await _send_game_event(
+                game_id,
+                {"event": "history_sync", "items": _creator_history, "from_seq": None},
             )
         await websocket.close(1000, "Game over")
         return
@@ -2754,19 +2671,17 @@ async def game_ws():
             logger.debug("game_ws: activity record failed user=%s: %s", user_id, exc)
 
     is_creator = user_id == game.creator_id
-    await websocket.send_json(
-        await stamp_runtime_payload(
-            game_id,
-            {
-                "event": "game_state",
-                "category": game.category,
-                "lang": game.lang,
-                "attempts": len(game.attempts),
-                "max_attempts": game.max_attempts,
-                "is_creator": is_creator,
-                "target_word": game.target_word if is_creator else None,
-            },
-        )
+    await _send_game_event(
+        game_id,
+        {
+            "event": "game_state",
+            "category": game.category,
+            "lang": game.lang,
+            "attempts": len(game.attempts),
+            "max_attempts": game.max_attempts,
+            "is_creator": is_creator,
+            "target_word": game.target_word if is_creator else None,
+        },
     )
 
     history = await get_runtime_history(game_id)
@@ -2776,15 +2691,13 @@ async def game_ws():
         replay_items = await get_runtime_replay(game_id, after_seq=last_seen_seq) if last_seen_seq > 0 else history
         if replay_items:
             history_event = "history_replay" if last_seen_seq > 0 else "history_sync"
-            await websocket.send_json(
-                await stamp_runtime_payload(
-                    game_id,
-                    {
-                        "event": history_event,
-                        "items": replay_items,
-                        "from_seq": last_seen_seq if last_seen_seq > 0 else None,
-                    },
-                )
+            await _send_game_event(
+                game_id,
+                {
+                    "event": history_event,
+                    "items": replay_items,
+                    "from_seq": last_seen_seq if last_seen_seq > 0 else None,
+                },
             )
 
     subscriber_id = uuid.uuid4().hex
@@ -2860,21 +2773,7 @@ async def game_ws():
     drain_task = asyncio.create_task(_drain_broadcasts())
 
     try:
-        while True:
-            try:
-                raw = await asyncio.wait_for(websocket.receive(), timeout=300.0)
-            except TimeoutError:
-                await websocket.close(1000, "Idle timeout")
-                break
-
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError, TypeError:
-                await websocket.send_json(
-                    await stamp_runtime_payload(game_id, {"event": "error", "message": "Invalid JSON"})
-                )
-                continue
-
+        async for msg in _game_socket_messages(game_id):
             msg_type = msg.get("type")
             pending_id = str(msg.get("pending_id", ""))
 
@@ -2884,27 +2783,23 @@ async def game_ws():
                 if not hints:
                     hints = get_game_hints(game_id)
                 if hint_idx < len(hints):
-                    await websocket.send_json(
-                        await stamp_runtime_payload(
-                            game_id,
-                            {
-                                "event": "hint",
-                                "text": hints[hint_idx],
-                                "hint_index": hint_idx,
-                                "available": True,
-                            },
-                        )
+                    await _send_game_event(
+                        game_id,
+                        {
+                            "event": "hint",
+                            "text": hints[hint_idx],
+                            "hint_index": hint_idx,
+                            "available": True,
+                        },
                     )
                 else:
-                    await websocket.send_json(
-                        await stamp_runtime_payload(
-                            game_id,
-                            {
-                                "event": "hint",
-                                "text": "⏳ Подсказки ещё готовятся или закончились...",
-                                "available": False,
-                            },
-                        )
+                    await _send_game_event(
+                        game_id,
+                        {
+                            "event": "hint",
+                            "text": "⏳ Подсказки ещё готовятся или закончились...",
+                            "available": False,
+                        },
                     )
                 continue
 
@@ -2949,25 +2844,18 @@ async def game_ws():
 
             word = str(msg.get("word", "")).strip()
             if not word:
-                await websocket.send_json(
-                    await stamp_runtime_payload(game_id, {"event": "error", "message": "Empty guess"})
-                )
+                await _send_game_event(game_id, {"event": "error", "message": "Empty guess"})
                 continue
 
             if is_creator:
-                await websocket.send_json(
-                    await stamp_runtime_payload(
-                        game_id,
-                        {"event": "error", "message": "Создатель игры не может отгадывать свои слова."},
-                    )
+                await _send_game_event(
+                    game_id,
+                    {"event": "error", "message": "Создатель игры не может отгадывать свои слова."},
                 )
                 continue
 
-            if pending_id:
-                cached_event = await get_cached_pending_action_result(game_id, pending_id)
-                if cached_event is not None:
-                    await websocket.send_json(cached_event)
-                    continue
+            if await _replay_game_socket_action(game_id, pending_id):
+                continue
 
             try:
                 from app.repos.crocodile_daily import record_player_activity
@@ -2978,11 +2866,8 @@ async def game_ws():
 
             try:
                 async with game_mutation_lock(game_id):
-                    if pending_id:
-                        cached_event = await get_cached_pending_action_result(game_id, pending_id)
-                        if cached_event is not None:
-                            await websocket.send_json(cached_event)
-                            continue
+                    if await _replay_game_socket_action(game_id, pending_id):
+                        continue
                     current_game = await load_game(game_id)
                     if current_game is None or current_game.status != "active":
                         break
@@ -2991,14 +2876,12 @@ async def game_ws():
                     event = await await_owned_game_action(apply_and_publish_guess(word, pending_id))
             except TimeoutError:
                 logger.warning("game_ws: mutation lock timeout game=%s", game_id)
-                await websocket.send_json(
-                    await stamp_runtime_payload(
-                        game_id,
-                        {
-                            "event": "error",
-                            "message": "Сервер загружен, попробуйте через секунду.",
-                        },
-                    )
+                await _send_game_event(
+                    game_id,
+                    {
+                        "event": "error",
+                        "message": "Сервер загружен, попробуйте через секунду.",
+                    },
                 )
                 continue
 
