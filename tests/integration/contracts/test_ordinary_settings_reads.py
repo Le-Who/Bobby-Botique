@@ -123,8 +123,36 @@ async def test_nullable_resets_rejection_and_explicit_consent_remain_separate(se
     assert await f.messages() == before and not any(f.histories), f.histories
 
 
-@pytest.mark.parametrize("reasoning", [False, True], ids=["admitted-turn", "now-locked-model"])
-async def test_settings_rechecks_current_metadata_after_user_lock(settings_wire, db_conn, reasoning):
+@pytest.fixture
+async def settings_route_profile(monkeypatch, request, contract_pool):
+    """Bind the signed request to this test database's real route store, not another clone's cached policy."""
+    from app.runtime_settings import store
+    from app.runtime_settings.live_routes import active_provider, effective_policy_value
+
+    policy_store = store.RuntimeSettingsStore()
+    snapshot = await policy_store.get_snapshot(force=True)
+    assert not snapshot.degraded and active_provider(snapshot) == "baseline"
+    assert effective_policy_value("chat", snapshot) is None
+    if request.param == "fixed-gemini":
+        await policy_store.set_value(
+            "process:chat",
+            {"models": ["gemini-2.5-flash"], "strategy": "sequential", "inherit_user_model": False},
+            expected_revision=snapshot.revision,
+            actor="isolated-settings-test",
+        )
+    monkeypatch.setattr(store, "get_snapshot", policy_store.get_snapshot)
+    return request.param
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "settings_route_profile"),
+    [(False, "baseline"), (True, "baseline"), (True, "fixed-gemini")],
+    ids=["admitted-turn", "now-locked-model", "admin-keeps-gemini"],
+    indirect=["settings_route_profile"],
+)
+async def test_settings_rechecks_current_metadata_after_user_lock(
+    settings_wire, db_conn, reasoning, settings_route_profile
+):
     f = settings_wire
     await db_conn.execute(
         "INSERT INTO chats(user_id,model,thinking_level,system_prompt) VALUES($1,'gemini-test','high','before')", f.user
@@ -148,14 +176,20 @@ async def test_settings_rechecks_current_metadata_after_user_lock(settings_wire,
             await asyncio.gather(pending, return_exceptions=True)
             raise
     status, body = await asyncio.wait_for(pending, 5)
-    if reasoning:
+    admin_keeps_gemini = settings_route_profile == "fixed-gemini"
+    if reasoning and not admin_keeps_gemini:
         assert status == 403 and body["error"] == "thinking_readonly"
     else:
         assert (status, body) == (200, {"ok": True})
     row = await db_conn.fetchrow(
         "SELECT token_count,context_summary,system_prompt,thinking_level FROM chats WHERE user_id=$1", f.user
     )
-    assert tuple(row) == (91, "new summary", "before" if reasoning else "after", "high")
+    assert tuple(row) == (
+        91,
+        "new summary",
+        "before" if reasoning else "after",
+        "low" if admin_keeps_gemini else "high",
+    )
     after = await f.messages()
     assert after[:-1] == before and after[-1]["content"] == "new row"
     f.consent.assert_not_awaited()
