@@ -58,38 +58,44 @@ async def _base64_image(part: ImagePart) -> tuple[str, str] | None:
     return encoded.decode("ascii"), mime_type
 
 
-async def openai_messages(request: GenerationRequest) -> list[dict[str, Any]]:
+async def _wire_messages(request: GenerationRequest, *, anthropic: bool) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
-    if request.system_instruction:
+    if not anthropic and request.system_instruction:
         messages.append({"role": "system", "content": request.system_instruction})
-
     for turn in request.turns:
-        image_parts = [part for part in turn.parts if isinstance(part, ImagePart)]
-        images = await asyncio.gather(*(_base64_image(part) for part in image_parts))
-        image_index = 0
-        content: list[dict[str, Any]] = []
-        for part in turn.parts:
-            if isinstance(part, TextPart):
-                content.append({"type": "text", "text": part.text})
+        parts = turn.parts
+        if len(parts) == 1 and isinstance(parts[0], TextPart):
+            text = parts[0].text
+            content: str | list[dict[str, Any]] = "".join((text,)) if anthropic and type(text) is not str else text
+        else:
+            images = [part for part in parts if isinstance(part, ImagePart)]
+            prepared = iter(await asyncio.gather(*(_base64_image(part) for part in images)) if images else ())
+            blocks: list[dict[str, Any]] = []
+            for part in parts:
+                if isinstance(part, TextPart):
+                    blocks.append({"type": "text", "text": part.text})
+                elif (image := next(prepared)) is not None:
+                    encoded, mime = image
+                    if anthropic:
+                        blocks.append(
+                            {"type": "image", "source": {"type": "base64", "media_type": mime, "data": encoded}}
+                        )
+                    else:
+                        blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+            if not blocks:
                 continue
-            image = images[image_index]
-            image_index += 1
-            if image is not None:
-                encoded, mime_type = image
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
-                    }
-                )
-        if not content:
-            continue
-        role = "assistant" if turn.role is PromptRole.MODEL else "user"
-        native_content: str | list[dict[str, Any]] = content
-        if len(content) == 1 and content[0]["type"] == "text":
-            native_content = content[0]["text"]
-        messages.append({"role": role, "content": native_content})
+            if anthropic and all(block["type"] == "text" for block in blocks):
+                content = "\n".join(block["text"] for block in blocks)
+            elif len(blocks) == 1 and blocks[0]["type"] == "text":
+                content = blocks[0]["text"]
+            else:
+                content = blocks
+        messages.append({"role": "assistant" if turn.role is PromptRole.MODEL else "user", "content": content})
     return messages
+
+
+async def openai_messages(request: GenerationRequest) -> list[dict[str, Any]]:
+    return await _wire_messages(request, anthropic=False)
 
 
 async def anthropic_messages_payload(
@@ -98,41 +104,9 @@ async def anthropic_messages_payload(
     api_model: str,
     max_tokens: int,
 ) -> dict[str, Any]:
-    messages: list[dict[str, Any]] = []
-    for turn in request.turns:
-        image_parts = [part for part in turn.parts if isinstance(part, ImagePart)]
-        images = await asyncio.gather(*(_base64_image(part) for part in image_parts))
-        image_index = 0
-        blocks: list[dict[str, Any]] = []
-        for part in turn.parts:
-            if isinstance(part, TextPart):
-                blocks.append({"type": "text", "text": part.text})
-                continue
-            image = images[image_index]
-            image_index += 1
-            if image is not None:
-                encoded, mime_type = image
-                blocks.append(
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": mime_type,
-                            "data": encoded,
-                        },
-                    }
-                )
-        if not blocks:
-            continue
-        content: str | list[dict[str, Any]] = blocks
-        if all(block["type"] == "text" for block in blocks):
-            content = "\n".join(block["text"] for block in blocks)
-        role = "assistant" if turn.role is PromptRole.MODEL else "user"
-        messages.append({"role": role, "content": content})
-
     payload: dict[str, Any] = {
         "model": api_model,
-        "messages": messages,
+        "messages": await _wire_messages(request, anthropic=True),
         "max_tokens": max_tokens,
     }
     if request.system_instruction:
