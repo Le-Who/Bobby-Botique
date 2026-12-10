@@ -30,7 +30,8 @@ def _offline_persistence(monkeypatch):
 async def test_ordinary_chat_action_clears_persisted_tarot(module, handler_name, callback_data):
     user_id = 222010
     user = SimpleNamespace(id=user_id, language_code="ru")
-    message = SimpleNamespace(text="/newchat", from_user=user, reply_text=AsyncMock())
+    chat = SimpleNamespace(id=user_id, type="private")
+    message = SimpleNamespace(text="/newchat", from_user=user, chat=chat, reply_text=AsyncMock())
     query = SimpleNamespace(
         id="test-callback",
         data=callback_data,
@@ -42,7 +43,7 @@ async def test_ordinary_chat_action_clears_persisted_tarot(module, handler_name,
     )
     update = SimpleNamespace(
         effective_user=user,
-        effective_chat=SimpleNamespace(id=user_id, type="private"),
+        effective_chat=chat,
         message=None if callback_data else message,
         callback_query=query if callback_data else None,
         update_id=10,

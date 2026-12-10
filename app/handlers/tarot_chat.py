@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from telegram import (
+    Chat,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     MaybeInaccessibleMessage,
@@ -19,6 +20,7 @@ from telegram import (
     ReplyKeyboardRemove,
     Update,
 )
+from telegram.constants import ChatType
 from telegram.ext import ContextTypes
 from telegram.ext.filters import MessageFilter
 
@@ -64,11 +66,16 @@ def _is_tarot_session_idle(session: dict) -> bool:
     return (time.time() - float(last_activity_at)) >= get_tarot_idle_confirm_after_seconds()
 
 
+def owns_tarot_chat(chat: Chat | None, user_id: int) -> bool:
+    """The Tarot command opens a personal chat, not every room the person is in."""
+    return getattr(chat, "type", None) == ChatType.PRIVATE and getattr(chat, "id", None) == user_id
+
+
 class IsTarotMode(MessageFilter):
     def filter(self, message) -> bool:
         if not message or not message.from_user:
             return False
-        return is_in_tarot_mode(message.from_user.id)
+        return owns_tarot_chat(message.chat, message.from_user.id) and is_in_tarot_mode(message.from_user.id)
 
 
 class IsTarotEndSession(MessageFilter):
@@ -76,7 +83,12 @@ class IsTarotEndSession(MessageFilter):
     inventory_aliases = (TAROT_END_SESSION_TEXT,)
 
     def filter(self, message) -> bool:
-        return bool(message and is_tarot_end_session_text(getattr(message, "text", None)))
+        return bool(
+            message
+            and message.from_user
+            and owns_tarot_chat(message.chat, message.from_user.id)
+            and is_tarot_end_session_text(message.text)
+        )
 
 
 is_tarot_mode_filter = IsTarotMode()
@@ -146,7 +158,7 @@ async def _send_idle_route_choice(message: Message, user_id: int, session: dict,
 @authorized_only
 @safe_handler("Произошла ошибка при завершении таро-сеанса")
 async def handle_tarot_end_session_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if user := update.effective_user:
+    if (user := update.effective_user) and owns_tarot_chat(update.effective_chat, user.id):
         await _finish_tarot_session(update, user.id)
 
 
@@ -159,7 +171,7 @@ async def handle_tarot_message(update: Update, context: ContextTypes.DEFAULT_TYP
     message = update.message
     user = update.effective_user
     chat = update.effective_chat
-    if message is None or not message.text or user is None or chat is None:
+    if message is None or not message.text or user is None or chat is None or not owns_tarot_chat(chat, user.id):
         return
     user_id = user.id
     await ensure_state_loaded(user_id)
@@ -320,6 +332,9 @@ async def handle_tarot_idle_choice_callback(update: Update, context: ContextType
     if query is None or query.data is None or message is None or user is None:
         return
     user_id = user.id
+    if not owns_tarot_chat(update.effective_chat, user_id):
+        await query.answer("Эта кнопка работает только в личном чате с ботом.")
+        return
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
         return

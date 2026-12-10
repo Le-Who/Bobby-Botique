@@ -197,6 +197,14 @@ def _release_admission(user_id: int, owner: asyncio.Task) -> None:
         state.clear_active_task(user_id)
 
 
+def _private_reading_busy(user_id: int, chat_id: int) -> bool:
+    """Never let a different room cancel the owner's running private reading."""
+    if chat_id == user_id:
+        return False
+    interaction = state.get_user_state(user_id).interaction
+    return bool(interaction and interaction.kind == "tarot" and interaction.task and not interaction.task.done())
+
+
 def _reserve_admission(user_id: int, message, chat_id: int) -> asyncio.Task:
     from app.handlers.retry_requests import remember_message_request
 
@@ -364,11 +372,13 @@ async def _handle_request(
 
     await ensure_state_loaded(user_id)
 
+    from app.handlers.tarot_chat import owns_tarot_chat
     from app.middleware.debounce import accepts_speech_message, starts_long_speech
 
     if (
         effective_msg.text
         and state.is_in_tarot_mode(user_id)
+        and owns_tarot_chat(chat, user_id)
         and not speech_reservation.continuation
         and not starts_long_speech(effective_msg)
         and not accepts_speech_message(user_id, effective_msg)
@@ -467,6 +477,10 @@ async def _handle_request(
             )
             return
 
+        if _private_reading_busy(user_id, chat_id):
+            await _send_busy_ephemeral(update)
+            return
+
         from app.handlers.cb_voice import commit_voice_edit, prepare_voice_edit
 
         voice_edit_selection = None
@@ -507,8 +521,7 @@ async def _handle_request(
                 await effective_msg.reply_text(t("voice.too_short", detect_language(None)))
                 return
 
-            user_state = state.get_user_state(user_id)
-            if user_state.is_processing or state.get_user_lock(user_id).locked():
+            if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                 await _send_busy_ephemeral(update)
                 return
             admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -649,8 +662,7 @@ async def _handle_request(
         if effective_msg.text and not is_photo:
             speech_request = speech_request_for_message(effective_msg, debounce_result)
             if speech_request.action != "none":
-                user_state = state.get_user_state(user_id)
-                if user_state.is_processing or state.get_user_lock(user_id).locked():
+                if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                     await _send_busy_ephemeral(update)
                     return
                 speech_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -690,8 +702,7 @@ async def _handle_request(
         _draw_prompt = await check_draw_intent_async(message_text)
         if _draw_prompt:
             logging.info("Draw intent detected for user %s: %r", user_id, _draw_prompt[:60])
-            user_state = state.get_user_state(user_id)
-            if user_state.is_processing or state.get_user_lock(user_id).locked():
+            if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                 await _send_busy_ephemeral(update)
                 return
             admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -755,6 +766,10 @@ async def _handle_request(
             return
 
         user_state = state.get_user_state(user_id)
+        if _private_reading_busy(user_id, chat_id):
+            await _send_busy_ephemeral(update)
+            return
+
         if user_state.is_processing or state.get_user_lock(user_id).locked():
             if state.is_task_stalled(user_id):
                 was_cancelled = state.cancel_active_task(user_id)
@@ -993,6 +1008,9 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
                 return
         elif previous_owner is not None or state.get_user_lock(user_id).locked():
             return
+    if _private_reading_busy(user_id, chat_id):
+        await _send_busy_ephemeral(update)
+        return
     admission_owner = asyncio.current_task()
     assert admission_owner is not None
     if source is not None:
