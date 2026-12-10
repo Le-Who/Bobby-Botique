@@ -415,3 +415,73 @@ async def test_continuation_rechecks_logical_scope_after_shared_capacity_wait(mo
     assert await work.manager.drain(timeout=1)
     downstream.assert_not_awaited()
     assert work.chat.history == []
+
+
+@pytest.mark.parametrize("kind", ["fallback", "retry", "continue"])
+@pytest.mark.parametrize("result", ["flood", "ordinary", "cancel"])
+async def test_callback_owns_final_transport_outcome_without_a_second_refused_write(
+    callback_work, monkeypatch, kind, result
+):
+    from telegram.error import RetryAfter
+
+    from app.observability.request_metrics import current_request
+    from app.providers.stream_types import TextDelta
+    from app.response_delivery.delivery import TelegramResponseDelivery, TelegramTarget
+    from app.response_delivery.presentation import FixedPresentation
+    from tests.test_response_coordinator import FakeRouter, _completed, _request
+
+    work = callback_work
+    answer = "Synthetic answer"
+    router = FakeRouter([TextDelta(answer), _completed()])
+    delivery = TelegramResponseDelivery(router=router)
+    writing = asyncio.Event()
+    writes = []
+    owners = []
+
+    async def edit(text, **kwargs):
+        if text == answer:
+            writes.append(("edit", text))
+            writing.set()
+            if result == "flood":
+                raise RetryAfter(90)
+            if result == "cancel":
+                await asyncio.Future()
+            raise RuntimeError("Ordinary edit failure")
+        if writing.is_set():
+            writes.append(("error-ui", text))
+
+    async def refuse_send(*, text, **kwargs):
+        writes.append(("send", text))
+        raise RuntimeError("Ordinary send failure")
+
+    async def deliver(message, *args, **kwargs):
+        owners.append((state.get_active_task(work.uid), asyncio.current_task(), current_request()))
+        monkeypatch.setattr(message, "reply_text", refuse_send, raising=False)
+        return await delivery.stream(
+            TelegramTarget(placeholder_message=message, private_content=True),
+            _request(),
+            presentation=FixedPresentation(),
+        )
+
+    monkeypatch.setenv("PTB_TIMEDELTA", "1")
+    monkeypatch.setattr(cb_ai_actions.agent, "_handle_regular_chat", deliver)
+    work.message.edit_text.side_effect = edit
+    work.placeholder.edit_text.side_effect = edit
+    await work.launch(kind)
+    await asyncio.wait_for(writing.wait(), 1)
+    assert await work.manager.drain(timeout=0 if result == "cancel" else 2, cancel_timeout=1)
+    owner, running, observation = owners[0]
+    ownership_callbacks_finished = asyncio.get_running_loop().create_future()
+    owner.add_done_callback(ownership_callbacks_finished.set_result)
+    await asyncio.wait_for(ownership_callbacks_finished, 1)
+    assert len(owners) == 1 and owner is running and owner.done() and router.closed
+    assert not state.get_user_lock(work.uid).locked() and state.get_active_task(work.uid) is None
+    if result == "cancel":
+        assert owner.cancelled()
+    else:
+        assert observation is not None and observation.finished and observation.outcome == "failed"
+    if result == "ordinary":
+        assert writes[:2] == [("edit", answer), ("send", answer)]
+        assert [method for method, _ in writes[2:]] == ["error-ui"]
+    else:
+        assert writes == [("edit", answer)]

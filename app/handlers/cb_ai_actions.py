@@ -352,6 +352,8 @@ async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                                 model_override=model_override,
                                 reply_with_voice=voice_decision.explicit_tts,
                             )
+            except TelegramFloodWait:
+                return
             except Exception as e:
                 logging.error("fallback task failed: %s", e, exc_info=True)
                 with contextlib.suppress(Exception):
@@ -540,6 +542,8 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                             reply_with_voice=replay.reply_with_voice,
                             user_parts=list(replay.text_parts) if replay.text_parts is not None else None,
                         )
+            except TelegramFloodWait:
+                return
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -751,6 +755,8 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                             _continuation_prompt,
                             _chat_state,
                         )
+            except TelegramFloodWait:
+                return
             except Exception as e:
                 logging.error("continue_stream_callback failed: %s", e, exc_info=True)
                 try:
