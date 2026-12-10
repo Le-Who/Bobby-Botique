@@ -456,3 +456,17 @@ class TestMarkdownToHtmlHorizontalRules:
         """Dashes that are part of text should not become HR."""
         result, _ = format_text("some--text")
         assert "━━━" not in result
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "chunks"),
+    [
+        ("abc def gh ijk", 7, ["abc ", "def gh ", "ijk"]),
+        ("абв\u2003🙂\u0085да\u00a0конец", 7, ["абв\u2003🙂\u0085", "да\u00a0", "конец"]),
+        ("\n\u001c🙂", 1, ["\n", "\u001c", "🙂"]),
+        ("abc def", 7, ["abc def"]),
+        ("а" * 2048 + "\u202f" + "b" * 5000, 8192, ["а" * 2048 + "\u202f", "b" * 4096, "b" * 904]),
+    ],
+)
+def test_plain_split_preserves_exact_unicode_breaks(text, limit, chunks):
+    assert split_text_safe(text, max_length=limit) == chunks

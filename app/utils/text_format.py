@@ -41,6 +41,7 @@ _ITALIC_SINGLE_UNDER_RE = re.compile(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)")
 _STRIKETHROUGH_RE = re.compile(r"~~(.+?)~~")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _STRIP_HTML_RE = re.compile(r"<[^>]+>")
+_LAST_PLAIN_BREAK_RE = re.compile(r"\s\S*\Z")
 
 
 def _decode_entity(entity: str) -> str:
@@ -286,6 +287,20 @@ def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
             yield _HtmlAtom(encoded, 1, char.isspace(), fitting_markup(len(encoded)))
 
 
+def _split_plain_text(text: str, window: int) -> list[str]:
+    chunks = []
+    start = 0
+    while len(text) - start > window:
+        end = start + window
+        boundary = _LAST_PLAIN_BREAK_RE.search(text, start + max(0, window // 2 - 1), end)
+        if boundary is not None:
+            end = boundary.start() + 1
+        chunks.append(text[start:end])
+        start = end
+    chunks.append(text[start:])
+    return chunks
+
+
 def split_text_safe(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str]:
     """Split Telegram HTML while preserving text and the markup that fits around it.
 
@@ -299,6 +314,8 @@ def split_text_safe(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str
         raise ValueError("Telegram HTML chunks need a positive budget")
     if fits_telegram_html(text, max_length):
         return [text]
+    if type(text) is str and type(max_length) is int and not any(character in text for character in "<>&"):
+        return _split_plain_text(text, min(max_length, MAX_MESSAGE_LENGTH))
 
     chunks: list[str] = []
     atoms = iter(_html_atoms(text, max_length))
