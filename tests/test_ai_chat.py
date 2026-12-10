@@ -122,6 +122,40 @@ def mock_boundaries():
 
 
 @pytest.mark.asyncio
+async def test_active_turn_does_not_mutate_the_source_or_grow_the_assemblers_retained_list(
+    mock_boundaries, monkeypatch
+):
+    from app.context_assembler import get_assembler
+
+    assembler = get_assembler()
+    original_assemble = assembler.assemble
+    control = []
+
+    def capture(**kwargs):
+        result = original_assemble(**kwargs)
+        control.append(result)
+        return result
+
+    monkeypatch.setattr(assembler, "assemble", capture)
+    placeholder = make_telegram_message(user_id=123)
+    placeholder.chat.type = "private"
+    placeholder.get_bot = MagicMock(return_value=None)
+    messages = [{"role": "user", "parts": ["первая заметка"]}, {"role": "model", "parts": ["первый ответ"]}]
+    chat = make_chat_state(history=messages, ltm_enabled=False)
+
+    await _handle_regular_chat(placeholder, 123, "следующий вопрос", chat)
+
+    (ctx,) = control
+    assert len(ctx.retained_history) == len(messages) == 2
+    assert chat.history[:-2] == ctx.retained_history == messages
+    assert chat.history[-2]["parts"] == ["следующий вопрос"] and chat.history[-1]["role"] == "model"
+    messages[0]["parts"].append("внешнее изменение")
+    assert chat.history[0]["parts"] == ctx.retained_history[0]["parts"] == ["первая заметка"]
+    request = mock_boundaries["delivery"].stream.await_args.args[1]
+    assert [p.text for t in request.turns for p in t.parts] == ["первая заметка", "первый ответ", "следующий вопрос"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning", [None, "auto", "low", "high"])
 async def test_openai_profile_replaces_saved_gemini_model_and_ignores_user_reasoning(
     mock_boundaries, monkeypatch, reasoning

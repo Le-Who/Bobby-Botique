@@ -460,14 +460,9 @@ async def _handle_regular_chat(
 
     provider_history = assembled.history
     chat_state.history = [
-        {**message, "parts": list(message.get("parts", []))} for message in assembled.retained_history
+        *assembled.retained_history,
+        {"role": "user", "parts": _canonical_user_parts(user_message, user_parts)},
     ]
-    chat_state.history.append(
-        {
-            "role": "user",
-            "parts": _canonical_user_parts(user_message, user_parts),
-        }
-    )
     chat_state.context_summary = assembled.summary
 
     _memories_injected = 0
