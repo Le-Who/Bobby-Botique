@@ -46,7 +46,7 @@ class TelegramDeliveryError(RuntimeError):
     pass
 
 
-class _TelegramFloodWait(TelegramDeliveryError):
+class TelegramFloodWait(TelegramDeliveryError):
     pass
 
 
@@ -265,7 +265,7 @@ class TelegramRenderer:
         while self._retry_at > (now := time.monotonic()):
             delay = self._retry_at - now
             if budget is None or delay > budget.remaining:
-                raise _TelegramFloodWait("Telegram flood wait exceeds the remaining delivery budget")
+                raise TelegramFloodWait("Telegram flood wait exceeds the remaining delivery budget")
             try:
                 await asyncio.sleep(delay)
             finally:
@@ -295,7 +295,7 @@ class TelegramRenderer:
                 self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
                 attempts += 1
                 if budget is None or attempts == 3:
-                    raise _TelegramFloodWait("Telegram did not accept this write before the retry limit") from error
+                    raise TelegramFloodWait("Telegram did not accept this write before the retry limit") from error
 
     async def _edit_with_retry(
         self,
@@ -341,7 +341,7 @@ class TelegramRenderer:
             if on_visible_text is not None:
                 on_visible_text()
             return self._transport.current_ref, False
-        except _TelegramFloodWait, asyncio.CancelledError:
+        except TelegramFloodWait, asyncio.CancelledError:
             raise
         except Exception as edit_error:
             edit_error_id = record_exception(
@@ -370,7 +370,7 @@ class TelegramRenderer:
                 if on_visible_text is not None:
                     on_visible_text()
                 return ref, True
-            except _TelegramFloodWait, asyncio.CancelledError:
+            except TelegramFloodWait, asyncio.CancelledError:
                 raise
             except Exception as send_error:
                 raise TelegramDeliveryError(f"Telegram edit and send recovery failed: {send_error}") from send_error
@@ -407,7 +407,7 @@ class TelegramRenderer:
                     reply_markup=markup,
                     budget=budget,
                 )
-            except _TelegramFloodWait, asyncio.CancelledError:
+            except TelegramFloodWait, asyncio.CancelledError:
                 raise
             except Exception as exc:
                 raise TelegramDeliveryError(f"Telegram split failed on part {index + 1}: {exc}") from exc
@@ -470,7 +470,7 @@ class TelegramRenderer:
                 budget=budget,
                 on_visible_text=on_visible_text,
             )
-        except _TelegramFloodWait:
+        except TelegramFloodWait:
             raise
         except TelegramDeliveryError as exc:
             logging.warning("Reader presentation failed for uid=%s: %s", uid, exc)
@@ -534,7 +534,7 @@ class TelegramRenderer:
                 budget=budget,
                 on_visible_text=on_visible_text,
             )
-        except _TelegramFloodWait:
+        except TelegramFloodWait:
             raise
         except TelegramDeliveryError as exc:
             logging.warning("Telegraph presentation failed: %s", exc)
@@ -727,6 +727,7 @@ __all__ = [
     "DeliveryReceipt",
     "RendererProtocolError",
     "TelegramDeliveryError",
+    "TelegramFloodWait",
     "TelegramBotTransport",
     "TelegramMessageRef",
     "TelegramMessageTransport",

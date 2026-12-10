@@ -28,6 +28,7 @@ from app.handlers.ai_search import (
 )
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import stop_heartbeat
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
 from app.utils.metrics_middleware import mark_operation_failed
@@ -352,6 +353,8 @@ async def _handle_photo_leased_impl(
 
             submit_memory_task(user_id, _bg_photo_ltm, retry=2)
 
+    except TelegramFloodWait:
+        mark_operation_failed()
     except Exception as e:
         mark_operation_failed()
         logging.error("Error processing photo: %s", e, exc_info=True)
@@ -552,6 +555,8 @@ async def _handle_media_group_photos_leased_impl(
 
         logging.info("✅ Группа из %s изображений обработана успешно", image_count)
 
+    except TelegramFloodWait:
+        mark_operation_failed()
     except Exception as e:
         mark_operation_failed()
         logging.error("Error processing media group photos: %s", e, exc_info=True)
@@ -680,6 +685,8 @@ async def _handle_complex_media_group_search_leased_impl(
 
         logging.info("✅ Группа из %s изображений проанализирована для поиска", image_count)
 
+    except TelegramFloodWait:
+        mark_operation_failed()
     except Exception as e:
         mark_operation_failed()
         logging.error("Error processing complex media group search: %s", e, exc_info=True)

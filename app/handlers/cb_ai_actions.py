@@ -36,6 +36,7 @@ from app.i18n import t
 from app.repos.chats import get_user_chat
 from app.request_context import ensure_request_id as set_request_id
 from app.request_context import set_user_context
+from app.response_delivery.renderer import TelegramFloodWait
 from app.runtime_settings.additional_prompts import render_additional_prompt
 from app.utils.background_tasks import try_submit_task
 from app.utils.metrics_middleware import MetricsMiddleware
@@ -279,6 +280,8 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
                         MetricsMiddleware("complex_search_callback", user_id=user_id),
                     ):
                         await task_to_run
+                except TelegramFloodWait:
+                    return
                 except Exception as e:
                     logging.error("complex_search task failed: %s", e, exc_info=True)
                     with contextlib.suppress(Exception):

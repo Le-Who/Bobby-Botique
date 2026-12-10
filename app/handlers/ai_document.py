@@ -12,7 +12,9 @@ from app.i18n import t
 from app.metrics import metrics_collector
 from app.prompt_registry import register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation
+from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import stop_heartbeat
+from app.utils.metrics_middleware import mark_operation_failed
 from app.utils.stage_indicators import STAGES_DOCUMENT, update_stage
 
 register_controlled_text(
@@ -206,6 +208,8 @@ async def _handle_document_question_leased(
             if route is not None:
                 model_used = route.actual_model
             await metrics_collector.record_model_response(model_used, user_id=user_id)
+    except TelegramFloodWait:
+        mark_operation_failed()
     except Exception as e:
         logging.error("Error processing document question: %s", e, exc_info=True)
         try:
