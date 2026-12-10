@@ -57,6 +57,7 @@ from app.utils.api_logger import api_logger
 from app.utils.background_tasks import submit_task, try_submit_task
 from app.utils.chat_actions import send_chat_action
 from app.utils.heartbeat import (
+    InitialChatStage,
     register_heartbeat,
     register_wait_notice,
     retire_heartbeat,
@@ -80,6 +81,8 @@ async def show_long_wait_retry(
         pass
     if done_event.is_set():
         return
+    if isinstance(done_event, InitialChatStage):
+        done_event.confirmed = None
     try:
         await placeholder_message.edit_text(
             t("processing.long_wait", lang),
@@ -865,7 +868,16 @@ async def _handle_request(
 
         _bind_request_response(user_id, placeholder_message.message_id, chat_id)
 
-        done_event = asyncio.Event()
+        done_event = (
+            InitialChatStage(placeholder_message)
+            if getattr(chat, "type", None) == "private"
+            and not is_photo
+            and effective_msg.text == message_text
+            and not message_text.startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and forwarded_photos is None
+            else asyncio.Event()
+        )
         register_heartbeat(placeholder_message.message_id, done_event, update.effective_chat)
         finish_request = _request_cleanup(user_id, placeholder_message, done_event)
 

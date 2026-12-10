@@ -7,6 +7,7 @@ search → analysis → response generation.
 """
 
 from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
+from app.utils.heartbeat import consume_initial_chat_stage
 
 STAGES_CHAT = [
     ("🤔", "Думаю..."),
@@ -75,6 +76,7 @@ async def update_stage(
     if extra_text:
         full_text += f"\n{extra_text}"
 
-    await edit_status(message, full_text, cooldown=cooldown)
+    if not consume_initial_chat_stage(message, full_text) or stage_list is not STAGES_CHAT or stage_index != 0:
+        await edit_status(message, full_text, cooldown=cooldown)
 
     return min(stage_index + 1, len(stage_list) - 1)

@@ -9,6 +9,8 @@ import contextlib
 import logging
 from typing import Any
 
+from telegram import Message
+
 from app.utils.chat_actions import send_chat_action
 
 _HEARTBEAT_EVENTS: dict[int, asyncio.Event] = {}
@@ -17,6 +19,30 @@ _HEARTBEAT_TASKS: dict[int, asyncio.Task] = {}
 
 _HEARTBEAT_OWNERS: dict[tuple[int, int], asyncio.Event] = {}
 _WAIT_NOTICE_TASKS: dict[asyncio.Event, asyncio.Task] = {}
+
+
+class InitialChatStage(asyncio.Event):
+    def __init__(self, message: Message) -> None:
+        super().__init__()
+        self.confirmed: Message | None = message
+
+
+def consume_initial_chat_stage(message: Any, text: str) -> bool:
+    if not isinstance(message, Message):
+        return False
+    event = _HEARTBEAT_OWNERS.get((message.chat_id, message.message_id))
+    if not isinstance(event, InitialChatStage) or event.is_set():
+        return False
+    confirmed, event.confirmed = event.confirmed, None
+    return (
+        confirmed is not None
+        and confirmed is message
+        and confirmed.message_id > 0
+        and confirmed.text == text
+        and not confirmed.entities
+        and confirmed.reply_markup is None
+        and confirmed.link_preview_options is None
+    )
 
 
 def register_heartbeat(message_id: int, event: asyncio.Event, chat: Any = None) -> None:
