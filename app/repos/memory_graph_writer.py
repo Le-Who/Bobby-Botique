@@ -8,12 +8,14 @@ not acquire the global pool and does not call external services.
 
 import time
 from dataclasses import dataclass, replace
+from itertools import batched
 from math import isfinite
 from typing import Any
 
 from app.observability.events import emit, record_exception
 
 SEMANTIC_NODE_DISTANCE = 0.12
+_EDGE_WRITE_BATCH = 64
 
 
 def _require_source_ids(source_ids: frozenset[int]) -> None:
@@ -325,8 +327,9 @@ async def _upsert_edges(
         DO UPDATE SET updated_at = now()
         RETURNING id
         """
-    bindings = [
-        (
+
+    def bindings(edge: _PreparedEdge) -> tuple:
+        return (
             user_id,
             edge.source_id,
             edge.target_id,
@@ -336,16 +339,18 @@ async def _upsert_edges(
             edge.is_core,
             sorted(edge.source_memory_ids),
         )
-        for edge in prepared_edges
-    ]
+
+    edge_ids: dict[tuple[int, int, str], int] = {}
     batch = getattr(conn, "fetchmany", None)
     if len(prepared_edges) > 1 and batch is not None and not any(edge.close_conflicts for edge in prepared_edges):
-        rows = await batch(insert_sql, bindings)
-        if len(rows) != len(prepared_edges):
-            raise RuntimeError("graph edge upsert returned no id")
+        for window in batched(prepared_edges, _EDGE_WRITE_BATCH, strict=False):
+            rows = await batch(insert_sql, [bindings(edge) for edge in window])
+            if len(rows) != len(window):
+                raise RuntimeError("graph edge upsert returned no id")
+            for edge, row in zip(window, rows, strict=True):
+                edge_ids[edge.source_id, edge.target_id, edge.predicate] = int(row["id"])
     else:
-        rows = []
-        for edge, params in zip(prepared_edges, bindings, strict=True):
+        for edge in prepared_edges:
             for conflict in sorted(edge.close_conflicts, key=lambda item: (item.edge_id, item.predicate)):
                 await conn.execute(
                     """
@@ -364,14 +369,10 @@ async def _upsert_edges(
                     edge.target_id,
                     conflict.predicate,
                 )
-            row = await conn.fetchrow(insert_sql, *params)
+            row = await conn.fetchrow(insert_sql, *bindings(edge))
             if not row:
                 raise RuntimeError("graph edge upsert returned no id")
-            rows.append(row)
-    edge_ids = {
-        (edge.source_id, edge.target_id, edge.predicate): int(row["id"])
-        for edge, row in zip(prepared_edges, rows, strict=True)
-    }
+            edge_ids[edge.source_id, edge.target_id, edge.predicate] = int(row["id"])
 
     source_snapshots: dict[tuple[int, int], GraphEdgeCandidate] = {}
     for candidate in candidates:

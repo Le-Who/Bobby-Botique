@@ -610,3 +610,46 @@ async def test_multi_edge_write_preserves_ids_provenance_and_temporal_order(db_c
             (rows[1]["id"], second, True),
         ]
         assert [r["weight"] for r in attrs] == pytest.approx([0.4, 0.9, 0.8])
+
+
+@pytest.mark.parametrize("invalid_at", [None, 65, 130])
+async def test_large_graph_limits_wire_batches_without_partial_commits(db_conn, invalid_at):
+    await account(db_conn)
+    memory_id = await source(db_conn, "Durable input")
+    p = plan(memory_id)
+    edges = [replace(p.edges[0], predicate=f"edge-{i}") for i in range(131)]
+    if invalid_at is not None:
+        edges[invalid_at] = replace(edges[invalid_at], predicate_embedding=(0.5, 0.5))
+    batches = []
+
+    class WireProbe:
+        def __getattr__(self, name):
+            return getattr(db_conn, name)
+
+        async def fetchmany(self, query, bindings):
+            batches.append(len(bindings))
+            return await db_conn.fetchmany(query, bindings)
+
+    async def write():
+        async with db_conn.transaction():
+            await set_user_context(USER, conn=db_conn)
+            return await write_graph(WireProbe(), USER, replace(p, edges=tuple(edges)))
+
+    if invalid_at is not None:
+        with pytest.raises(asyncpg.DataError, match="768"):
+            await write()
+        assert not await db_conn.fetchval("SELECT EXISTS(SELECT 1 FROM memory_edges WHERE user_id=$1)", USER)
+        assert not await db_conn.fetchval("SELECT EXISTS(SELECT 1 FROM memory_nodes WHERE user_id=$1)", USER)
+        assert invalid_at < sum(batches) <= invalid_at + 64
+    else:
+        result = await write()
+        rows = await db_conn.fetch(
+            """SELECT edge.id, edge.predicate, source.memory_id
+               FROM memory_edges edge JOIN memory_edge_sources source ON source.edge_id=edge.id
+               WHERE edge.user_id=$1 ORDER BY edge.id""",
+            USER,
+        )
+        assert [r["id"] for r in rows] == list(result.affected_edge_ids)
+        assert [(r["predicate"], r["memory_id"]) for r in rows] == [(e.predicate, memory_id) for e in edges]
+        assert sum(batches) == len(edges)
+    assert max(batches) <= 64
