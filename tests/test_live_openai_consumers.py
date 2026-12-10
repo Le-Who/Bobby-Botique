@@ -416,7 +416,6 @@ async def test_actual_answer_handlers_send_only_profile_model_for_saved_gemini_u
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
     monkeypatch.setattr(ai_search, "_retire_placeholder_notice", AsyncMock())
     monkeypatch.setattr(ai_search, "update_stage", AsyncMock())
-    monkeypatch.setattr(ai_document, "update_stage", AsyncMock())
     monkeypatch.setattr("app.search_jina.search_for_grounding", AsyncMock(return_value="Search evidence"))
     monkeypatch.setattr(
         "app.document_processor.get_user_documents", AsyncMock(return_value=[{"id": 17, "filename": "test.txt"}])

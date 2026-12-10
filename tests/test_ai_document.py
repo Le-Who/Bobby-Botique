@@ -93,7 +93,7 @@ def document_privacy_boundary_defaults():
 def make_placeholder():
     msg = MagicMock()
     msg.edit_text = AsyncMock()
-    msg.reply_text = AsyncMock()
+    msg.reply_text = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
     msg.chat.id = 456
     msg.chat_id = 456
     msg.from_user.id = 123
@@ -140,7 +140,6 @@ async def test_explicit_document_selection_never_answers_from_newest_file(availa
             new_callable=AsyncMock,
             side_effect=lambda doc_id, user_id: "Selected content" if doc_id == 7 and user_id == 123 else "WRONG FILE",
         ) as content,
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch("app.response_delivery.delivery.get_telegram_response_delivery", return_value=delivery),
     ):
         from app.handlers.ai_document import _handle_document_question
@@ -152,7 +151,7 @@ async def test_explicit_document_selection_never_answers_from_newest_file(availa
     else:
         content.assert_not_awaited()
         delivery.stream.assert_not_awaited()
-        assert placeholder.edit_text.await_args.kwargs["reply_markup"] is not None
+        assert placeholder.reply_text.await_args.kwargs["reply_markup"] is not None
 
 
 @pytest.mark.parametrize(
@@ -162,9 +161,9 @@ async def test_explicit_document_selection_never_answers_from_newest_file(availa
         ("no-row", "reply-not-found"),
         ("empty", "reply-unavailable"),
         ("stale-epoch", "silent"),
-        ("lease-denied", "edit-error"),
-        ("deleted-after-check", "edit-not-found"),
-        ("emptied-after-check", "edit-unavailable"),
+        ("lease-denied", "leased-error"),
+        ("deleted-after-check", "leased-not-found"),
+        ("emptied-after-check", "leased-unavailable"),
     ],
 )
 async def test_message_document_content_is_only_fetched_inside_current_lease(monkeypatch, case, expected):
@@ -207,7 +206,6 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
     monkeypatch.setattr("app.handlers.ai_document.ensure_chat_generation", generation)
     monkeypatch.setattr("app.handlers.msg_document.get_user_chat", AsyncMock(return_value=make_chat_state()))
-    monkeypatch.setattr("app.handlers.ai_document.update_stage", AsyncMock())
     monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", request)
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
     monkeypatch.setattr("app.state.clear_document_state", cleared)
@@ -221,7 +219,9 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
         availability.assert_awaited_once_with(7, 123)
         cleared.assert_not_called()
     assert delivery.stream.await_count == request.await_count == int(expected == "stream")
+    message.edit_text.assert_not_awaited()
     if expected == "stream":
+        assert delivery.stream.await_args.args[0].placeholder_message is message.reply_text.return_value
         prompt = request.await_args.kwargs["history"][0]["parts"][0]
         assert "REPLACEMENT FACT" in prompt and "STALE FACT" not in prompt
         assert delivery.stream.await_args.kwargs["presentation"].long_read_title == "selected.txt"
@@ -236,11 +236,11 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
         )
     else:
         text = {
-            "edit-not-found": t("doc.not_found"),
-            "edit-error": t("doc.error_question"),
-            "edit-unavailable": "❌ Не удалось получить содержимое документа.",
+            "leased-not-found": t("doc.not_found"),
+            "leased-error": t("doc.error_question"),
+            "leased-unavailable": "❌ Не удалось получить содержимое документа.",
         }[expected]
-        assert message.edit_text.await_args.args == (text,)
+        assert message.reply_text.await_args.args == (text,)
 
 
 @pytest.mark.asyncio
@@ -304,7 +304,6 @@ async def test_document_question_holds_exact_epoch_lease_through_private_deliver
             new_callable=AsyncMock,
             return_value="Private document content",
         ),
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch(
             "app.providers.request_factory.generation_request_from_history",
             side_effect=build_request,
@@ -364,7 +363,6 @@ async def test_document_question_denied_lease_never_reaches_provider_or_delivery
             new_callable=AsyncMock,
             return_value="Private document content",
         ),
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch(
             "app.providers.request_factory.generation_request_from_history",
             provider_request,
@@ -380,7 +378,7 @@ async def test_document_question_denied_lease_never_reaches_provider_or_delivery
 
     provider_request.assert_not_awaited()
     delivery.stream.assert_not_awaited()
-    placeholder.edit_text.assert_awaited_once()
+    placeholder.reply_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -412,7 +410,6 @@ async def test_document_question_success():
             new_callable=AsyncMock,
             return_value="Python is a programming language.",
         ),
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch(
             "app.response_delivery.delivery.get_telegram_response_delivery",
             return_value=delivery,
@@ -458,8 +455,8 @@ async def test_document_question_no_documents():
 
         await _handle_document_question(placeholder, 123, "What is this?", chat_state)
 
-    placeholder.edit_text.assert_awaited_once()
-    text = placeholder.edit_text.call_args[0][0]
+    placeholder.reply_text.assert_awaited_once()
+    text = placeholder.reply_text.call_args[0][0]
     assert "нет" in text.lower() and "документ" in text.lower()
 
 
@@ -485,8 +482,8 @@ async def test_document_question_content_missing():
 
         await _handle_document_question(placeholder, 123, "Question", chat_state)
 
-    placeholder.edit_text.assert_awaited_once()
-    text = placeholder.edit_text.call_args[0][0]
+    placeholder.reply_text.assert_awaited_once()
+    text = placeholder.reply_text.call_args[0][0]
     assert "содержимое" in text.lower() or "не удалось" in text.lower()
 
 
@@ -516,7 +513,6 @@ async def test_document_question_empty_ai_response():
             new_callable=AsyncMock,
             return_value="Some document content",
         ),
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch(
             "app.response_delivery.delivery.get_telegram_response_delivery",
             return_value=delivery,
@@ -560,7 +556,6 @@ async def test_document_question_records_actual_routed_model():
             new_callable=AsyncMock,
             return_value="Some document content",
         ),
-        patch("app.handlers.ai_document.update_stage", new_callable=AsyncMock),
         patch(
             "app.response_delivery.delivery.get_telegram_response_delivery",
             return_value=delivery,
@@ -594,6 +589,6 @@ async def test_document_question_exception():
 
         await _handle_document_question(placeholder, 123, "Question", chat_state)
 
-    placeholder.edit_text.assert_awaited()
-    text = placeholder.edit_text.call_args[0][0]
+    placeholder.reply_text.assert_awaited()
+    text = placeholder.reply_text.call_args[0][0]
     assert "ошибка" in text.lower()

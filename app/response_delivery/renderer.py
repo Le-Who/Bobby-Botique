@@ -19,8 +19,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from telegram.error import RetryAfter
 
 from app.observability.events import emit, record_exception
-from app.observability.request_metrics import observe_transport, record_first_visible_text
-from app.response_delivery.cooldown import TelegramWriteCooldown
+from app.observability.request_metrics import (
+    observe_transport,
+    record_first_visible_text,
+)
+from app.response_delivery.cooldown import TelegramWriteCooldown, write_was_rejected
 from app.response_delivery.normalization import strip_hallucinated_tool_trace
 from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
@@ -44,6 +47,10 @@ class RendererProtocolError(RuntimeError):
 
 
 class TelegramDeliveryError(RuntimeError):
+    pass
+
+
+class TelegramWriteUnconfirmed(TelegramDeliveryError):
     pass
 
 
@@ -94,8 +101,18 @@ class TelegramTransport(Protocol):
 class TelegramMessageTransport:
     """Private python-telegram-bot transport used by the renderer."""
 
-    def __init__(self, message, *, bot=None, chat_id: int | None = None):
+    def __init__(
+        self,
+        message,
+        *,
+        bot=None,
+        chat_id: int | None = None,
+        editable: bool = True,
+        no_replay: bool = False,
+    ):
         self._message = message
+        self._editable = editable
+        self._no_replay = no_replay
         self._bot = bot
         self._chat_id = chat_id or getattr(message, "chat_id", None) or message.chat.id
         self.current_ref = self._ref(message)
@@ -111,15 +128,27 @@ class TelegramMessageTransport:
             message_thread_id=getattr(message, "message_thread_id", None),
         )
 
+    async def _write[T](self, operation: Awaitable[T]) -> T:
+        try:
+            return await operation
+        except Exception as exc:
+            if self._no_replay and not write_was_rejected(exc):
+                raise TelegramWriteUnconfirmed("Telegram did not confirm the write") from exc
+            raise
+
     @observe_transport
     async def edit(self, text, *, parse_mode, reply_markup) -> None:
         from telegram import LinkPreviewOptions
 
-        await self._message.edit_text(
-            text,
-            parse_mode=parse_mode,
-            reply_markup=reply_markup,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        if not self._editable:
+            raise RuntimeError("No bot reply exists to edit")
+        await self._write(
+            self._message.edit_text(
+                text,
+                parse_mode=parse_mode,
+                reply_markup=reply_markup,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
         )
 
     @observe_transport
@@ -134,18 +163,21 @@ class TelegramMessageTransport:
             "link_preview_options": LinkPreviewOptions(is_disabled=True),
         }
         try:
-            message = await self._message.reply_text(**kwargs)
+            message = await self._write(self._message.reply_text(**kwargs))
         except Exception as exc:
             lowered = str(exc).lower()
             if "not found" not in lowered and "message to be replied" not in lowered:
                 raise
             bot = self._bot or self._message.get_bot()
-            message = await bot.send_message(
-                chat_id=self._chat_id,
-                message_thread_id=getattr(self._message, "message_thread_id", None),
-                **kwargs,
+            message = await self._write(
+                bot.send_message(
+                    chat_id=self._chat_id,
+                    message_thread_id=getattr(self._message, "message_thread_id", None),
+                    **kwargs,
+                )
             )
         self._message = message
+        self._editable = True
         self.current_ref = self._ref(message)
         return self.current_ref
 
@@ -342,7 +374,7 @@ class TelegramRenderer:
             if on_visible_text is not None:
                 on_visible_text()
             return self._transport.current_ref, False
-        except TelegramFloodWait, asyncio.CancelledError:
+        except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
             raise
         except Exception as edit_error:
             edit_error_id = record_exception(
@@ -371,7 +403,7 @@ class TelegramRenderer:
                 if on_visible_text is not None:
                     on_visible_text()
                 return ref, True
-            except TelegramFloodWait, asyncio.CancelledError:
+            except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
                 raise
             except Exception as send_error:
                 raise TelegramDeliveryError(f"Telegram edit and send recovery failed: {send_error}") from send_error
@@ -408,7 +440,7 @@ class TelegramRenderer:
                     reply_markup=markup,
                     budget=budget,
                 )
-            except TelegramFloodWait, asyncio.CancelledError:
+            except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
                 raise
             except Exception as exc:
                 raise TelegramDeliveryError(f"Telegram split failed on part {index + 1}: {exc}") from exc
@@ -471,7 +503,7 @@ class TelegramRenderer:
                 budget=budget,
                 on_visible_text=on_visible_text,
             )
-        except TelegramFloodWait:
+        except TelegramFloodWait, TelegramWriteUnconfirmed:
             raise
         except TelegramDeliveryError as exc:
             logging.warning("Reader presentation failed for uid=%s: %s", uid, exc)
@@ -535,7 +567,7 @@ class TelegramRenderer:
                 budget=budget,
                 on_visible_text=on_visible_text,
             )
-        except TelegramFloodWait:
+        except TelegramFloodWait, TelegramWriteUnconfirmed:
             raise
         except TelegramDeliveryError as exc:
             logging.warning("Telegraph presentation failed: %s", exc)
@@ -744,6 +776,7 @@ __all__ = [
     "RendererProtocolError",
     "TelegramDeliveryError",
     "TelegramFloodWait",
+    "TelegramWriteUnconfirmed",
     "TelegramBotTransport",
     "TelegramMessageRef",
     "TelegramMessageTransport",

@@ -81,6 +81,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
     message = update.message
     if user is None or message is None:
         return
+    from app.handlers.ai_document import _reply_once
+
     user_id = user.id
     user_message = message.text
 
@@ -90,7 +92,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
 
         document = await get_document_by_id(document_id, user_id)
         if not document:
-            await message.reply_text(
+            await _reply_once(
+                message,
                 t("doc.not_found"),
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
@@ -102,7 +105,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
             return
 
         if not await has_document_content(document_id, user_id):
-            await message.reply_text(
+            await _reply_once(
+                message,
                 t("doc.content_unavailable"),
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
@@ -123,7 +127,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
 
     except Exception as e:
         logging.error("Error handling document question: %s", e, exc_info=True)
-        await message.reply_text(
+        await _reply_once(
+            message,
             t("doc.error_question"),
             reply_markup=InlineKeyboardMarkup(
                 [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]

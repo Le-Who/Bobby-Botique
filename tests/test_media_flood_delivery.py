@@ -49,6 +49,13 @@ def boundary(monkeypatch):
         edit_text=edit,
         reply_text=reply,
     )
+
+    async def reply_to_question(text, **kwargs):
+        if text == "📄 Читаю документ...":
+            return message
+        return await reply(text, **kwargs)
+
+    source = SimpleNamespace(**(vars(message) | {"message_id": 24, "reply_text": reply_to_question}))
     original = make_original_message(caption="describe", user_id=user.id)
     original.from_user = user
     original.chat = message.chat
@@ -115,6 +122,7 @@ def boundary(monkeypatch):
     monkeypatch.setattr("app.adapters.concurrency.ultra_heavy_semaphore", asyncio.Semaphore(1))
     return SimpleNamespace(
         p=message,
+        source=source,
         u=user,
         photo=original,
         state=state,
@@ -148,7 +156,7 @@ async def test_media_delivery_cooldown_stops_error_ui_and_success_side_effects(k
     consume_operation_failure()
     with observation.bind():
         if kind == "document":
-            await msg_document.handle_document_question(SimpleNamespace(effective_user=b.u, message=b.p), None, 7)
+            await msg_document.handle_document_question(SimpleNamespace(effective_user=b.u, message=b.source), None, 7)
         elif kind == "photo":
             await ai_photo._handle_photo(b.p, b.photo, b.state)
         elif kind == "photo-callback":
@@ -184,7 +192,7 @@ async def test_media_delivery_cooldown_stops_error_ui_and_success_side_effects(k
 
 async def _run_staged_media(kind, b):
     if kind == "document":
-        await msg_document.handle_document_question(SimpleNamespace(effective_user=b.u, message=b.p), None, 7)
+        await msg_document.handle_document_question(SimpleNamespace(effective_user=b.u, message=b.source), None, 7)
     elif kind == "photo":
         await ai_photo._handle_photo(b.p, b.photo, b.state)
     else:
@@ -204,8 +212,12 @@ async def test_real_media_attempt_respects_stage_cooldown(kind, mode, boundary, 
         writes.append((time.monotonic(), text))
         if len(writes) == 1:
             raise RetryAfter(1 if mode == "short" else 90)
+        return b.p
 
-    b.p.edit_text = refuse_once
+    if kind == "document":
+        b.source.reply_text = refuse_once
+    else:
+        b.p.edit_text = refuse_once
     generation = AsyncMock(side_effect=OSError("synthetic setup failure") if mode == "upstream-error" else None)
     monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", generation)
     observation = RequestObservation()

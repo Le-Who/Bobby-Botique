@@ -7,7 +7,17 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-from telegram.error import RetryAfter
+import httpx
+from telegram.error import BadRequest, ChatMigrated, Conflict, Forbidden, InvalidToken, NetworkError, RetryAfter
+
+
+def write_was_rejected(error: Exception) -> bool:
+    """An explicit Bot API refusal or a pinned PTB/HTTPX failure before any request was sent."""
+    if isinstance(error, (BadRequest, ChatMigrated, Conflict, Forbidden, InvalidToken, RetryAfter)):
+        return True
+    return isinstance(error, NetworkError) and isinstance(
+        error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    )
 
 
 @dataclass(slots=True)

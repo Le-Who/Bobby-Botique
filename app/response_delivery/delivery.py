@@ -35,6 +35,7 @@ class TelegramTarget:
     chat_id: int | None = None
     private_content: bool = False
     cooldown: TelegramWriteCooldown | None = None
+    reply_source: Any | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +64,14 @@ class TelegramResponseDelivery:
     @staticmethod
     def _transport(target: TelegramTarget):
         if target.placeholder_message is None:
+            if target.reply_source is not None:
+                return TelegramMessageTransport(
+                    target.reply_source,
+                    bot=target.bot,
+                    chat_id=target.chat_id,
+                    editable=False,
+                    no_replay=True,
+                )
             if target.bot is None or target.chat_id is None:
                 raise ValueError("Send-only TelegramTarget requires bot and chat_id")
             return TelegramBotTransport(target.bot, chat_id=target.chat_id)
@@ -70,6 +79,7 @@ class TelegramResponseDelivery:
             target.placeholder_message,
             bot=target.bot,
             chat_id=target.chat_id,
+            no_replay=target.reply_source is not None,
         )
 
     def _renderer(self, target: TelegramTarget) -> TelegramRenderer:
