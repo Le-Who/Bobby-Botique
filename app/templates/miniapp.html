@@ -728,10 +728,11 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function showToast(msg, type = 'normal') {
+function showToast(msg, id = '') {
   const wrap = document.getElementById('toast-container');
   const t = document.createElement('div');
   t.className = 'toast';
+  if (id) { document.getElementById(id)?.remove(); t.id = id; }
   t.innerHTML = `<div>${msg}</div>`;
   wrap.appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
@@ -1254,6 +1255,7 @@ function renderRoles(activePrompt) {
 }
 
 function markDirty(key, value) {
+  document.getElementById('settings-save-notice')?.remove();
   if (settingsData) settingsData[key] = value;
   settingsEdits.set(key, {value, savedAt: 0});
   updateMainButton();
@@ -1292,7 +1294,6 @@ async function saveSettings() {
   
   try {
     await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
-    if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
     const savedAt = ++settingsSaves;
     for (const [key, edit] of pending) {
       if (settingsEdits.get(key) !== edit) continue;
@@ -1301,10 +1302,18 @@ async function saveSettings() {
       if (key === 'system_prompt') settingsData.system_prompt = edit.value;
     }
     updateMainButton();
-    showToast('Настройки сохранены ✓');
+    if (isDirty) {
+      const memory = settingsEdits.get('ltm_enabled');
+      const next = memory && !memory.savedAt && memory.value === false
+        ? 'Новый выбор «Память выкл.» ещё не сохранён.' : 'Новые изменения ещё не сохранены.';
+      showToast(`Предыдущий запрос принят (настроек: ${pending.size}). ${next}`, 'settings-save-notice');
+    } else {
+      tg.HapticFeedback?.notificationOccurred('success');
+      showToast('Настройки сохранены ✓', 'settings-save-notice');
+    }
   } catch(e) {
     if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
-    showToast('Ошибка сохранения');
+    showToast('Ошибка сохранения', 'settings-save-notice');
   } finally {
     isSavingSettings = false;
     tg.MainButton.hideProgress();

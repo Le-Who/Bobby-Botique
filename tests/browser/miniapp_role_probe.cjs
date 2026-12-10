@@ -99,7 +99,30 @@ function deferred() {
         await promptField.fill(text);
         await page.evaluate(()=>popPage());
       };
-      if (payload.scenario === 'intent_before_load') {
+      if (payload.scenario === 'intent_optout_ack') {
+        await page.waitForFunction(()=>!!settingsData);
+        const toggle=page.locator('#s-ltm + .toggle-track');
+        const status=page.locator('#settings-save-notice');
+        await toggle.click(); // on
+        await page.evaluate(()=>{window.firstSave=window.saveCallback();});
+        await patchStarted.promise;
+        await toggle.click(); // latest local choice is off, still not submitted
+        releasePatch.resolve();
+        await page.evaluate(()=>window.firstSave);
+        assert.equal(await page.locator('#s-ltm').isChecked(),false);
+        assert.equal(await page.evaluate(()=>window.saveVisible),true);
+        assert.deepEqual(writes,[{ltm_enabled:true}]);
+        assert.match(await status.textContent(),/настроек: 1.*Память выкл.*ещё не сохранён/);
+        assert.doesNotMatch(await status.textContent(),/Настройки сохранены/);
+        await page.evaluate(()=>window.saveCallback());
+        assert.equal(await page.evaluate(()=>window.saveVisible),false);
+        assert.deepEqual(writes,[{ltm_enabled:true},{ltm_enabled:false}]);
+        assert.equal(await status.textContent(),'Настройки сохранены ✓');
+        await page.evaluate(()=>showToast('Другое уведомление'));
+        await page.locator('#s-search + .toggle-track').click();
+        assert.equal(await status.count(),0);
+        assert.equal(await page.locator('.toast').filter({hasText:'Другое уведомление'}).count(),1);
+      } else if (payload.scenario === 'intent_before_load') {
         await editPrompt('draft before first load');
         await page.locator('#s-ltm + .toggle-track').click();
         await page.locator('#s-ltm + .toggle-track').click();

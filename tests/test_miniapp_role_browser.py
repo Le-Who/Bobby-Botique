@@ -27,6 +27,7 @@ pytestmark = pytest.mark.browser
         "intent_before_load",
         "intent_null_retry",
         "intent_next_field",
+        "intent_optout_ack",
         "temperature_cache_and_save",
         "temperature_entitlement_change",
         "temperature_focused_draft",
