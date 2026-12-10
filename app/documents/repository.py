@@ -6,7 +6,7 @@ operations from CPU-bound file parsing.
 """
 
 import logging
-from typing import Any
+from typing import Any, LiteralString
 from uuid import uuid4
 
 import asyncpg
@@ -157,28 +157,38 @@ async def get_user_documents(user_id: int) -> list[dict[str, Any]]:
         return []
 
 
-async def get_document_content(document_id: int, user_id: int) -> str | None:
-    """Retrieve the text content of a document (RLS-aware)."""
+async def _read_document_field(document_id: int, user_id: int, query: LiteralString) -> dict[str, Any] | None:
     try:
         async with database.db_manager.pool.acquire() as conn, conn.transaction():
             await database.set_user_context(user_id, is_admin(user_id), conn=conn)
 
             try:
-                result = await database.db_query(
-                    "SELECT content FROM user_documents WHERE id = $1 AND user_id = $2",
-                    (document_id, user_id),
-                    conn=conn,
-                )
-
-                if result:
-                    return result[0]["content"]
-                return None
+                rows = await database.db_query(query, (document_id, user_id), conn=conn)
+                return rows[0] if rows else None
             finally:
                 await database.clear_user_context(conn=conn)
 
     except (asyncpg.PostgresError, asyncpg.InterfaceError) as e:
         logger.error("Error getting document content: %s", e, exc_info=True)
         return None
+
+
+async def get_document_content(document_id: int, user_id: int) -> str | None:
+    """Retrieve the text content of a document (RLS-aware)."""
+    row = await _read_document_field(
+        document_id, user_id, "SELECT content FROM user_documents WHERE id = $1 AND user_id = $2"
+    )
+    return row["content"] if row else None
+
+
+async def has_document_content(document_id: int, user_id: int) -> bool:
+    """Check availability without reading a private body into the preflight handler."""
+    row = await _read_document_field(
+        document_id,
+        user_id,
+        "SELECT octet_length(content) > 0 AS available FROM user_documents WHERE id = $1 AND user_id = $2",
+    )
+    return bool(row and row["available"])
 
 
 async def delete_document(document_id: int, user_id: int) -> bool:

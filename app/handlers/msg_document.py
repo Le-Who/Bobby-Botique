@@ -85,7 +85,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
     user_message = message.text
 
     try:
-        from app.document_processor import get_document_by_id, get_document_content
+        from app.document_processor import get_document_by_id
+        from app.documents.repository import has_document_content
 
         document = await get_document_by_id(document_id, user_id)
         if not document:
@@ -100,8 +101,7 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
             clear_document_state(user_id)
             return
 
-        document_content = await get_document_content(document_id, user_id)
-        if not document_content:
+        if not await has_document_content(document_id, user_id):
             await message.reply_text(
                 t("doc.content_unavailable"),
                 reply_markup=InlineKeyboardMarkup(

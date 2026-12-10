@@ -93,3 +93,20 @@ async def test_new_save_survives_retention_inside_an_earlier_opened_transaction(
     await repository.save_document_content(test_user_id, "new.pdf", "new", 1, "new")
 
     assert [row["filename"] for row in await saved_documents(conn, test_user_id)] == ["new.pdf"]
+
+
+async def test_availability_matches_own_text_not_the_reported_file_size(db_conn_with_user, test_user_id):
+    conn = db_conn_with_user
+    for content, size in ((None, 77), ("", 77), (" \n\u00a0", 0), ("🧭Ж" * 50_000, None)):
+        document_id = await conn.fetchval(
+            "INSERT INTO user_documents (user_id, filename, content, file_size) VALUES ($1, 'fixture', $2, $3) RETURNING id",
+            test_user_id,
+            content,
+            size,
+        )
+        assert await repository.has_document_content(document_id, test_user_id) is bool(content)
+        assert await repository.get_document_content(document_id, test_user_id) == content
+        assert not await repository.has_document_content(document_id, test_user_id + 1)
+        assert await repository.get_document_content(document_id, test_user_id + 1) is None
+        await conn.execute("DELETE FROM user_documents WHERE id = $1", document_id)
+        assert not await repository.has_document_content(document_id, test_user_id)
