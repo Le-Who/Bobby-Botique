@@ -73,11 +73,20 @@ async def process_long_request(
             text = ""
 
         ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
-        chat_state = (
-            await state_for_turn(user_id, effective_msg, get_user_chat)
-            if ordinary_text
-            else await get_user_chat(user_id)
-        )
+        if ordinary_text:
+            chat_state = await state_for_turn(user_id, effective_msg, get_user_chat)
+        elif (
+            not is_photo
+            and forwarded_photos is None
+            and update.message is not None
+            and update.message.forward_origin is None
+            and text == update.message.text
+            and text.startswith("?")
+            and not text.startswith("??")
+        ):
+            chat_state = await get_user_chat(user_id, include_history=False)
+        else:
+            chat_state = await get_user_chat(user_id)
 
         is_ultra_heavy = (
             text.startswith(("?", "??"))
