@@ -52,6 +52,7 @@ async def process_long_request(
     text_override: str | None = None,
     *,
     reply_with_voice: bool = False,
+    forwarded_photos: tuple[Message, ...] | None = None,
 ) -> None:
     try:
         user = update.effective_user
@@ -70,8 +71,6 @@ async def process_long_request(
         else:
             text = ""
 
-        _fwd_photos: list | None = context.user_data.pop("_fwd_photos", None) if context.user_data else None
-
         chat_state = await get_user_chat(user_id)
 
         is_ultra_heavy = (
@@ -83,12 +82,12 @@ async def process_long_request(
         semaphore = ultra_heavy_semaphore if is_ultra_heavy else heavy_request_semaphore
 
         async with semaphore:
-            if _fwd_photos:
+            if forwarded_photos:
                 await process_media_group_request(
                     placeholder_message,
                     update,
                     context,
-                    _fwd_photos,
+                    list(forwarded_photos),
                     caption=text,
                 )
                 return
@@ -149,7 +148,7 @@ async def process_long_request(
                     text,
                     chat_state,
                     reply_with_voice=reply_with_voice,
-                    is_forward_batch=bool(context.user_data.pop("_fwd_batch", False) if context.user_data else False),
+                    is_forward_batch=forwarded_photos is not None,
                 )
 
     except Exception as e:

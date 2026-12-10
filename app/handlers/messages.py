@@ -625,6 +625,7 @@ async def _handle_request(
 
         is_photo = bool(effective_msg.photo)
         debounce_result = None
+        forwarded_photos = None
         if not is_photo and not effective_msg.voice and not effective_msg.document:
             from app.middleware.debounce import debounce_message
 
@@ -636,16 +637,8 @@ async def _handle_request(
             if debounce_result is None:
                 return
             message_text = debounce_result.build_llm_context()
-
-            if context.user_data is not None:
-                context.user_data["_fwd_batch"] = debounce_result.has_forwarded_content
-                fwd_photos = debounce_result.forwarded_photo_messages
-                if fwd_photos:
-                    context.user_data["_fwd_photos"] = fwd_photos
-                else:
-                    context.user_data.pop("_fwd_photos", None)
-            else:
-                fwd_photos = []
+            if debounce_result.has_forwarded_content:
+                forwarded_photos = tuple(debounce_result.forwarded_photo_messages)
 
         from app.handlers.msg_speech import handle_speech_request, speech_request_for_message
 
@@ -878,6 +871,7 @@ async def _handle_request(
                             context,
                             text_override=message_text,
                             reply_with_voice=reply_with_voice,
+                            forwarded_photos=forwarded_photos,
                         )
                     except ImportError:
                         await retire_heartbeat(placeholder_message.message_id, event=done_event)
