@@ -186,7 +186,10 @@ async def test_controls_get_resolves_dynamic_baselines_once_for_both_inventories
 
     from app import config, process_policies, web_controls
     from app.runtime_settings import lifecycle, models, prompts, source_inventory, store
+    from tests.test_runtime_settings_store import Database
 
+    database = Database()
+    monkeypatch.setattr(store.db.db_manager, "pool", database)
     snapshot = store.SettingsSnapshot(7, MappingProxyType({}))
     monkeypatch.setattr(web_controls, "get_state", AsyncMock(return_value=(snapshot, [])))
     monkeypatch.setattr(lifecycle, "load_controlled_prompts", lambda: None)
@@ -218,3 +221,4 @@ async def test_controls_get_resolves_dynamic_baselines_once_for_both_inventories
     assert data["processes"][0]["models"] == ["gemini-dynamic"]
     assert [(row["model"], row["limit"]) for row in data["limits"]] == [("gemini-dynamic", 11)]
     assert reads == ["inline"]
+    assert database.live_reads == 1
