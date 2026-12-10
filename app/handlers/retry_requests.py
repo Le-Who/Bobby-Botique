@@ -8,6 +8,8 @@ from typing import Literal
 
 from app import state
 
+_MAX_SHARED_PARTIAL = 32_768
+
 
 class StaleRetryRequest(ValueError):
     pass
@@ -60,6 +62,17 @@ class RetryRequest:
     replayable: bool = True
     source_ref: tuple[int, int] | None = None
 
+    audience: tuple[int | None, int | None] | None = None
+    shared_partial: str | None = None
+
+    def record_shared_partial(self, text: str | None, *, restart: bool) -> None:
+        """Only the latest delivered button can resume; never persist or silently truncate its context."""
+        previous = "" if restart else self.shared_partial or ""
+        size = len(previous) + bool(previous) + len(text or "")
+        self.shared_partial = (
+            (f"{previous}\n{text}" if previous else text) if text and size <= _MAX_SHARED_PARTIAL else None
+        )
+
     @property
     def callback_data(self) -> str:
         return f"retry_last:{self.identity}"
@@ -74,11 +87,18 @@ def current_request(user_id: int) -> RetryRequest | None:
     return None
 
 
+def _shared_scope(chat_state) -> tuple[int | None, int | None] | None:
+    scope = getattr(chat_state, "audience", None)
+    return scope if isinstance(scope, tuple) else None
+
+
 def scope_matches(request: RetryRequest, chat_state) -> bool:
     return (
         not getattr(chat_state, "private_data_blocked", False)
         and request.generation == int(getattr(chat_state, "memory_epoch", 0) or 0)
         and request.branch_id == getattr(chat_state, "branch_id", None)
+        and request.audience == _shared_scope(chat_state)
+        and (request.audience is None or bool(getattr(chat_state, "_has_persisted_chat", False)))
     )
 
 
@@ -107,6 +127,7 @@ def begin_request(
         int(getattr(chat_state, "memory_epoch", 0) or 0),
         getattr(chat_state, "branch_id", None),
         len(getattr(chat_state, "history", ())),
+        audience=_shared_scope(chat_state),
     )
     try:
         owner = asyncio.current_task()

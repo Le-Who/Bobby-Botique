@@ -43,7 +43,7 @@ from app.utils.background_tasks import try_submit_task
 from app.utils.metrics_middleware import MetricsMiddleware
 
 _CODE_BLOCK_STRIP_RE = re.compile(r"```.*?```", flags=re.DOTALL)
-_STALE_CONTINUATION_TOAST = "Этот ответ уже изменён или устарел. Продолжите актуальный ответ."
+_STALE_CONTINUATION_TOAST = "Этот ответ уже изменён или устарел. Отправьте исходный запрос ещё раз."
 
 
 def _callback_language(query: CallbackQuery) -> str:
@@ -98,6 +98,11 @@ def _continuation_request(query):
     last = state.get_last_bot_message(user_id)
     source = message_request(user_id)
     request = current_request(user_id)
+    audience = shared_audience(query.message, user_id)
+    if audience is not None and (
+        audience[0] is None or request is None or request.audience != audience or not request.shared_partial
+    ):
+        raise StaleRetryRequest("The original shared turn is unavailable here")
     if last is None and source is None and request is None:
         return None
     if clicked is None or request is None or request.response_ref != clicked:
@@ -683,13 +688,6 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
     user_id = query.from_user.id
     set_user_context(user_id, getattr(message.chat, "id", None))
 
-    partial_text = message.text
-    if not partial_text or len(partial_text.strip()) < 10:
-        await query.answer("❌")
-        return
-
-    clean_partial = _strip_interruption_footer(partial_text)
-
     from app.handlers.retry_requests import StaleRetryRequest, current_request, message_request, scope_matches
 
     try:
@@ -697,6 +695,12 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
     except StaleRetryRequest:
         await query.answer(_STALE_CONTINUATION_TOAST)
         return
+    shared = request is not None and request.audience is not None
+    partial_text = message.text or ""
+    if not shared and len(partial_text.strip()) < 10:
+        await query.answer("❌")
+        return
+    clean_partial = _strip_interruption_footer(partial_text)
     chat_state = None
     legacy_scope: tuple[int, object | None] | None = None
 
@@ -749,8 +753,15 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                         return
                     _chat_state = chat_state
                     assert _chat_state is not None
-                    last_turn = _chat_state.history[-1] if _chat_state.history else None
-                    if not last_turn or last_turn.get("role") != "model":
+                    if shared:
+                        # Only this participant's original input and the text delivered for this particular reply.
+                        # Never infer a group topic from the sender's DM or from another visible button.
+                        assert request is not None and request.shared_partial is not None
+                        _chat_state.history = [
+                            {"role": "user", "parts": list(request.text_parts or (request.user_text,))},
+                            {"role": "model", "parts": [request.shared_partial]},
+                        ]
+                    elif not _chat_state.history or _chat_state.history[-1].get("role") != "model":
                         _chat_state.history.append({"role": "model", "parts": [_clean_partial]})
                     submit_task(role_conv_metrics.record_stream_recovery())
 
@@ -760,6 +771,7 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                             user_id,
                             _continuation_prompt,
                             _chat_state,
+                            **({"continuation": request} if shared else {}),
                         )
             except TelegramFloodWait:
                 return

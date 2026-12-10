@@ -253,6 +253,7 @@ async def _handle_regular_chat(
     capture_text_memory: bool = True,
     user_parts: list | None = None,
     retry_request=None,
+    continuation=None,
 ):
     scope = shared_audience(placeholder_message, user_id)
     private_turn = scope is None
@@ -338,8 +339,8 @@ async def _handle_regular_chat(
 
     from app.handlers.retry_requests import begin_request, request_is_current, retry_history
 
-    logical_request = begin_request(user_id, "chat", user_message, chat_state, retry=retry_request)
-    if retry_request is None:
+    logical_request = begin_request(user_id, "chat", user_message, chat_state, retry=retry_request or continuation)
+    if retry_request is None and continuation is None:
         logical_request.capture_text_memory = capture_text_memory
         logical_request.is_forward_batch = is_forward_batch
         logical_request.reply_with_voice = reply_with_voice
@@ -720,7 +721,7 @@ async def _handle_regular_chat(
                 if retry_request is not None:
                     chat_state.history = history_before_request
                     chat_state.context_summary = existing_summary
-                else:
+                elif private_turn:
                     logical_request.history_start = len(chat_state.history) - 1
             raise
         await _complete_regular_chat_response(
@@ -811,6 +812,11 @@ async def _complete_regular_chat_response(
         from app.handlers.retry_requests import bind_response
 
         bind_response(logical_request, outcome)
+        if not private_turn:
+            logical_request.record_shared_partial(
+                response_text if isinstance(outcome, PartialDelivery) and logical_request.replayable else None,
+                restart=replace_retry_history,
+            )
     if isinstance(outcome, PartialDelivery):
         mark_operation_failed()
     if response_text:

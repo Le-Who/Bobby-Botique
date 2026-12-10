@@ -62,6 +62,8 @@ class Wire(BaseRequest):
     def __init__(self):
         self.ledger = []
         self.out = {}
+        self.keyboards = {}
+        self.acks = []
         self.next = 200
 
     async def initialize(self):
@@ -92,10 +94,17 @@ class Wire(BaseRequest):
             }
             if thread is not None:
                 result.update(message_thread_id=thread, is_topic_message=True)
+            if isinstance(kb := p.get("reply_markup"), dict):
+                self.keyboards[chat, mid] = [
+                    b["callback_data"] for row in kb["inline_keyboard"] for b in row if "callback_data" in b
+                ]
             self.out[chat, mid] = result
             self.ledger.append((kind, chat, thread, result["text"]))
+        elif kind == "answerCallbackQuery":
+            self.acks.append((p["callback_query_id"], p.get("text")))
+            result = True
         else:
-            assert kind in ("sendChatAction", "setMessageReaction", "deleteMessage", "answerCallbackQuery"), kind
+            assert kind in ("sendChatAction", "setMessageReaction", "deleteMessage"), kind
             result = True
         return 200, json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode()
 
@@ -112,6 +121,12 @@ class Wire(BaseRequest):
         "different-room",
         "topic-root",
         "repeat",
+        "continue-twice",
+        "continue-retry",
+        "continue-expired",
+        "continue-foreign",
+        "continue-epoch",
+        "continue-other-topic",
         "next-private",
     ],
 )
@@ -156,6 +171,7 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
     monkeypatch.setattr("app.repos.memory_consolidation.should_check_consolidation", lambda _: False)
     monkeypatch.setattr(memory, "_get_embedding", AsyncMock(return_value=[0.1] * 768))
     requested = []
+    recovery = case.startswith("continue-")
 
     async def transport(req):
         requested.append(json.loads(req.content))
@@ -165,7 +181,12 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
             stream=Stream(
                 [
                     frame("response.output_text.delta", delta=f"{ANSWER} {len(requested)}"),
-                    completed(
+                    frame(
+                        "response.incomplete",
+                        response={"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}},
+                    )
+                    if recovery and (len(requested) == 1 or (case == "continue-twice" and len(requested) == 2))
+                    else completed(
                         usage={
                             "input_tokens": 9,
                             "output_tokens": 3,
@@ -242,8 +263,8 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
         await app.process_update(Update.de_json({"update_id": mid, "message": msg}, app.bot))
 
     async def wait_reply(n, expected_room):
-        await until(lambda: any(text == f"{ANSWER} {n}" for _, _, _, text in w.ledger))
-        assert [(cid, tid) for _, cid, tid, text in w.ledger if text == f"{ANSWER} {n}"] == [expected_room]
+        await until(lambda: any(f"{ANSWER} {n}" in text for _, _, _, text in w.ledger))
+        assert {(cid, tid) for _, cid, tid, text in w.ledger if f"{ANSWER} {n}" in text} == {expected_room}
         await until(lambda: not state.get_active_task(OWNER) or state.get_active_task(OWNER).done())
         await memory_autosave.drain_pending_memory_writes(5)
 
@@ -266,13 +287,13 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
                     *first_chat,
                     33,
                     TEXT,
-                    case in ("quoted", "different-topic", "different-room", "topic-root", "repeat"),
+                    recovery or case in ("quoted", "different-topic", "different-room", "topic-root", "repeat"),
                 )
                 await wait_reply(1, first_chat)
                 sent = json.dumps(requested[0], ensure_ascii=False)
                 assert TEXT in sent
                 assert [m in sent for m in markers] == [is_private] * 3
-                visible_quote = case in ("quoted", "topic-root", "repeat")
+                visible_quote = recovery or case in ("quoted", "topic-root", "repeat")
                 assert (quote in sent) is visible_quote
                 assert bool(recalls) is (enabled and is_private)
                 assert await memories() == ([TEXT] if is_private and enabled else [])
@@ -284,6 +305,62 @@ async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
                         "SELECT token_count,context_summary,system_prompt FROM chats WHERE user_id=$1", OWNER
                     )
                     assert tuple(unchanged) == (11, markers[1], markers[2])
+                if recovery:
+
+                    def button(prefix):
+                        return next(
+                            (w.out[cid, mid], b)
+                            for (cid, mid), buttons in reversed(w.keyboards.items())
+                            for b in buttons
+                            if b.startswith(prefix)
+                        )
+
+                    async def click(choice, n, who=USER):
+                        msg, data = choice
+                        reply = {"id": str(n), "chat_instance": "closed", "from": who, "message": msg, "data": data}
+                        await app.process_update(Update.de_json({"update_id": n, "callback_query": reply}, app.bot))
+
+                    original = button("continue_stream")
+                    if case in ("continue-twice", "continue-retry"):
+                        await click(original, 36)
+                        await wait_reply(2, first_chat)
+                        follow = json.dumps(requested[1], ensure_ascii=False)
+                        assert all(x in follow for x in (TEXT, quote, f"{ANSWER} 1"))
+                        assert not any(m in follow for m in markers)
+                        if case == "continue-twice":
+                            await click(original, 37)
+                            assert w.acks[-1][0] == "37" and w.acks[-1][1] and len(requested) == 2
+                            await click(button("continue_stream"), 38)
+                        else:
+                            await click(button("retry_last:"), 38)
+                        await wait_reply(3, first_chat)
+                        last = json.dumps(requested[2], ensure_ascii=False)
+                        assert all(x in last for x in (TEXT, quote))
+                        assert all((f"{ANSWER} {n}" in last) is (case == "continue-twice") for n in (1, 2))
+                        assert not any(m in last for m in markers)
+                    else:
+                        who = USER
+                        if case == "continue-expired":
+                            state.purge_user_runtime_state(OWNER)
+                        elif case == "continue-foreign":
+                            await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", OTHER)
+                            who = {**USER, "id": OTHER}
+                        elif case == "continue-epoch":
+                            from app.repos.chats import set_ltm_enabled
+
+                            await set_ltm_enabled(OWNER, False)
+                        elif case == "continue-other-topic":
+                            await incoming(room, topic + 1, 35, second_text)
+                            await wait_reply(2, (room, topic + 1))
+                        before = len(requested)
+                        await click(original, 36, who)
+                        await until(
+                            lambda: all(
+                                (task := state.get_active_task(uid)) is None or task.done() for uid in (OWNER, OTHER)
+                            )
+                        )
+                        assert w.acks[-1][0] == "36" and w.acks[-1][1] and len(requested) == before
+                    assert await personal_history() == [markers[0]] and not await memories()
                 if case == "repeat":
                     replay = current_request(OWNER)
                     mid, cid = replay.response_ref
