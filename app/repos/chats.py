@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass
 from typing import Literal
 
+import asyncpg
 from pydantic import ValidationError
 
 from app.config import settings
@@ -520,6 +521,43 @@ async def get_voice_capture_origin(user_id: int) -> tuple[int, bool] | None:
     if row is None or row["memory_epoch"] is None or row["private_data_blocked"] is not False:
         return None
     return int(row["memory_epoch"]), row["ltm_enabled"] is True
+
+
+_SUBMISSION_ORIGIN = """
+SELECT c.memory_epoch, c.private_data_blocked
+FROM public.users u LEFT JOIN public.chats c USING (user_id)
+WHERE u.user_id = $1
+"""
+
+
+async def capture_submission_epoch(user_id: int) -> int | None:
+    """Capture origin before any wait; never retry initialization on a newer account.
+
+    A NULL token_count is legacy metadata, not an absent chat. If two submissions
+    race to create the very first physical generation, only the winner may use it:
+    the loser has no prior stamp to prove that a replay still belongs to its account.
+    """
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn:
+        try:
+            async with conn.transaction(isolation="repeatable_read"):
+                await set_user_context(user_id, False, conn=conn)
+                row = await conn.fetchrow(_SUBMISSION_ORIGIN, user_id)
+                epoch = None
+                if row is not None and row["memory_epoch"] is None:
+                    await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+                    epoch = await conn.fetchval(
+                        """INSERT INTO public.chats (user_id) SELECT user_id FROM public.users WHERE user_id=$1
+                           ON CONFLICT (user_id) DO NOTHING RETURNING memory_epoch""",
+                        user_id,
+                    )
+                elif row is not None and row["private_data_blocked"] is False:
+                    epoch = row["memory_epoch"]
+                await clear_user_context(conn=conn, raise_on_error=True)
+        except asyncpg.SerializationError, asyncpg.ForeignKeyViolationError:
+            return None
+    return await ensure_chat_generation(user_id, expected_epoch=epoch) if epoch is not None else None
 
 
 @timed_operation("ensure_chat_generation")

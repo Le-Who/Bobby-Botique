@@ -458,12 +458,23 @@ async def test_form_theme_follows_host_or_system_without_resetting_input_in_brow
 
 @pytest.mark.asyncio
 @pytest.mark.browser
-async def test_form_blocks_duplicate_pending_submission_and_recovers_after_error_in_browser():
+@pytest.mark.parametrize(
+    "status,body,hint",
+    [
+        (503, {"ok": False, "detail": "Проверочный отказ"}, "Проверочный отказ"),
+        (
+            409,
+            {"error": "account_unavailable"},
+            "Анкета не отправлена. Проверьте аккаунт и нажмите «Создать разбор» ещё раз.",
+        ),
+    ],
+)
+async def test_form_blocks_duplicate_pending_submission_and_recovers_after_error_in_browser(status, body, hint):
     from app.web import quart_app
 
     response = await quart_app.test_client().get("/webapp/natal-form")
     _run_browser_regression(
-        {"html": await response.get_data(as_text=True)},
+        {"html": await response.get_data(as_text=True), "status": status, "denial": body, "hint": hint},
         r"""
     let requests = 0;
     let releaseResponse;
@@ -472,7 +483,7 @@ async def test_form_blocks_duplicate_pending_submission_and_recovers_after_error
       requests += 1;
       if (requests === 1) {
         await pendingResponse;
-        await route.fulfill({ status: 503, body: '{"ok":false,"detail":"Проверочный отказ"}', contentType: 'application/json' });
+        await route.fulfill({ status: payload.status, body: JSON.stringify(payload.denial), contentType: 'application/json' });
       } else {
         await route.fulfill({ body: '{"ok":true}', contentType: 'application/json' });
       }
@@ -493,7 +504,9 @@ async def test_form_blocks_duplicate_pending_submission_and_recovers_after_error
     releaseResponse();
     await page.waitForFunction(() => !document.getElementById('error-box').hidden);
     assert.equal(requests, 1);
-    assert.equal(await page.locator('#error-box').innerText(), 'Проверочный отказ');
+    assert.equal(await page.locator('#error-box').innerText(), payload.hint);
+    assert.equal(await page.locator('#submit-button').innerText(), 'Создать разбор');
+    assert.ok((await page.locator('#summary').innerText()).includes('9 ноября 1997'));
     assert.equal(await page.locator('#submit-button').isEnabled(), true);
     await page.locator('#submit-button').click();
     await page.waitForFunction(() => document.getElementById('submit-button').textContent === 'Закрыть');

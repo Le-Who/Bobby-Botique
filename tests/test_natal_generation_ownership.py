@@ -57,14 +57,16 @@ async def test_direct_service_rejects_supplied_old_epoch_before_any_work(queued_
 async def test_first_natal_chat_initializes_only_missing_generation(queued_natal):  # noqa: F811
     queued_natal.privacy.has_chat = False
     assert await capture_natal_epoch(777) == 100
-    queued_natal.privacy.ensure_generation.assert_awaited_once_with(777, expected_epoch=None)
+    queued_natal.privacy.capture.assert_awaited_once_with(777)
+    assert queued_natal.privacy.has_chat is True
 
 
 @pytest.mark.asyncio
 async def test_existing_legacy_zero_generation_is_exactly_revalidated(queued_natal):  # noqa: F811
     queued_natal.privacy.epoch = 0
     assert await capture_natal_epoch(777) == 0
-    queued_natal.privacy.ensure_generation.assert_awaited_once_with(777, expected_epoch=0)
+    queued_natal.privacy.capture.assert_awaited_once_with(777)
+    assert queued_natal.privacy.epoch == 0
 
 
 @pytest.mark.asyncio
