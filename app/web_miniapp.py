@@ -1419,7 +1419,8 @@ async def api_update_live_settings(user_id: int):
                 changed = True
 
         if changed:
-            await update_user_chat(user_id, chat_state)
+            if not await update_user_chat(user_id, chat_state):
+                return jsonify({"error": "state_changed"}), 409
             return jsonify({"ok": True, "live_settings": _serialize_live_settings(chat_state)})
 
         return jsonify({"ok": True, "note": "no_changes", "live_settings": _serialize_live_settings(chat_state)})
