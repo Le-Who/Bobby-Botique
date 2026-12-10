@@ -248,3 +248,35 @@ class TestWebSocketEvents:
                 assert "Создатель игры не может отгадывать" in resp["message"]
 
                 game.process_guess.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_game_sockets_keep_their_own_player_and_event_sequence(test_client, mock_bot_token):
+    left_id, right_id = "room-left", "room-right"
+    left = make_crocodile_game(game_id=left_id, creator_id=101, guesser_id=201)
+    right = make_crocodile_game(game_id=right_id, creator_id=102, guesser_id=202)
+    games = {left_id: left, right_id: right}
+
+    def url(game_id, user_id):
+        token = urllib.parse.quote(make_valid_init_data(mock_bot_token, user_id=user_id))
+        return f"/webapp/game/ws?initData={token}&game_id={game_id}"
+
+    async def hint(ws):
+        await ws.send(json.dumps({"type": "hint", "hint_index": 0}))
+        return json.loads(await ws.receive())
+
+    with (
+        patch("app.games.crocodile.load_game", new_callable=AsyncMock, side_effect=games.__getitem__),
+        patch("app.games.crocodile.get_game_hints", side_effect=lambda game_id: [game_id]),
+    ):
+        async with test_client.websocket(url(left_id, 201)) as first:
+            left_start = json.loads(await first.receive())
+            async with test_client.websocket(url(right_id, 102)) as second:
+                right_start = json.loads(await second.receive())
+                assert not left_start["is_creator"] and left_start["target_word"] is None
+                assert right_start["is_creator"] and right_start["target_word"] == right.target_word
+                a, b = await hint(first), await hint(second)
+                assert (a["text"], a["seq"]) == (left_id, left_start["seq"] + 1)
+                assert (b["text"], b["seq"]) == (right_id, right_start["seq"] + 1)
+            c = await hint(first)
+            assert (c["text"], c["seq"]) == (left_id, a["seq"] + 1)
