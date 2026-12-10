@@ -137,7 +137,7 @@ async def test_active_turn_does_not_mutate_the_source_or_grow_the_assemblers_ret
         return result
 
     monkeypatch.setattr(assembler, "assemble", capture)
-    placeholder = make_telegram_message(user_id=123)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
     placeholder.get_bot = MagicMock(return_value=None)
     messages = [{"role": "user", "parts": ["первая заметка"]}, {"role": "model", "parts": ["первый ответ"]}]
