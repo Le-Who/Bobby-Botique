@@ -1514,36 +1514,26 @@ async def api_admin_dailycroc_reset_word():
 @quart_app.route("/api/admin/dailycroc/image", methods=["GET"])
 @require_auth
 async def api_admin_dailycroc_image():
-    """Proxy a Telegram file_id as raw image bytes for dashboard preview."""
+    """Return an authenticated, non-cacheable puzzle preview without upstream diagnostics."""
+    from quart import Response
+
+    from app.bot_instance import get_bot
+    from app.utils.tg_file import get_file_bytes
+
+    headers = {"Cache-Control": "private, no-store"}
     file_id = request.args.get("file_id", "")
     if not file_id:
-        return jsonify({"error": "missing file_id"}), 400
+        return jsonify({"error": "missing file_id"}), 400, headers
 
     try:
-        import io
-
-        from quart import Response
-
-        from app.bot_instance import get_bot
-        from app.utils.tg_file import get_file_bytes
-
         bot = get_bot()
         if bot is None:
-            return jsonify({"error": "bot_not_ready"}), 503
-
-        tg_file = await bot.get_file(file_id)
-        data = await get_file_bytes(bot, tg_file)
-        return Response(
-            io.BytesIO(data).read(),
-            status=200,
-            headers={
-                "Content-Type": "image/jpeg",
-                "Cache-Control": "public, max-age=3600",
-            },
-        )
-    except Exception as exc:
-        logging.error("Admin image proxy failed file_id=%s: %s", file_id, exc, exc_info=True)
-        return jsonify({"error": "proxy_error", "detail": str(exc)}), 502
+            return jsonify({"error": "bot_not_ready"}), 503, headers
+        data = await get_file_bytes(bot, await bot.get_file(file_id))
+        return Response(data, mimetype="image/jpeg", headers=headers)
+    except Exception:
+        logging.warning("Daily Crocodile preview unavailable")
+        return jsonify({"error": "proxy_error"}), 502, headers
 
 
 @quart_app.route("/api/admin/game-cover/<game_id>", methods=["GET"])
