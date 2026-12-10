@@ -246,6 +246,15 @@ class OpenRouterProvider(BaseAIProvider):
                         if delta is not None:
                             text_emitted = True
                             yield delta
+            if is_messages and text_emitted:
+                total = (
+                    prompt_tokens + completion_tokens
+                    if prompt_tokens is not None and completion_tokens is not None
+                    else None
+                )
+                usage = TokenUsage(
+                    prompt=prompt_tokens, completion=completion_tokens, total=total, cached=cached_tokens
+                )
         except Exception as exc:
             error_id = record_provider_exception(
                 ExceptionEvidence.capture(exc),
@@ -294,13 +303,6 @@ class OpenRouterProvider(BaseAIProvider):
                 route, False, ErrorCode.EMPTY_RESPONSE, f"{source} stream completed without visible text"
             )
             return
-        if is_messages:
-            total = (
-                prompt_tokens + completion_tokens
-                if prompt_tokens is not None and completion_tokens is not None
-                else None
-            )
-            usage = TokenUsage(prompt=prompt_tokens, completion=completion_tokens, total=total, cached=cached_tokens)
         yield StreamCompleted(finish_reason, usage, GroundingReport(), route)
 
     def _is_model_access_denied(self, status: int, response_text: str) -> bool:

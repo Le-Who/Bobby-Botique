@@ -105,3 +105,55 @@ async def test_embedded_error_uses_first_visible_delta_not_first_bytes(monkeypat
             RetryDisposition.TRY_NEXT_KEY,
             key,
         )
+
+
+@pytest.mark.parametrize("mode", ["invalid-after-text", "replaced-before-completion", "no-visible-output"])
+async def test_bad_messages_usage_never_escapes_native_attempt(monkeypatch, mode):
+    from app.providers.stream_types import StreamCompleted
+
+    data = [
+        {"type": "message_start", "message": {"usage": {"input_tokens": -5}}},
+        {
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": " " if mode == "no-visible-output" else "seen"},
+        },
+    ]
+    if mode == "replaced-before-completion":
+        data.append({"type": "message_delta", "usage": {"input_tokens": 3, "output_tokens": 2}})
+    wire = "".join("data: " + json.dumps(item) + "\n\n" for item in data).encode()
+    lifecycle = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield wire
+
+        async def aclose(self):
+            lifecycle.append("closed")
+
+    def respond(request):
+        lifecycle.append("posted")
+        return httpx.Response(200, stream=Stream())
+
+    routed = GenerationRequest(models=(_MESSAGES,), turns=(PromptTurn(PromptRole.USER, (TextPart("fixture"),)),))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False) as client:
+        monkeypatch.setattr(openrouter, "_openrouter_http_client", client)
+        items = [
+            event
+            async for event in get_provider_for_model(_MESSAGES, "synthetic-key").stream(routed, model_name=_MESSAGES)
+        ]
+    assert lifecycle == ["posted", "closed"]
+    last = items[-1]
+    if mode == "no-visible-output":
+        assert len(items) == 1 and isinstance(last, StreamFailed)
+        assert (last.phase, last.code) == (FailurePhase.BEFORE_TEXT, ErrorCode.EMPTY_RESPONSE)
+    elif mode == "invalid-after-text":
+        assert items[:-1] == [TextDelta("seen")] and isinstance(last, StreamFailed)
+        assert last.error_id and last.route.actual_model == _MESSAGES
+        assert (last.phase, last.retry, last.key) == (
+            FailurePhase.AFTER_TEXT,
+            RetryDisposition.DO_NOT_RETRY,
+            KeyDisposition.UNCHANGED,
+        )
+    else:
+        assert items[:-1] == [TextDelta("seen")] and isinstance(last, StreamCompleted)
+        assert (last.usage.prompt, last.usage.completion, last.usage.total) == (3, 2, 5)
