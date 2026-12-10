@@ -18,18 +18,16 @@ We parse all variants and return raw audio bytes ready for Telegram ``send_audio
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
 import re
-import time
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
 
 from app.config import get_freetheai_keys
-from app.observability.workload_events import start_workload_attempt
+from app.providers.freetheai_media import FreeTheAIMediaEndpoint
 from app.utils.media_download import (
     AUDIO_MIME_TYPES,
     MAX_AUDIO_DOWNLOAD_BYTES,
@@ -56,8 +54,6 @@ LYRIA_DEFAULT: str = "or/google/lyria-3-clip-preview"
 _FTA_CHAT_URL = "https://api.freetheai.xyz/v1/chat/completions"
 _AUDIO_TIMEOUT = 300.0
 
-_lyria_key_health: dict[str, datetime] = {}
-_LYRIA_COOLDOWN = timedelta(seconds=60)
 
 _AUDIO_URL_RE = re.compile(
     r'https?://[^\s"\'<>]+\.(?:mp3|wav|ogg|m4a|flac|webm|opus)(?:[?#][^\s"\'<>()]*)?',
@@ -86,35 +82,16 @@ class AudioGenResult:
     model_used: str = ""
     duration_s: float = 0.0
 
-
-def _suspend_lyria_key(key_hash: str, cooldown: timedelta | None = None) -> None:
-    if len(get_freetheai_keys()) <= 1:
-        logger.info("Lyria: single-key mode, skipping suspension for %s…", key_hash[:8])
-        return
-    _lyria_key_health[key_hash] = datetime.now(UTC) + (cooldown or _LYRIA_COOLDOWN)
-    logger.warning(
-        "Lyria key %s… suspended for %.0fs",
-        key_hash[:8],
-        (cooldown or _LYRIA_COOLDOWN).total_seconds(),
-    )
+    def output_fields(self) -> dict[str, int]:
+        return {"output_bytes": len(self.audio_bytes or b"")}
 
 
-def _pick_key() -> tuple[str, str] | None:
-    """Pick a healthy FreeTheAI key. Returns (api_key, key_hash) or None."""
-    keys = get_freetheai_keys()
-    if not keys:
-        return None
-    now = datetime.now(UTC)
-    for key in keys:
-        kh = hashlib.sha256(key.encode()).hexdigest()[:16]
-        suspended_until = _lyria_key_health.get(kh)
-        if suspended_until and now < suspended_until:
-            continue
-        return key, kh
-    expired = [h for h, until in list(_lyria_key_health.items()) if now >= until]
-    for h in expired:
-        del _lyria_key_health[h]
-    return None
+_endpoint = FreeTheAIMediaEndpoint(
+    "Lyria", "audio_generation", "freetheai_audio", _AUDIO_TIMEOUT, logger, lambda: get_freetheai_keys()
+)
+_pick_key = _endpoint.pick_key
+_suspend_lyria_key = _endpoint.suspend
+_lyria_key_health = _endpoint.health
 
 
 def _extract_audio_from_response(content: str) -> tuple[bytes | None, str, str]:
@@ -185,32 +162,10 @@ class FreeTheAIAudioProvider:
         if not _honor_model and model not in LYRIA_MODELS:
             model = LYRIA_DEFAULT
 
-        key_pair = _pick_key()
-        if key_pair is None:
+        selected = _pick_key()
+        if selected is None:
             logger.warning("Lyria: no FreeTheAI keys available")
-            return AudioGenResult(success=False, error_message="no_keys")
-
-        api_key, key_hash = key_pair
-        key_id = key_hash[:8]
-        attempt = start_workload_attempt(
-            workload="audio_generation",
-            provider="freetheai",
-            model=model,
-            api_key=api_key,
-            key_hash=key_hash,
-            origin="freetheai_audio",
-            prompt_chars=len(prompt),
-        )
-
-        def finish(result: AudioGenResult) -> AudioGenResult:
-            attempt.finish(
-                outcome="succeeded" if result.success else "failed",
-                level="info" if result.success else "warning",
-                reason_code=result.error_message or None,
-                output_bytes=len(result.audio_bytes or b""),
-            )
-            return result
-
+            return AudioGenResult(False, error_message="no_keys")
         payload = {
             "model": model,
             "messages": [
@@ -218,146 +173,75 @@ class FreeTheAIAudioProvider:
             ],
             "stream": False,
         }
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-
-        logger.info(
-            "Lyria: model=%s key_id=%s prompt_len=%d",
-            model,
-            key_id,
-            len(prompt),
+        return await _endpoint.post(
+            _FTA_CHAT_URL, payload, selected, len(prompt), partial(AudioGenResult, model_used=model), _decode_audio
         )
 
-        t0 = time.monotonic()
+
+async def _decode_audio(
+    data: dict, model: str, key_id: str, elapsed: float, make_result: partial[AudioGenResult]
+) -> AudioGenResult:
+    choices = data.get("choices", [])
+    if not choices:
+        logger.warning("Lyria: empty choices in response")
+        return make_result(False, error_message="empty_response")
+
+    message = choices[0].get("message", {})
+    content = message.get("content", "")
+
+    if not content:
+        logger.warning("Lyria: empty content in response")
+        return make_result(False, error_message="empty_content")
+
+    audio_data, mime_type, remaining_text = _extract_audio_from_response(content)
+
+    if audio_data:
+        logger.info(
+            "Lyria: success (inline) — %.1fKB in %.1fs (model=%s key_id=%s)",
+            len(audio_data) / 1024,
+            elapsed,
+            model,
+            key_id,
+        )
+        return make_result(
+            True, audio_bytes=audio_data, mime_type=mime_type, text_content=remaining_text, duration_s=elapsed
+        )
+
+    url_match = _AUDIO_URL_RE.search(content)
+    if url_match:
+        audio_url = url_match.group(0)
+        remaining = content[: url_match.start()] + content[url_match.end() :]
         try:
-            async with httpx.AsyncClient(timeout=_AUDIO_TIMEOUT) as client:
-                attempt.record_dispatch()
-                response = await client.post(_FTA_CHAT_URL, json=payload, headers=headers)
-
-            elapsed = time.monotonic() - t0
-
-            if response.status_code != 200:
-                logger.error(
-                    "Lyria: HTTP %d after %.1fs (model=%s key_id=%s)",
-                    response.status_code,
-                    elapsed,
-                    model,
-                    key_id,
-                )
-                if response.status_code == 429:
-                    _suspend_lyria_key(key_hash, timedelta(seconds=120))
-                    return finish(AudioGenResult(success=False, error_message="rate_limited", model_used=model))
-                if response.status_code in (401, 403):
-                    _suspend_lyria_key(key_hash, timedelta(minutes=30))
-                    return finish(AudioGenResult(success=False, error_message="auth_error", model_used=model))
-                return finish(
-                    AudioGenResult(success=False, error_message=f"http_{response.status_code}", model_used=model)
-                )
-
-            data = response.json()
-
-            choices = data.get("choices", [])
-            if not choices:
-                logger.warning("Lyria: empty choices in response")
-                return finish(AudioGenResult(success=False, error_message="empty_response", model_used=model))
-
-            message = choices[0].get("message", {})
-            content = message.get("content", "")
-
-            if not content:
-                logger.warning("Lyria: empty content in response")
-                return finish(AudioGenResult(success=False, error_message="empty_content", model_used=model))
-
-            audio_data, mime_type, remaining_text = _extract_audio_from_response(content)
-
-            if audio_data:
-                logger.info(
-                    "Lyria: success (inline) — %.1fKB in %.1fs (model=%s key_id=%s)",
-                    len(audio_data) / 1024,
-                    elapsed,
-                    model,
-                    key_id,
-                )
-                return finish(
-                    AudioGenResult(
-                        success=True,
-                        audio_bytes=audio_data,
-                        mime_type=mime_type,
-                        text_content=remaining_text,
-                        model_used=model,
-                        duration_s=elapsed,
-                    )
-                )
-
-            url_match = _AUDIO_URL_RE.search(content)
-            if url_match:
-                audio_url = url_match.group(0)
-                remaining = content[: url_match.start()] + content[url_match.end() :]
-                try:
-                    audio_data = await download_media(
-                        audio_url,
-                        allowed_mime_types=AUDIO_MIME_TYPES,
-                        max_bytes=MAX_AUDIO_DOWNLOAD_BYTES,
-                        timeout=120.0,
-                    )
-
-                    url_lower = urlsplit(audio_url).path.lower()
-                    if url_lower.endswith(".wav"):
-                        mime_type = "audio/wav"
-                    elif url_lower.endswith((".ogg", ".opus")):
-                        mime_type = "audio/ogg"
-                    else:
-                        mime_type = "audio/mpeg"
-
-                    logger.info(
-                        "Lyria: success (URL download) — %.1fKB in %.1fs (model=%s)",
-                        len(audio_data) / 1024,
-                        elapsed,
-                        model,
-                    )
-                    return finish(
-                        AudioGenResult(
-                            success=True,
-                            audio_bytes=audio_data,
-                            mime_type=mime_type,
-                            text_content=remaining.strip(),
-                            model_used=model,
-                            duration_s=elapsed,
-                        )
-                    )
-                except MediaDownloadError as dl_exc:
-                    logger.error("Lyria: media download failed (%s)", dl_exc.code)
-                    return finish(
-                        AudioGenResult(
-                            success=False,
-                            error_message="download_failed",
-                            text_content=remaining.strip(),
-                            model_used=model,
-                        )
-                    )
-
-            logger.warning("Lyria: response contained text but no audio data (model=%s)", model)
-            return finish(
-                AudioGenResult(
-                    success=False,
-                    error_message="no_audio_in_response",
-                    text_content=content,
-                    model_used=model,
-                )
+            audio_data = await download_media(
+                audio_url,
+                allowed_mime_types=AUDIO_MIME_TYPES,
+                max_bytes=MAX_AUDIO_DOWNLOAD_BYTES,
+                timeout=120.0,
             )
 
-        except TimeoutError as exc:
-            logger.error("Lyria: timeout after %.0fs (model=%s)", _AUDIO_TIMEOUT, model)
-            attempt.fail(exc, reason_code="timeout")
-            return AudioGenResult(success=False, error_message="timeout", model_used=model)
-        except Exception as exc:
-            error_type = type(exc).__name__
-            logger.error("Lyria: unexpected error (error_type=%s)", error_type)
-            attempt.fail(exc, reason_code="unexpected")
-            return AudioGenResult(success=False, error_message=f"unexpected:{error_type}", model_used=model)
+            url_lower = urlsplit(audio_url).path.lower()
+            if url_lower.endswith(".wav"):
+                mime_type = "audio/wav"
+            elif url_lower.endswith((".ogg", ".opus")):
+                mime_type = "audio/ogg"
+            else:
+                mime_type = "audio/mpeg"
+
+            logger.info(
+                "Lyria: success (URL download) — %.1fKB in %.1fs (model=%s)",
+                len(audio_data) / 1024,
+                elapsed,
+                model,
+            )
+            return make_result(
+                True, audio_bytes=audio_data, mime_type=mime_type, text_content=remaining.strip(), duration_s=elapsed
+            )
+        except MediaDownloadError as dl_exc:
+            logger.error("Lyria: media download failed (%s)", dl_exc.code)
+            return make_result(False, error_message="download_failed", text_content=remaining.strip())
+
+    logger.warning("Lyria: response contained text but no audio data (model=%s)", model)
+    return make_result(False, error_message="no_audio_in_response", text_content=content)
 
 
 _lyria_provider: FreeTheAIAudioProvider | None = None
