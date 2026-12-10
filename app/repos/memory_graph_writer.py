@@ -311,6 +311,7 @@ async def _upsert_edges(
     candidates: tuple[GraphEdgeCandidate, ...],
     node_ids: dict[str, int],
 ) -> tuple[tuple[int, ...], int]:
+    """Pipeline ordered independent inserts; keep temporal closures and older drivers sequential."""
     prepared_edges = _prepare_edges(candidates, node_ids)
     if not prepared_edges:
         return (), 0
@@ -337,8 +338,6 @@ async def _upsert_edges(
         )
         for edge in prepared_edges
     ]
-    # Without temporal closures these are the identical, ordered binds on the same transaction.
-    # Older supported asyncpg versions and conflict-bearing plans keep individual statements.
     batch = getattr(conn, "fetchmany", None)
     if len(prepared_edges) > 1 and batch is not None and not any(edge.close_conflicts for edge in prepared_edges):
         rows = await batch(insert_sql, bindings)
