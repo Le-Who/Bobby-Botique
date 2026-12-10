@@ -96,7 +96,9 @@ def register_daily_routes(app, require_auth, rate_limit_api):
 
     @bp.errorhandler(QueueUnavailable)
     async def unavailable(error):
-        return jsonify(error="queue_unavailable"), 503
+        return jsonify(
+            error="status_reconciling" if error.reason_code == "status_reconciling" else "queue_unavailable"
+        ), 503
 
     @bp.errorhandler(RuntimeError)
     async def source_unavailable(error):

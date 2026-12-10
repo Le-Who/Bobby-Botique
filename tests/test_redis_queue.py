@@ -244,6 +244,9 @@ class WireRedis(QueueRedis):
                 "task_id": previous[0] if previous else request["job"]["task_id"],
                 "storage_mode": "redis",
             }
+        elif action == "read_operation":
+            alias = m.identities.get(request["identity"])
+            result = m.jobs.get(alias[0]) if alias else None
         elif action in {"read", "private"}:
             result = await m.private_record(request["task_id"])
         elif action == "claim":
@@ -449,7 +452,7 @@ async def test_coalesced_operation_lookup_is_readonly_and_returns_original_id():
     before = list(redis.calls)
     snapshot = await store.read_job_by_operation(0, "second")
     assert snapshot.task_id == "first" and snapshot.state is JobState.SUCCEEDED
-    assert redis.calls == before
+    assert redis.calls == [*before, "read_operation"]
     assert len(redis.model.jobs) == 1
 
 

@@ -437,3 +437,60 @@ async def test_lane_receipt_expires_without_another_poll_and_only_for_its_actor(
     with pytest.raises(QueueConflict, match="operation_id_conflict"):
         await write("two", 3, False)
     assert (await store.read_lane("maintenance")).revision == 3
+
+
+@pytest.mark.parametrize("terminal_target", [False, True])
+async def test_first_status_after_a_full_expired_payload_page_is_honest(v2_store, terminal_target):
+    from app.queue_contracts import QueueUnavailable
+
+    store, redis, prefix = v2_store
+    policy = QueuePolicy(max_attempts=1, max_age_seconds=1800)
+    target = "z-target"
+    ids = [f"a-{i:03}" for i in range(256)] + [target]
+    for identity in ids:
+        is_target = identity == target
+        envelope = job(
+            identity,
+            operation=identity,
+            lane="daily" if is_target else "maintenance",
+            effectful=False,
+            delay=1200 if is_target and not terminal_target else 0,
+        )
+        assert (await store.admit(envelope, policy)).state is AdmissionState.ACCEPTED
+        if not is_target or terminal_target:
+            claim = await store.claim(envelope.lane, "owner")
+            assert claim.snapshot.task_id == identity
+            result = await store.finish(
+                identity, "owner", claim.snapshot.revision, JobResult(JobOutcome.RETRYABLE_FAILURE)
+            )
+            assert result.retry_payload_available
+
+    seconds, _ = await redis.time()
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.zadd(f"{prefix}:expiry:payload", dict.fromkeys(ids, seconds - 1))
+        for identity in ids:
+            pipe.pexpireat(f"{prefix}:payload:{identity}", (seconds - 1) * 1000)
+        await pipe.execute()
+    before = await redis.get(f"{prefix}:job:{target}")
+    assert await store.read_job_by_operation(43, target) is None
+
+    for read in (store.read_job_by_operation(42, target), store.read_job(target)):
+        if terminal_target:
+            current = await read
+            assert (current.state, current.revision) == (JobState.FAILED, 3)
+            assert not current.retry_payload_available and not current.retry_eligible
+        else:
+            with pytest.raises(QueueUnavailable, match="status_reconciling"):
+                await read
+
+    assert await redis.get(f"{prefix}:job:{target}") == before
+    assert await redis.zrange(f"{prefix}:expiry:payload", 0, -1) == [target]
+    assert int(await redis.hget(f"{prefix}:counts:maintenance", "payload_bytes")) == 0
+    assert int(await redis.hget(f"{prefix}:counts:daily", "payload_bytes")) == 2
+    await store.sweep()
+    reconciled = await store.read_job_by_operation(42, target)
+    assert (reconciled.state, reconciled.revision) == (
+        (JobState.FAILED, 3) if terminal_target else (JobState.EXPIRED, 2)
+    )
+    assert not reconciled.retry_payload_available
+    assert await redis.zcard(f"{prefix}:expiry:payload") == 0

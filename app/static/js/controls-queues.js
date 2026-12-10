@@ -44,6 +44,13 @@
     holder.hidden = !selectedJob;
     if (!selectedJob) return;
     const job = selectedJob, summary = job.result_summary || {};
+    const refresh = node('button', 'button quiet', 'Обновить это задание');
+    refresh.type = 'button'; refresh.id = 'queue-job-refresh'; refresh.disabled = busy;
+    refresh.addEventListener('click', async () => { try { if (await openJob(job.task_id)) { needsRefresh = false; renderDetail(); status('Задание обновлено.'); } } catch (_) { status('Задание недоступно; прежняя ревизия не подтверждена.', true); } });
+    if (job.unconfirmed) {
+      holder.replaceChildren(node('h3', 'technical', job.task_id), node('p', 'notice', 'Текущее состояние задания не подтверждено. Проверьте его ещё раз.'), refresh);
+      return;
+    }
     holder.replaceChildren(node('h3', 'technical', job.task_id), node('p', 'metadata', `Ревизия ${job.revision}; ${job.scope}; ${job.kind}; ${job.lane}`),
       node('p', '', `Состояние: ${job.state}`), node('p', 'muted', `Попытки: ${number(job.attempts_started)} / ${number(job.max_attempts)}; возраст: ${number(Math.round(job.age_seconds))} с`));
     if (job.state === 'cancel_requested') holder.append(node('p', 'notice', 'Отмена запрошена. Выполнение ещё не подтверждено как cancelled.'));
@@ -59,9 +66,6 @@
     if (job.capabilities?.retry && ['failed', 'expired'].includes(job.state)) {
       actions.append(commandButton('Создать повторное задание', 'retry', () => startCommand('retry', job)));
     }
-    const refresh = node('button', 'button quiet', 'Обновить это задание');
-    refresh.type = 'button'; refresh.id = 'queue-job-refresh'; refresh.disabled = busy;
-    refresh.addEventListener('click', async () => { try { await openJob(job.task_id); needsRefresh = false; renderDetail(); status('Задание обновлено из backend.'); } catch (_) { status('Задание недоступно; прежняя ревизия не подтверждена.', true); } });
     actions.append(refresh); holder.append(actions);
   }
   function renderLanes() {
@@ -127,7 +131,12 @@
       const response = await read(`/api/controls/jobs/${encodeURIComponent(identity)}`);
       if (sequence !== selectionSequence) return;
       if (!response.job) throw new Error('job_unavailable');
-      selectedJob = response.job; renderDetail();
+      selectedJob = response.job; renderDetail(); return true;
+    } catch (error) {
+      if (sequence !== selectionSequence) return false;
+      selectedJob = {task_id: identity, unconfirmed: true}; renderDetail();
+      if (error.data?.reason_code !== 'status_reconciling') throw error;
+      return false;
     } finally {if(openingJob===sequence) openingJob=null;}
   }
   async function refresh() {

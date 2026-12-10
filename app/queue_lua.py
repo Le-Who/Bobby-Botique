@@ -191,6 +191,18 @@ local function admission(j,p,identity,fingerprint,payload_credit)
  if j.state=='delayed' then redis.call('ZADD',k('delayed',j.lane),j.not_before,id) else ready(j) end
  return admit_result('accepted',id)
 end
+local function visible(id)
+ local m=get(id)
+ if m and (active[m.state] or m.retry_payload_available) and redis.call('EXISTS',k('payload',id))==0 then
+  if active[m.state] then return {status_reconciling=true} end
+  m.retry_eligible=false; m.retry_payload_available=false
+ end
+ return m
+end
+if q.action=='read_operation' then
+ local alias=redis.call('GET',k('idem',q.identity))
+ return enc(alias and visible(cjson.decode(alias).task_id) or nil)
+end
 sweep()
 if q.action=='admit' then return enc(admission(q.job,q.policy,q.identity,q.fingerprint)) end
 if q.action=='lookup_admission' then
@@ -200,7 +212,8 @@ if q.action=='lookup_admission' then
  return enc(admit_result(old.fingerprint==q.fingerprint and 'existing' or 'rejected',old.task_id,
   old.fingerprint~=q.fingerprint and 'idempotency_conflict' or nil))
 end
-if q.action=='read' or q.action=='private' then return enc(get(q.task_id)) end
+if q.action=='read' then return enc(visible(q.task_id)) end
+if q.action=='private' then return enc(get(q.task_id)) end
 if q.action=='sweep' then return enc({observed_at=now}) end
 if q.action=='claim' then
  local lane=lane_state(q.lane,q.policy)

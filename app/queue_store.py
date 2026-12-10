@@ -846,32 +846,21 @@ class RedisQueueStore:
             AdmissionState(result["state"]), result.get("task_id"), result.get("reason_code"), "redis"
         )
 
-    async def read_job(self, task_id: str) -> JobSnapshot | None:
+    async def _read_status(self, action: str, **keys: str) -> JobSnapshot | None:
         try:
-            record = await self._call("read", task_id=task_id)
+            record = await self._call(action, **keys)
         except Exception as error:
             raise QueueUnavailable("status_unavailable") from error
+        if record and record.get("status_reconciling"):
+            raise QueueUnavailable("status_reconciling")
         return _snapshot(record, "redis") if record else None
+
+    async def read_job(self, task_id: str) -> JobSnapshot | None:
+        return await self._read_status("read", task_id=task_id)
 
     async def read_job_by_operation(self, user_id: int, idempotency_key: str) -> JobSnapshot | None:
         identity = hashlib.sha256(f"{user_id}:{idempotency_key}".encode()).hexdigest()
-        try:
-            async with asyncio.timeout(5):
-                raw = await self.redis.get(f"{self.namespace}:idem:{identity}")
-                if not raw:
-                    return None
-                alias = json.loads(raw)
-                raw_job = await self.redis.get(f"{self.namespace}:job:{alias['task_id']}")
-                if not raw_job:
-                    return None
-                record = json.loads(raw_job)
-                if record.get("retry_payload_available") and not await self.redis.exists(
-                    f"{self.namespace}:payload:{alias['task_id']}"
-                ):
-                    record.update(retry_eligible=False, retry_payload_available=False)
-                return _snapshot(record, "redis")
-        except Exception as error:
-            raise QueueUnavailable("status_unavailable") from error
+        return await self._read_status("read_operation", identity=identity)
 
     async def read_jobs_by_conflicts(
         self, user_id: int, lane: str, conflict_keys: tuple[str, ...]
