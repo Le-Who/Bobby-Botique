@@ -313,8 +313,17 @@ async def test_contract_output_failure_never_suspends_a_healthy_key(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["capacity", "user_capacity", "closed", "stale_epoch", "text_too_large"])
-async def test_listen_callback_reports_rejected_admission(monkeypatch, reason):
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("capacity", "⏳ Очередь озвучки заполнена. Попробуйте позже."),
+        ("user_capacity", "⏳ Дождитесь завершения вашей очереди озвучки."),
+        ("closed", "⏳ Озвучка временно недоступна. Попробуйте позже."),
+        ("stale_epoch", "❌ Озвучка недоступна. Обновите ответ и попробуйте снова."),
+        ("text_too_large", "❌ Текст слишком длинный для озвучки."),
+    ],
+)
+async def test_listen_callback_reports_rejected_admission(monkeypatch, reason, expected):
     from app.handlers.cb_ai_actions import tts_reply_callback
 
     answers = []
@@ -331,17 +340,20 @@ async def test_listen_callback_reports_rejected_admission(monkeypatch, reason):
         get_bot=lambda: None,
         answer=answer,
     )
-    monkeypatch.setattr(
-        "app.repos.chats.get_user_chat", AsyncMock(return_value=SimpleNamespace(voice_id="", tts_temperature=None))
-    )
-    monkeypatch.setattr(
-        voice_engine,
-        "fire_voice_reply",
-        AsyncMock(return_value=voice_engine.VoiceEnqueueResult(False, False, None, 0, reason)),
-    )
+    settings = AsyncMock(return_value=SimpleNamespace(voice_id="Kore", tts_temperature=0.0))
+    queue = AsyncMock(return_value=voice_engine.VoiceEnqueueResult(False, False, None, 0, reason))
+    monkeypatch.setattr("app.repos.chats.get_voice_reply_settings", settings)
+    monkeypatch.setattr(voice_engine, "fire_voice_reply", queue)
     await tts_reply_callback(SimpleNamespace(callback_query=query), SimpleNamespace())
-    assert len(answers) == 1 and "Генерирую" not in answers[0]
-    assert "❌" in answers[0] or "⏳" in answers[0]
+    settings.assert_awaited_once_with(1)
+    queue.assert_awaited_once()
+    admission = queue.await_args.kwargs
+    assert (admission["voice"], admission["tts_temperature"], admission["response_text"]) == (
+        "Kore",
+        0.0,
+        "safe response",
+    )
+    assert answers == [expected]
 
 
 @pytest.mark.asyncio
