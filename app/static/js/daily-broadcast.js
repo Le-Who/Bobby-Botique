@@ -232,6 +232,9 @@ const BroadcastModule = (() => {
 
     try {
       const res = await fetch('/api/admin/broadcast/offer-history?' + params, { headers: getHeaders });
+      if (res.status === 400 && (await res.json().catch(() => null))?.error === 'invalid_user_id') {
+        throw new Error('Введите числовой ID пользователя.');
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.error) throw new Error(data.error);

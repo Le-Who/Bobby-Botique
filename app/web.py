@@ -2359,6 +2359,12 @@ async def api_admin_broadcast_offer_history():
     never_sent = request.args.get("never_sent", "").strip() == "1"
     user_id_raw = request.args.get("user_id", "").strip()
     try:
+        user_id = int(user_id_raw) if user_id_raw else None
+    except ValueError:
+        return jsonify(error="invalid_user_id"), 400
+    if user_id is not None and not -(2**63) <= user_id < 2**63:
+        return jsonify(error="invalid_user_id"), 400
+    try:
         limit = max(1, min(200, int(request.args.get("limit", 50))))
         offset = max(0, int(request.args.get("offset", 0)))
     except ValueError:
@@ -2373,13 +2379,10 @@ async def api_admin_broadcast_offer_history():
             params: list = []
             idx = 1
 
-            if user_id_raw:
-                try:
-                    where.append(f"u.user_id = ${idx}")
-                    params.append(int(user_id_raw))
-                    idx += 1
-                except ValueError:
-                    pass
+            if user_id is not None:
+                where.append(f"u.user_id = ${idx}")
+                params.append(user_id)
+                idx += 1
 
             if never_sent:
                 where.append("pref.discovery_last_sent_at IS NULL")
@@ -2435,13 +2438,10 @@ async def api_admin_broadcast_offer_history():
             params_h: list = []
             idx_h = 1
 
-            if user_id_raw:
-                try:
-                    where_h.append(f"u.user_id = ${idx_h}")
-                    params_h.append(int(user_id_raw))
-                    idx_h += 1
-                except ValueError:
-                    pass
+            if user_id is not None:
+                where_h.append(f"u.user_id = ${idx_h}")
+                params_h.append(user_id)
+                idx_h += 1
 
             if never_sent:
                 where_h.append("hs.discovery_last_sent_at IS NULL")
@@ -2494,13 +2494,10 @@ async def api_admin_broadcast_offer_history():
             params_t: list = []
             idx_t = 1
 
-            if user_id_raw:
-                try:
-                    where_t.append(f"u.user_id = ${idx_t}")
-                    params_t.append(int(user_id_raw))
-                    idx_t += 1
-                except ValueError:
-                    pass
+            if user_id is not None:
+                where_t.append(f"u.user_id = ${idx_t}")
+                params_t.append(user_id)
+                idx_t += 1
 
             if never_sent:
                 where_t.append("ts.discovery_last_sent_at IS NULL")

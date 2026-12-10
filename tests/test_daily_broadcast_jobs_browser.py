@@ -357,3 +357,33 @@ async def test_late_admission_after_pagehide_preserves_operation_without_startin
     assert.equal(posts,1);assert.ok(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('admin-broadcast-batches-v1')).operations.length===1));
 """,
     )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_offer_filter_explains_invalid_user_id_and_recovers_without_mutation():
+    _run_browser_regression(
+        await _payload(),
+        r"""
+    const writes = [];
+    await page.route('**/api/**', route => {
+      const req = route.request(), url = new URL(req.url());
+      if (req.method() !== 'GET') writes.push(req.method());
+      if (!url.pathname.endsWith('/offer-history')) return route.fulfill({json:{}});
+      if (url.searchParams.get('user_id') === 'oops') return route.fulfill({status:400,json:{error:'invalid_user_id'}});
+      return route.fulfill({json:{total:1,rows:[{user_id:77,channel:'tarot',channel_emoji:'T',display_name:'Synthetic'}]}});
+    });
+    await page.goto('http://natal.test/admin_daily#broadcast');
+    const field = page.locator('#offer-filter-uid'), search = page.locator('#btn-load-offers');
+    await field.fill('oops');
+    await search.click();
+    await page.waitForSelector('#offer-tbody .error-state-msg');
+    assert.match(await page.locator('#offer-tbody').textContent(), /Введите числовой ID пользователя/);
+    assert.equal(await page.locator('#offer-tbody .offer-row-chk').count(), 0);
+    await field.fill('77');
+    await search.click();
+    await page.waitForSelector('#offer-tbody .offer-row-chk');
+    assert.equal(await page.locator('#offer-tbody .offer-row-chk').getAttribute('value'), '77');
+    assert.deepEqual(writes, []);
+""",
+    )
