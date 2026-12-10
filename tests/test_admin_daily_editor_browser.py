@@ -260,10 +260,28 @@ async def test_typing_tracks_browser_owned_values_and_restores_derived_fields_on
     const initial = i => ({id:i+1,topic:'Тема',question:'Вопрос '+i,options:['1','2','3','4'],correct_index:0,explanation:''});
     const puzzle={date:'2032-03-01',revision:7,status:'ready',
       questions:Array.from({length:5},(_,i)=>initial(i)),super_questions:Array.from({length:3},(_,i)=>initial(i))};
+    const literal='Тема <пример> & "цитата"';
+    Object.assign(puzzle.questions[4],{topic:literal,question:literal,options:[literal,'B'],correct_index:1});
     await page.route('**/api/**',r=>r.fulfill({json:new URL(r.request().url()).pathname==='/api/admin/dailytrivia'
       ? {puzzles:[puzzle],today:puzzle.date} : {}}));
     await page.goto('http://natal.test/admin_daily#trivia');
     await page.locator('#trivia-puzzles-list [data-date="2032-03-01"]').click();
+    for (const [id,prefix,count,title,topicHint,subjectHint,relationHint] of [
+      ['trivia-editor-questions','t-q-',5,'Вопрос','Тема (напр. Наука)','Напр. Пенициллин','Напр. первооткрыватель'],
+      ['trivia-editor-super-questions','t-sq-',3,'⚡ Супервопрос','Тема','Конкретная сущность','Конкретное отношение'],
+    ]) {
+      const cards=page.locator('#'+id+' > div'), last=cards.last(), index=count-1;
+      assert.equal(await cards.count(),count);
+      assert.equal(await last.locator(':scope > div').first().textContent(),title+' #'+count);
+      for (const [field,hint] of [['topic',topicHint],['subject',subjectHint],['relation',relationHint]])
+        assert.equal(await last.locator('.'+prefix+field+'[data-idx="'+index+'"]').getAttribute('placeholder'),hint);
+      assert.equal(await last.locator('input[type=radio][name="'+prefix+'correct-'+index+'"]').count(),4);
+    }
+    const lastMain=page.locator('#trivia-editor-questions > div').last();
+    for (const cls of ['topic','text','subject','opt-0'])
+      assert.equal(await lastMain.locator('.t-q-'+cls).inputValue(),literal);
+    assert.equal(await lastMain.locator('.t-q-opt-3').inputValue(),'');
+    assert.equal(await lastMain.locator('input:checked').inputValue(),'1');
     const topic=page.locator('.t-q-topic[data-idx="0"]'), sibling=page.locator('.t-sq-topic[data-idx="1"]');
     await topic.fill('Разминка'); await topic.fill('Тема');
     assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);

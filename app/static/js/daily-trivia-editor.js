@@ -302,42 +302,41 @@ const TriviaModule = (() => {
     document.querySelectorAll('#trivia-puzzles-list .s2048-puzzle').forEach(el=>el.classList.remove('active'));
   }
 
-  function renderEditorQuestions(questions, superQuestions) {
-    const container = document.getElementById('trivia-editor-questions');
-    const qList = [];
-    for (let i = 0; i < 5; i++) {
-      qList.push(questions[i] || {
-        id: i + 1,
-        topic: 'Общие знания',
-        question: '',
-        options: ['', '', '', ''],
-        correct_index: 0,
-        explanation: ''
-      });
-    }
+  const mainCards = {
+    count:5, prefix:'t-q-', title:'Вопрос', defaultTopic:'Общие знания',
+    border:'var(--border)', background:'var(--bg-surface)', accent:'var(--accent)',
+    topicHint:'Тема (напр. Наука)', subjectHint:'Напр. Пенициллин', relationHint:'Напр. первооткрыватель'
+  };
+  const superCards = {
+    count:3, prefix:'t-sq-', title:'⚡ Супервопрос', defaultTopic:'Сложная тема',
+    border:'rgba(255,128,191,0.3)', background:'rgba(255,0,128,0.04)', accent:'#ff80bf',
+    topicHint:'Тема', subjectHint:'Конкретная сущность', relationHint:'Конкретное отношение'
+  };
 
-    container.innerHTML = qList.map((q, i) => {
+  function questionCards(questions, view) {
+    return Array.from({length:view.count}, (_, i) => {
+      const q = questions[i] || {topic:view.defaultTopic, correct_index:0};
       const opts = q.options || ['', '', '', ''];
       while (opts.length < 4) opts.push('');
       return `
-        <div style="border:1px solid var(--border); border-radius:8px; padding:10px; background:var(--bg-surface);">
-          <div style="font-weight:700; font-size:0.8rem; color:var(--accent); margin-bottom:8px;">Вопрос #${i + 1}</div>
+        <div style="border:1px solid ${view.border}; border-radius:8px; padding:10px; background:${view.background};">
+          <div style="font-weight:700; font-size:0.8rem; color:${view.accent}; margin-bottom:8px;">${view.title} #${i + 1}</div>
           <div class="field" style="margin-bottom:6px;">
             <label>Тема</label>
-            <input type="text" class="t-q-topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="Тема (напр. Наука)">
+            <input type="text" class="${view.prefix}topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="${view.topicHint}">
           </div>
           <div class="field" style="margin-bottom:6px;">
             <label>Текст вопроса</label>
-            <textarea class="t-q-text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
+            <textarea class="${view.prefix}text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
             <div class="field">
               <label>Сущность факта</label>
-              <input type="text" class="t-q-subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="Напр. Пенициллин">
+              <input type="text" class="${view.prefix}subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="${view.subjectHint}">
             </div>
             <div class="field">
               <label>Что спрашиваем</label>
-              <input type="text" class="t-q-relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="Напр. первооткрыватель">
+              <input type="text" class="${view.prefix}relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="${view.relationHint}">
             </div>
           </div>
           <div class="field" style="margin-bottom:6px;">
@@ -345,77 +344,31 @@ const TriviaModule = (() => {
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${opts.slice(0, 4).map((opt, optIdx) => `
                 <div style="display:flex; align-items:center; gap:6px;">
-                  <input type="radio" name="t-q-correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
-                  <input type="text" class="t-q-opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
+                  <input type="radio" name="${view.prefix}correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
+                  <input type="text" class="${view.prefix}opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
                 </div>
               `).join('')}
             </div>
           </div>
           <div class="field">
             <label>Познавательное объяснение</label>
-            <textarea class="t-q-exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
+            <textarea class="${view.prefix}exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
           </div>
         </div>
       `;
     }).join('');
+  }
 
+  function renderEditorQuestions(questions, superQuestions) {
+    document.getElementById('trivia-editor-questions').innerHTML = questionCards(questions, mainCards);
     const superSection = document.getElementById('trivia-super-questions-section');
-    const superContainer = document.getElementById('trivia-editor-super-questions');
     if (superQuestions && superQuestions.length > 0) {
       superSection.style.display = 'block';
-      const sqList = [];
-      for (let i = 0; i < 3; i++) {
-        sqList.push(superQuestions[i] || {
-          id: i + 1, topic: 'Сложная тема', question: '', options: ['', '', '', ''], correct_index: 0, explanation: ''
-        });
-      }
-      superContainer.innerHTML = sqList.map((q, i) => {
-        const opts = q.options || ['', '', '', ''];
-        while (opts.length < 4) opts.push('');
-        return `
-          <div style="border:1px solid rgba(255,128,191,0.3); border-radius:8px; padding:10px; background:rgba(255,0,128,0.04);">
-            <div style="font-weight:700; font-size:0.8rem; color:#ff80bf; margin-bottom:8px;">⚡ Супервопрос #${i + 1}</div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Тема</label>
-              <input type="text" class="t-sq-topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="Тема">
-            </div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Текст вопроса</label>
-              <textarea class="t-sq-text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-              <div class="field">
-                <label>Сущность факта</label>
-                <input type="text" class="t-sq-subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="Конкретная сущность">
-              </div>
-              <div class="field">
-                <label>Что спрашиваем</label>
-                <input type="text" class="t-sq-relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="Конкретное отношение">
-              </div>
-            </div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Варианты ответа (отметьте точкой верный):</label>
-              <div style="display:flex; flex-direction:column; gap:4px;">
-                ${opts.slice(0, 4).map((opt, optIdx) => `
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <input type="radio" name="t-sq-correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
-                    <input type="text" class="t-sq-opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-            <div class="field">
-              <label>Познавательное объяснение</label>
-              <textarea class="t-sq-exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
-            </div>
-          </div>
-        `;
-      }).join('');
+      document.getElementById('trivia-editor-super-questions').innerHTML = questionCards(superQuestions, superCards);
     } else {
       superSection.style.display = 'none';
     }
   }
-
 
   function readForm(superGame) {
     const prefix = superGame ? 't-sq-' : 't-q-';
