@@ -12,6 +12,7 @@ import json
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from math import inf
 from typing import Any
 
 from app.queue_contracts import (
@@ -144,6 +145,7 @@ class MemoryQueueStore:
         self.lanes: dict[str, dict[str, Any]] = {}
         self.operations: dict[str, tuple[str, Any, float]] = {}
         self.conflicts: dict[tuple[str, int, str], str] = {}
+        self._status_until = inf
 
     async def admit(self, job: JobEnvelope, policy: QueuePolicy) -> QueueAdmission:
         self._sweep()
@@ -169,7 +171,7 @@ class MemoryQueueStore:
                 if len(aliases) >= 256:
                     return QueueAdmission(AdmissionState.REJECTED, None, "idempotency_capacity")
                 aliases.append(identity)
-                self.identities[identity] = (owner, fingerprint, now + METADATA_RETENTION)
+                self.identities[identity] = (owner, fingerprint, self._retain(now))
                 return QueueAdmission(AdmissionState.EXISTING, owner, "conflict_existing")
         reason = None
         size = len(job.payload.encode("utf-8"))
@@ -231,13 +233,14 @@ class MemoryQueueStore:
         record.pop("public_summary")
         self.jobs[job.task_id] = record
         self.payloads[job.task_id] = job.payload
-        self.identities[identity] = (job.task_id, fingerprint, now + METADATA_RETENTION)
+        self._track_job(record)
+        self.identities[identity] = (job.task_id, fingerprint, self._retain(now))
         for key in job.conflict_keys:
             self.conflicts[(job.lane, job.user_id, key)] = job.task_id
         return QueueAdmission(AdmissionState.ACCEPTED, job.task_id)
 
     async def read_job(self, task_id: str) -> JobSnapshot | None:
-        self._sweep()
+        self._sweep(status_poll=True)
         record = self.jobs.get(task_id)
         return _snapshot(record, self.storage_mode) if record else None
 
@@ -298,18 +301,19 @@ class MemoryQueueStore:
 
     def _terminal(self, record, state, reason=None, *, safe_retry=False):
         now = self.clock()
+        retained_until = self._retain(now)
         record.update(
             state=state,
             reason_code=reason,
             finished_at=now,
             owner_token=None,
-            metadata_expires_at=now + METADATA_RETENTION,
+            metadata_expires_at=retained_until,
             revision=record["revision"] + 1,
         )
         for identity in record.get("identity_aliases", [record["identity"]]):
             previous = self.identities.get(identity)
             if previous:
-                self.identities[identity] = (previous[0], previous[1], now + METADATA_RETENTION)
+                self.identities[identity] = (previous[0], previous[1], retained_until)
         self._release_conflicts(record)
         keep = safe_retry and record["retry_grants"] > 0 and record["task_id"] in self.payloads
         if keep:
@@ -318,6 +322,7 @@ class MemoryQueueStore:
             )
         else:
             self._drop_payload(record)
+        self._track_job(record)
 
     def _release_conflicts(self, record):
         for key in record.get("conflict_keys", ()):
@@ -325,28 +330,86 @@ class MemoryQueueStore:
             if self.conflicts.get(identity) == record["task_id"]:
                 self.conflicts.pop(identity, None)
 
-    def _sweep(self):
+    def _retain(self, now):
+        expires = now + METADATA_RETENTION
+        self._status_until = min(self._status_until, expires)
+        return expires
+
+    def _job_deadline(self, m):
+        state = m["state"]
+        due = m.get("metadata_expires_at") or inf
+        if state in _ACTIVE:
+            due = min(due, m["payload_expires_at"], m["deadline_at"])
+            if state in {"running", "cancel_requested"}:
+                return min(due, m["heartbeat_at"] + OWNER_LEASE_SECONDS)
+            if state == "delayed":
+                return min(due, m["not_before"])
+        elif m["task_id"] in self.payloads:
+            due = min(due, m["payload_expires_at"])
+        return due
+
+    def _track_job(self, m):
+        self._status_until = min(self._status_until, self._job_deadline(m))
+
+    def _sweep(self, *, status_poll=False):
+        """A conservative lower bound may request an early sweep, but never a late one."""
         now = self.clock()
+        if status_poll and now < self._status_until:
+            return
+        next_due = inf if status_poll else -inf
         for identity, value in list(self.identities.items()):
             if value[2] <= now:
                 self.identities.pop(identity)
+            elif value[2] < next_due:
+                next_due = value[2]
         for operation, value in list(self.operations.items()):
             if value[2] <= now:
                 self.operations.pop(operation)
+            elif value[2] < next_due:
+                next_due = value[2]
         for task_id, m in list(self.jobs.items()):
-            if m.get("metadata_expires_at") and m["metadata_expires_at"] <= now:
-                self._drop_payload(m)
-                del self.jobs[task_id]
+            retained_until = m["metadata_expires_at"]
+            if retained_until is not None:
+                if retained_until and retained_until <= now:
+                    self._drop_payload(m)
+                    del self.jobs[task_id]
+                else:
+                    if retained_until and retained_until < next_due:
+                        next_due = retained_until
+                    if task_id in self.payloads:
+                        payload_until = m["payload_expires_at"]
+                        if payload_until <= now:
+                            self._drop_payload(m)
+                        elif payload_until < next_due:
+                            next_due = payload_until
                 continue
-            if m["payload_expires_at"] <= now:
-                self._drop_payload(m)
-                if m["state"] in _ACTIVE:
-                    uncertain = m["state"] in {"running", "cancel_requested"} and m["effectful"]
-                    self._terminal(m, "unknown_delivery" if uncertain else "expired", "payload_expired")
-            if m["state"] in _ACTIVE and m["deadline_at"] <= now:
-                uncertain = m["state"] in {"running", "cancel_requested"} and m["effectful"]
-                self._terminal(m, "unknown_delivery" if uncertain else "expired", "deadline_exceeded")
-            elif m["state"] in {"running", "cancel_requested"} and m["heartbeat_at"] + OWNER_LEASE_SECONDS <= now:
+
+            state = m["state"]
+            payload_until = m["payload_expires_at"]
+            deadline = m["deadline_at"]
+            if payload_until <= now or deadline <= now:
+                payload_expired = payload_until <= now
+                if payload_expired:
+                    self._drop_payload(m)
+                uncertain = state in {"running", "cancel_requested"} and m["effectful"]
+                self._terminal(
+                    m,
+                    "unknown_delivery" if uncertain else "expired",
+                    "payload_expired" if payload_expired else "deadline_exceeded",
+                )
+                if status_poll:
+                    next_due = min(next_due, m["metadata_expires_at"], self._job_deadline(m))
+                continue
+            if payload_until < next_due:
+                next_due = payload_until
+            if deadline < next_due:
+                next_due = deadline
+            if state in {"running", "cancel_requested"}:
+                lease = m["heartbeat_at"] + OWNER_LEASE_SECONDS
+                if lease > now:
+                    if lease < next_due:
+                        next_due = lease
+                    continue
                 if m["effectful"]:
                     self._terminal(
                         m,
@@ -355,21 +418,27 @@ class MemoryQueueStore:
                         if m["kind"] == "document_processing"
                         else "interrupted_delivery",
                     )
-                elif m["state"] == "cancel_requested":
+                elif state == "cancel_requested":
                     self._terminal(m, "cancelled", "cancel_requested")
                 elif m["attempts_started"] >= m["max_attempts"]:
                     self._terminal(m, "failed", "attempts_exhausted", safe_retry=True)
-                elif now >= m.get("queue_deadline_at", m["deadline_at"]):
+                elif now >= m.get("queue_deadline_at", deadline):
                     self._terminal(m, "expired", "deadline_exceeded", safe_retry=True)
                 else:
-                    m.update(
-                        state="queued",
-                        owner_token=None,
-                        revision=m["revision"] + 1,
-                        deadline_at=m.get("queue_deadline_at", m["deadline_at"]),
-                    )
-            elif m["state"] == "delayed" and m["not_before"] <= now:
-                m.update(state="queued", revision=m["revision"] + 1)
+                    deadline = m.get("queue_deadline_at", deadline)
+                    m.update(state="queued", owner_token=None, revision=m["revision"] + 1, deadline_at=deadline)
+                    if deadline < next_due:
+                        next_due = deadline
+                if status_poll and m["metadata_expires_at"] is not None:
+                    next_due = min(next_due, m["metadata_expires_at"], self._job_deadline(m))
+            elif state == "delayed":
+                ready = m["not_before"]
+                if ready <= now:
+                    m.update(state="queued", revision=m["revision"] + 1)
+                elif ready < next_due:
+                    next_due = ready
+        if status_poll:
+            self._status_until = next_due
 
     async def sweep(self):
         self._sweep()
@@ -406,6 +475,7 @@ class MemoryQueueStore:
                 revision=m["revision"] + 1,
             )
             m.pop("finish_token", None)
+            self._track_job(m)
             return JobClaim(
                 _snapshot(m, "local"),
                 None,
@@ -440,6 +510,7 @@ class MemoryQueueStore:
         self._sweep()
         m = self._owned(task_id, owner_token, expected_revision)
         m.update(heartbeat_at=self.clock())
+        self._track_job(m)
         return _snapshot(m, "local")
 
     async def finish(
@@ -472,6 +543,7 @@ class MemoryQueueStore:
                     if m["user_id"] > 0
                     else m.get("queue_deadline_at", m["deadline_at"]),
                 )
+                self._track_job(m)
         else:
             self._terminal(
                 m,
@@ -516,7 +588,7 @@ class MemoryQueueStore:
             m.update(state="cancel_requested", revision=m["revision"] + 1, reason_code="cancel_requested")
         elif m["state"] in _ACTIVE:
             self._terminal(m, "cancelled", "cancel_requested")
-        self.operations[key] = (fp, task_id, self.clock() + METADATA_RETENTION)
+        self.operations[key] = (fp, task_id, self._retain(self.clock()))
         return _snapshot(m, "local")
 
     async def retry_job(
@@ -557,11 +629,11 @@ class MemoryQueueStore:
         admission = self._admit(child, self.lanes[m["lane"]]["policy"], payload_credit=m["payload_bytes"])
         if admission.state in {AdmissionState.ACCEPTED, AdmissionState.EXISTING}:
             if admission.task_id != child_id:
-                self.operations[key] = (fp, admission.task_id, self.clock() + METADATA_RETENTION)
+                self.operations[key] = (fp, admission.task_id, self._retain(self.clock()))
                 return admission
             m["retry_grants"] = 0
             self._drop_payload(m)
-            self.operations[key] = (fp, child_id, self.clock() + METADATA_RETENTION)
+            self.operations[key] = (fp, child_id, self._retain(self.clock()))
         return admission
 
     async def private_record(self, task_id: str) -> dict[str, Any] | None:
@@ -615,7 +687,7 @@ class MemoryQueueStore:
         self.lanes[lane].update(
             revision=expected_revision + 1, admission_paused=admission_paused, claim_paused=claim_paused
         )
-        self.operations[key] = (fp, lane, self.clock() + METADATA_RETENTION)
+        self.operations[key] = (fp, lane, self._retain(self.clock()))
         return await self.read_lane(lane)
 
     async def list_jobs(
