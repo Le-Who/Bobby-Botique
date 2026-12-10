@@ -10,6 +10,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
     page.setDefaultTimeout(4000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    if (payload.scenario === 'bionic_fallback') await context.addInitScript(() => { Intl.Segmenter = undefined; });
     await context.addInitScript(() => {
       const noop = () => {};
       window.Telegram = { WebApp: { initData: 'synthetic-test-init', ready: noop, expand: noop,
@@ -169,6 +170,34 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
           assert.equal(await page.locator('#mem-stats-text').textContent(), '0 / 500');
         }
       }
+    } else if (payload.scenario.startsWith('bionic_')) {
+      const words = page.locator('#words');
+      const before = await words.textContent();
+      const excluded = page.locator('#md-body code, #md-body a, #md-body strong, #md-body b, #md-body pre');
+      const originals = await excluded.evaluateAll(list => list.map(el => el.outerHTML));
+      if (payload.scenario === 'bionic_selection') {
+        const selected = await words.evaluate(el => {
+          const selection = window.getSelection();
+          selection.setBaseAndExtent(el.firstChild, 15, el.firstChild, 2);
+          return selection.toString();
+        });
+        assert.equal(selected, before.slice(2, 15));
+        await page.locator('#btn-bionic').evaluate(button => button.click());
+        assert.equal(await page.evaluate(() => window.getSelection().toString()), selected);
+        assert.equal(await page.evaluate(() => window.getSelection().direction), 'backward');
+      } else await page.locator('#btn-bionic').click();
+      assert.equal(await words.textContent(), before);
+      const prefixes = words.locator('b, .bionic-prefix');
+      const expected = ['Пр', 'Bo', 'ёж', 'м', '𐐀𐐁', '3', '4'];
+      assert.deepEqual(await prefixes.allTextContents(), payload.scenario === 'bionic_fallback' ? expected.filter(stem => stem !== '𐐀𐐁') : expected);
+      assert.deepEqual(await excluded.evaluateAll(list => list.map(el => el.outerHTML)), originals);
+      const weight = () => prefixes.first().evaluate(el => getComputedStyle(el).fontWeight);
+      assert.equal(await weight(), '800');
+      const afterFirst = await words.innerHTML();
+      await page.locator('#btn-bionic').click();
+      assert.equal(await weight(), await words.evaluate(el => getComputedStyle(el).fontWeight));
+      await page.locator('#btn-bionic').click();
+      assert.equal(await words.innerHTML(), afterFirst);
     } else if (payload.scenario === 'untrusted_content') {
       assert.equal(await page.evaluate(() => window.readerInjected), undefined);
       assert.deepEqual(await page.locator('#toc-list a').allTextContents(),

@@ -427,7 +427,7 @@
       display: block;
     }
 
-    body.bionic #md-body b { font-weight: 800; }
+    body.bionic #md-body .bionic-prefix { font-weight: 800; }
 
     @media (max-width: 480px) {
       .tgl-btn { padding: 4px 8px; font-size: .7rem; }
@@ -447,7 +447,7 @@
     <div class="topbar-spacer"></div>
 
     <div class="toggle-group">
-      <button class="tgl-btn" id="btn-bionic" onclick="toggleBionic()" title="Bionic Reading — выделение начала слов для ускорения чтения">
+      <button class="tgl-btn" id="btn-bionic" aria-pressed="false" onclick="toggleBionic()" title="Bionic Reading — выделение начала слов для ускорения чтения">
         👁 Bionic
       </button>
       <button class="tgl-btn" id="btn-tts" onclick="toggleTTS()" title="Читать вслух">
@@ -685,6 +685,7 @@
       bionicEnabled = !bionicEnabled;
       const btn = document.getElementById('btn-bionic');
       btn.classList.toggle('active', bionicEnabled);
+      btn.setAttribute('aria-pressed', String(bionicEnabled));
 
       if (bionicEnabled && !bionicApplied) {
         applyBionicDOM();
@@ -718,20 +719,52 @@
       let node;
       while ((node = walker.nextNode())) textNodes.push(node);
 
-      textNodes.forEach(text => {
+      const selection = document.getSelection();
+      const points = selection?.rangeCount
+        ? [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]]
+        : [];
+      const glyphs = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ru', { granularity: 'grapheme' }) : null;
+      const words = glyphs && new Intl.Segmenter('ru', { granularity: 'word' });
+      let restore = false;
+      for (const text of textNodes) {
         const span = document.createElement('span');
-        span.innerHTML = bionicHTML(text.nodeValue);
-        text.parentNode.replaceChild(span, text);
-      });
-    }
-
-    function bionicHTML(text) {
-      return text.replace(/\w+/g, word => {
-        const n = word.length;
-        const k = n <= 3 ? 1 : n <= 6 ? 2 : n <= 9 ? 3 : 4;
-        const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
-        return `<b>${esc(word.slice(0, k))}</b>${esc(word.slice(k))}`;
-      });
+        const value = text.data;
+        let cursor = 0;
+        const parts = words ? words.segment(value) : value.matchAll(/[\p{L}\p{M}\p{N}_\u200C\u200D]+/gu);
+        for (const part of parts) {
+          const word = words ? part.segment : part[0];
+          if (words ? !part.isWordLike : !/^[\p{Script=Latin}\p{Script=Cyrillic}\p{N}_][\p{Script=Latin}\p{Script=Cyrillic}\p{N}\p{M}_]*$/u.test(word)) continue;
+          const first = [];
+          let length = 0;
+          for (const g of glyphs ? glyphs.segment(word) : word.matchAll(/\P{M}\p{M}*/gu)) {
+            if (length < 4) first.push(glyphs ? g.segment : g[0]);
+            if (++length === 10) break;
+          }
+          const prefix = document.createElement('span');
+          prefix.className = 'bionic-prefix';
+          prefix.textContent = first.slice(0, Math.ceil(length / 3)).join('');
+          if (cursor < part.index) span.append(value.slice(cursor, part.index));
+          span.append(prefix);
+          cursor = part.index + prefix.textContent.length;
+        }
+        if (cursor === 0) continue;
+        if (cursor < value.length) span.append(value.slice(cursor));
+        for (const point of points) {
+          if (point[0] !== text) continue;
+          const segments = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+          while (segments.nextNode()) {
+            const segment = segments.currentNode;
+            if (point[1] <= segment.length) {
+              point[0] = segment;
+              restore = true;
+              break;
+            }
+            point[1] -= segment.length;
+          }
+        }
+        text.replaceWith(span);
+      }
+      if (restore) selection.setBaseAndExtent(...points[0], ...points[1]);
     }
 
     try {

@@ -33,6 +33,12 @@ def _run_page(page_name: str, scenario: str) -> None:
         {"level": "h1", "anchor": "overview", "text": "Overview"},
         {"level": "h2", "anchor": "details", "text": "Details"},
     ]
+    if scenario in {"bionic_text", "bionic_selection", "bionic_fallback"}:
+        body_html = (
+            '<p id="words">Привет Bobby ёжик мир. 𐐀𐐁𐐂𐐃 👩‍🚀 &lt; 3 &amp; 4</p>'
+            '<p><code>строка</code><a href="#test">пример</a><strong>привет</strong>'
+            "<b>важно</b></p><pre>First</pre>"
+        )
     if scenario == "untrusted_content":
         markdown = (
             "# </script><script>window.readerInjected=true</script>\n\n## Details\n\n"
@@ -89,6 +95,9 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
         "tts_close",
         "toc",
         "clipboard_error",
+        "bionic_text",
+        "bionic_selection",
+        "bionic_fallback",
         "untrusted_content",
     ],
 )
