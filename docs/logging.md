@@ -40,6 +40,13 @@ credential identity in these events. Older direct provider APIs can still use
 the four-character suffix. Actor IDs are retained in the protected operational stream; untrusted
 client request IDs never replace the server request ID.
 
+The Gemini (Developer API) and direct OpenAI Responses adapters similarly
+correlate by a fingerprint, including Gemini model-capability checks. Vertex
+Express uses configured transport credentials; its internal routing sentinel
+does not represent a selected key. Legacy Google error details are represented
+by a status/category and a numeric retry delay, not the vendor's response.
+Direct image, TTS and Live workloads have their own logging contracts.
+
 Protected operational logs default to `full` content mode. Authorized chat
 messages and explicitly instrumented provider inputs/outputs are scrubbed and
 bounded to 2048 Unicode characters while retaining size and fingerprint fields.

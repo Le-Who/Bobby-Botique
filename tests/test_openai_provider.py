@@ -1235,7 +1235,7 @@ async def test_response_failure_event_contains_only_allowlisted_provider_evidenc
     assert evidence["provider_error_code"] == (
         "resource_unavailable" if native_code == "resource_unavailable" else "unclassified"
     )
-    assert evidence["key_suffix"] == "-key"
+    assert evidence["key_suffix"] is None and evidence["key_fingerprint"]
     assert evidence["requested_service_tier"] == "flex"
     assert "fake-openai-test-key" not in repr(captured)
     assert "private" not in repr(captured)

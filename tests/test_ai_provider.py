@@ -83,7 +83,7 @@ async def test_gemini_cancelled_sdk_attempt_has_one_honest_terminal(stalled_gemi
     assert terminal.outcome == "cancelled"
     assert terminal.levelno == logging.INFO
     assert terminal.attempt_id == started.attempt_id
-    assert terminal.key_suffix == started.key_suffix == "CANC"
+    assert terminal.key_suffix is started.key_suffix is None
     assert terminal.key_fingerprint == started.key_fingerprint
     assert terminal.duration_ms >= 0
 
@@ -339,7 +339,8 @@ class TestProviders:
             assert response.token_count == 15
             assert response.success is True
             assert response.provider == "gemini"
-            assert mock_api_logger.log_request.call_args.kwargs["api_key"] == "AIza123456789"
+            assert "api_key" not in mock_api_logger.log_request.call_args.kwargs
+            assert mock_api_logger.log_request.call_args.kwargs["key_reference"] == fingerprint(b"AIza123456789")
             assert "key_prefix" not in mock_api_logger.log_request.call_args.kwargs
             assert "key_prefix" not in mock_api_logger.log_response.call_args.kwargs
 

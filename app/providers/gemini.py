@@ -20,12 +20,18 @@ from google.genai.errors import APIError
 from PIL import Image
 
 from app.config import settings
-from app.errors import ErrorCode, classify_error_from_exception, extract_retry_after_seconds, tag_error
+from app.errors import (
+    ErrorCode,
+    classify_error_from_exception,
+    classify_key_error,
+    extract_retry_after_seconds,
+    tag_error,
+)
 from app.metrics import metrics_collector
 from app.observability.events import emit
 from app.observability.provider_events import record_provider_exception
-from app.observability.redaction import provider_key_fields
-from app.observability.schema import JsonValue
+from app.observability.redaction import provider_key_reference_fields, register_provider_credential, sanitize_event
+from app.observability.schema import ExceptionEvidence, Fingerprint, JsonValue
 from app.observability.workload_events import observe_workload_call
 from app.providers.base import (
     AIResponse,
@@ -68,10 +74,12 @@ def _optional_int_attribute(source: Any, name: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _record_quota_rejection(error: APIError, model_name: str, api_key: str) -> None:
+def _quota_rejection_fields(
+    error: APIError, model_name: str, key_reference: Fingerprint | None
+) -> dict[str, JsonValue] | None:
     """Retain Google's quota identifiers, never its free-form body or project ID."""
     if _optional_int_attribute(error, "code") != 429:
-        return
+        return None
     raw_details = getattr(error, "details", None)
     body = raw_details.get("error", raw_details) if isinstance(raw_details, dict) else {}
     details = body.get("details", []) if isinstance(body, dict) else []
@@ -101,18 +109,21 @@ def _record_quota_rejection(error: APIError, model_name: str, api_key: str) -> N
                 safe["limit"] = int(limit)
             if safe:
                 violations.append(safe)
-    emit(
-        "provider.quota_rejected",
-        level="warning",
-        operation="provider.request",
-        provider="gemini",
-        actual_model=model_name,
-        provider_status="RESOURCE_EXHAUSTED" if getattr(error, "status", None) == "RESOURCE_EXHAUSTED" else "unknown",
-        reason_code=classify_error_from_exception(error).value,
-        quota_evidence="structured" if violations else "unspecified",
-        quota_violations=violations,
-        retry_after_seconds=extract_retry_after_seconds(str(error)),
-        **provider_key_fields("gemini", api_key),
+    return sanitize_event(
+        {
+            "level": "warning",
+            "operation": "provider.request",
+            "provider": "gemini",
+            "actual_model": model_name,
+            "provider_status": "RESOURCE_EXHAUSTED"
+            if getattr(error, "status", None) == "RESOURCE_EXHAUSTED"
+            else "unknown",
+            "reason_code": classify_error_from_exception(error).value,
+            "quota_evidence": "structured" if violations else "unspecified",
+            "quota_violations": violations,
+            "retry_after_seconds": extract_retry_after_seconds(str(error)),
+            **provider_key_reference_fields(key_reference),
+        }
     )
 
 
@@ -192,13 +203,14 @@ async def validate_gemini_chat_model_capability(
     make_client = client_factory or get_cached_genai_client
     saw_not_found = False
     for api_key in keys:
+        reference = register_provider_credential(api_key)
         try:
             model = await observe_workload_call(
                 make_client(api_key).aio.models.get(model=model_name),
                 workload="model_capability_check",
                 provider="gemini",
                 model=model_name,
-                api_key=api_key,
+                key_reference=reference,
                 origin="provider_validation",
             )
             actions = (
@@ -215,11 +227,11 @@ async def validate_gemini_chat_model_capability(
                 continue
             api_logger.log_error(
                 "gemini",
-                exc,
+                ExceptionEvidence.capture(exc),
                 context={
                     "operation": "provider.model_capability_check",
                     "model": model_name,
-                    "api_key": api_key,
+                    "key_reference": reference,
                 },
             )
 
@@ -287,6 +299,7 @@ def get_vertex_client() -> genai.Client | None:
         return None
 
     log = logging.getLogger(__name__)
+    register_provider_credential(api_key)
     try:
         http_opts: dict[str, Any] = {"timeout": 90_000}
         _vertex_client = genai.Client(
@@ -296,7 +309,7 @@ def get_vertex_client() -> genai.Client | None:
         )
         log.info("Vertex AI client initialized (Express Mode / API key)")
     except Exception as exc:
-        log.warning("Vertex AI client init failed — Vertex AI pathway disabled: %s", exc)
+        log.warning("Vertex AI client init failed — Vertex AI pathway disabled: %s", type(exc).__name__)
         _vertex_client = None
     return _vertex_client
 
@@ -322,7 +335,7 @@ def report_vertex_error(exc: BaseException, *, cooldown_seconds: float = _VERTEX
     logging.getLogger(__name__).warning(
         "Vertex AI pathway disabled for %.0fs after configuration/billing error: %s",
         cooldown_seconds,
-        error_text[:200],
+        next(pattern for pattern in _VERTEX_CONFIG_ERROR_PATTERNS if pattern in error_text),
     )
 
 
@@ -403,8 +416,10 @@ class GeminiProvider(BaseAIProvider):
 
     def __init__(self, api_key: str):
         super().__init__(api_key)
+        self._key_reference = (
+            None if self.provider_name == "gemini-vertex" else register_provider_credential(self.api_key)
+        )
         self._client = get_cached_genai_client(api_key)
-        self._client_api_key: str = api_key
 
     async def stream(self, request: GenerationRequest, *, model_name: str):
         """Emit typed Gemini stream events for one resolved key and model."""
@@ -495,14 +510,14 @@ class GeminiProvider(BaseAIProvider):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if isinstance(exc, APIError):
-                _record_quota_rejection(exc, model_name, self.api_key)
+            if isinstance(exc, APIError) and (quota := _quota_rejection_fields(exc, model_name, self._key_reference)):
+                emit("provider.quota_rejected", **quota)
             phase = FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=phase.value,
             )
             message = str(exc)
@@ -529,11 +544,13 @@ class GeminiProvider(BaseAIProvider):
 
             retry_after = extract_retry_after_seconds(message)
             retry_hint = f"retry_after={retry_after}s; " if retry_after is not None else ""
-            diagnostic = f"{retry_hint}{type(exc).__name__}: {message}"[:500]
-            if isinstance(exc, APIError) and _optional_int_attribute(exc, "code") == 429:
-                diagnostic = f"{retry_hint}Gemini HTTP 429 ({code.value})"
-            if self.api_key:
-                diagnostic = diagnostic.replace(self.api_key, "[redacted]")
+            status = _optional_int_attribute(exc, "code")
+            label = f"HTTP {status}" if isinstance(exc, APIError) and status is not None else type(exc).__name__
+            diagnostic = f"{retry_hint}Gemini {label} ({code.value})"
+            if self.provider_name == "gemini-vertex":
+                marker = next((pattern for pattern in _VERTEX_CONFIG_ERROR_PATTERNS if pattern in message), None)
+                if marker:
+                    diagnostic += f"; {marker}"
             yield StreamFailed(
                 code=code,
                 phase=phase,
@@ -589,7 +606,7 @@ class GeminiProvider(BaseAIProvider):
                     if part is not None
                 )
             except Exception as e:
-                logging.warning("Metrics calc error: %s", e)
+                logging.warning("Metrics calc error: %s", type(e).__name__)
                 prompt_length = 0
                 has_images = False
 
@@ -616,13 +633,13 @@ class GeminiProvider(BaseAIProvider):
                 try:
                     config.system_instruction = str(system_instruction)
                 except (TypeError, ValueError) as e:
-                    logging.warning("Failed to set system_instruction: %s", e)
+                    logging.warning("Failed to set system_instruction: %s", type(e).__name__)
 
             await metrics_collector.record_api_call(self.provider_name, model_name)
             start_time = api_logger.log_request(
                 "gemini",
                 model=model_name,
-                api_key=self._client_api_key,
+                key_reference=self._key_reference,
                 prompt_length=prompt_length,
                 has_images=has_images,
             )
@@ -639,7 +656,7 @@ class GeminiProvider(BaseAIProvider):
                 usage = getattr(response, "usage_metadata", None)
                 token_count = getattr(usage, "total_token_count", 0) or getattr(usage, "candidates_token_count", 0) or 0
             except Exception as e:
-                logging.debug("Token count from usage_metadata failed: %s", e)
+                logging.debug("Token count from usage_metadata failed: %s", type(e).__name__)
                 token_count = 0
 
             if not response or not hasattr(response, "text"):
@@ -693,8 +710,8 @@ class GeminiProvider(BaseAIProvider):
         except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException) as error:
             api_logger.log_error(
                 "gemini",
-                error,
-                context={"api_key": self._client_api_key, "model": model_name, "failure_phase": "request"},
+                ExceptionEvidence.capture(error),
+                context={"key_reference": self._key_reference, "model": model_name, "failure_phase": "request"},
             )
             msg = f"Gemini API request timed out for model {model_name}"
             logging.error(msg)
@@ -713,12 +730,14 @@ class GeminiProvider(BaseAIProvider):
             )
 
         except APIError as e:
-            _record_quota_rejection(e, model_name, self._client_api_key)
+            if quota := _quota_rejection_fields(e, model_name, self._key_reference):
+                emit("provider.quota_rejected", **quota)
             api_logger.log_error(
                 "gemini",
-                e,
-                context={"api_key": self._client_api_key, "model": model_name, "failure_phase": "request"},
+                ExceptionEvidence.capture(e),
+                context={"key_reference": self._key_reference, "model": model_name, "failure_phase": "request"},
             )
+            safe_error = self._terminal_error_message(e)
             err_lower = str(e).lower()
             error_code = classify_error_from_exception(e)
             retry_after_seconds = extract_retry_after_seconds(str(e))
@@ -728,7 +747,7 @@ class GeminiProvider(BaseAIProvider):
             logging.error("%s", diagnostic)
 
             if error_code is ErrorCode.RATE_LIMIT:
-                await metrics_collector.record_error("gemini_rate_limit", str(e))
+                await metrics_collector.record_error("gemini_rate_limit", safe_error)
                 wait_text = (
                     f"⏱️ Временный лимит запросов модели. Подождите около {retry_after_seconds}с."
                     if retry_after_seconds
@@ -736,7 +755,7 @@ class GeminiProvider(BaseAIProvider):
                 )
                 text = tag_error(ErrorCode.RATE_LIMIT, wait_text)
             elif error_code is ErrorCode.QUOTA_EXCEEDED:
-                await metrics_collector.record_error("gemini_quota", str(e))
+                await metrics_collector.record_error("gemini_quota", safe_error)
                 text = tag_error(
                     ErrorCode.QUOTA_EXCEEDED,
                     "🚫 Достигнут лимит запросов к API (Quota Exceeded).",
@@ -747,32 +766,32 @@ class GeminiProvider(BaseAIProvider):
                 or "overloaded" in err_lower
                 or "deadline_exceeded" in err_lower
             ):
-                await metrics_collector.record_error("gemini_overloaded", str(e))
+                await metrics_collector.record_error("gemini_overloaded", safe_error)
                 raise
             elif error_code is ErrorCode.INVALID_KEY or "api key" in err_lower or "api_key_invalid" in err_lower:
-                await metrics_collector.record_error("gemini_invalid_key", str(e))
+                await metrics_collector.record_error("gemini_invalid_key", safe_error)
                 text = tag_error(ErrorCode.INVALID_KEY, "🔑 Неверный API ключ.")
             elif "invalid" in err_lower or "malformed" in err_lower:
-                await metrics_collector.record_error("gemini_invalid_request", str(e))
+                await metrics_collector.record_error("gemini_invalid_request", safe_error)
                 text = tag_error(
                     ErrorCode.INVALID_REQUEST,
                     "❌ Некорректный запрос к API. Проверьте параметры.",
                 )
             elif "rate limit" in err_lower:
-                await metrics_collector.record_error("gemini_rate_limit", str(e))
+                await metrics_collector.record_error("gemini_rate_limit", safe_error)
                 text = tag_error(
                     ErrorCode.RATE_LIMIT,
                     "⏱️ Превышен лимит запросов в секунду. Подождите немного.",
                 )
             else:
-                await metrics_collector.record_error("gemini_api_call", str(e))
-                text = tag_error(ErrorCode.GENERIC, f"Произошла ошибка вызова API: {e}")
+                await metrics_collector.record_error("gemini_api_call", safe_error)
+                text = tag_error(ErrorCode.GENERIC, "Произошла ошибка вызова API. Попробуйте позже.")
 
             return AIResponse(
                 text=text,
                 token_count=0,
                 success=False,
-                error_message=str(e),
+                error_message=safe_error,
                 provider=self.provider_name,
                 model=model_name,
             )
@@ -780,20 +799,34 @@ class GeminiProvider(BaseAIProvider):
         except (httpx.HTTPError, httpx2.HTTPError) as e:
             api_logger.log_error(
                 "gemini",
-                e,
-                context={"api_key": self._client_api_key, "model": model_name, "failure_phase": "request"},
+                ExceptionEvidence.capture(e),
+                context={"key_reference": self._key_reference, "model": model_name, "failure_phase": "request"},
             )
-            self._log_failure(start_time, model_name, str(e), user_id, chat_id)
-            logging.error("Gemini HTTP error: %s", e, exc_info=True)
-            await metrics_collector.record_error("gemini_http", str(e))
+            safe_error = self._terminal_error_message(e)
+            self._log_failure(start_time, model_name, safe_error, user_id, chat_id)
+            logging.error("Gemini HTTP error: %s", safe_error)
+            await metrics_collector.record_error("gemini_http", safe_error)
             return AIResponse(
-                text=tag_error(ErrorCode.NETWORK, f"Произошла непредвиденная ошибка HTTP: {e}"),
+                text=tag_error(ErrorCode.NETWORK, "Произошла ошибка сети. Попробуйте позже."),
                 token_count=0,
                 success=False,
-                error_message=str(e),
+                error_message=safe_error,
                 provider=self.provider_name,
                 model=model_name,
             )
+
+    def _terminal_error_message(self, error: Exception) -> str:
+        """Keep compatibility key-health classification and delay without upstream text."""
+        raw = str(error)
+        category = classify_key_error(raw)
+        code = {
+            "permanent": ErrorCode.INVALID_KEY,
+            "quota": ErrorCode.QUOTA_EXCEEDED,
+            "rate_limit": ErrorCode.RATE_LIMIT,
+        }.get(category, ErrorCode.GENERIC)
+        delay = extract_retry_after_seconds(raw)
+        hint = f"; retry_after={delay}s" if delay is not None else ""
+        return tag_error(code, f"Gemini {type(error).__name__}{hint}")
 
     async def _build_contents(self, history: list) -> list | None:
         """Convert history dicts → list[types.Content]. Returns None on total failure."""
@@ -847,7 +880,7 @@ class GeminiProvider(BaseAIProvider):
                                     types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img_bytes))
                                 )
                             except (TypeError, ValueError) as e:
-                                logging.warning("Failed to create image part: %s", e)
+                                logging.warning("Failed to create image part: %s", type(e).__name__)
                         else:
                             logging.warning("Skipping TaggedImage part due to processing error")
 
@@ -862,7 +895,7 @@ class GeminiProvider(BaseAIProvider):
                                     types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img_bytes))
                                 )
                             except (TypeError, ValueError) as e:
-                                logging.warning("Failed to create image part: %s", e)
+                                logging.warning("Failed to create image part: %s", type(e).__name__)
                         else:
                             logging.warning("Skipping image part due to processing error")
 
@@ -870,16 +903,16 @@ class GeminiProvider(BaseAIProvider):
                         try:
                             processed.append(types.Part.from_text(text=str(part)))
                         except (TypeError, ValueError) as e:
-                            logging.warning("Failed to process text part: %s", e)
+                            logging.warning("Failed to process text part: %s", type(e).__name__)
 
                 if processed:
                     try:
                         contents.append(types.Content(role=role, parts=processed))
                     except (TypeError, ValueError) as e:
-                        logging.warning("Failed to create Content object: %s", e)
+                        logging.warning("Failed to create Content object: %s", type(e).__name__)
 
         except Exception as e:
-            logging.error("Error processing history: %s", e, exc_info=True)
+            logging.error("Error processing history: %s", type(e).__name__)
             return None
 
         return contents if contents else None
@@ -892,13 +925,12 @@ class GeminiProvider(BaseAIProvider):
                 block_reason = getattr(pf, "block_reason", None)
                 if block_reason:
                     logging.warning(
-                        "Gemini prompt blocked: reason=%s, feedback=%s",
-                        block_reason,
-                        pf,
+                        "Gemini prompt blocked: reason=%s",
+                        block_reason.value if isinstance(block_reason, types.BlockedReason) else "unclassified",
                     )
                     return "Запрос заблокирован фильтром безопасности Google. Попробуйте переформулировать сообщение."
         except Exception as e:
-            logging.debug("prompt_feedback inspection error: %s", e)
+            logging.debug("prompt_feedback inspection error: %s", type(e).__name__)
 
         try:
             candidates = getattr(response, "candidates", None)
@@ -915,11 +947,14 @@ class GeminiProvider(BaseAIProvider):
                     ratings_str = ""
                     if safety_ratings:
                         ratings_str = ", ".join(
-                            f"{getattr(r, 'category', '?')}={getattr(r, 'probability', '?')}" for r in safety_ratings
+                            f"{r.category.value}={r.probability.value}"
+                            for r in safety_ratings
+                            if isinstance(getattr(r, "category", None), types.HarmCategory)
+                            and isinstance(getattr(r, "probability", None), types.HarmProbability)
                         )
                     logging.warning(
                         "Gemini response safety-blocked: finish_reason=%s, ratings=[%s]",
-                        finish_reason,
+                        "SAFETY",
                         ratings_str,
                     )
                     return "Ответ заблокирован фильтром безопасности Google. Попробуйте переформулировать сообщение."
@@ -942,12 +977,12 @@ class GeminiProvider(BaseAIProvider):
 
                 logging.warning(
                     "Gemini empty response with finish_reason=%s",
-                    finish_reason,
+                    finish_reason.value if isinstance(finish_reason, types.FinishReason) else "unclassified",
                 )
             else:
                 logging.warning("Gemini response has no candidates")
         except Exception as e:
-            logging.debug("candidate inspection error: %s", e)
+            logging.debug("candidate inspection error: %s", type(e).__name__)
 
         return "Gemini API вернул пустой ответ. Попробуйте ещё раз."
 
@@ -985,4 +1020,3 @@ class VertexGeminiProvider(GeminiProvider):
         if vertex_client is None:
             raise RuntimeError("Vertex AI client is not configured")
         self._client = vertex_client
-        self._client_api_key = _VERTEX_PLACEHOLDER_KEY

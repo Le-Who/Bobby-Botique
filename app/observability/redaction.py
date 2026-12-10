@@ -82,8 +82,10 @@ def provider_key_fields(
     }
 
 
-def provider_key_reference_fields(reference: Fingerprint) -> dict[str, JsonValue]:
+def provider_key_reference_fields(reference: Fingerprint | None) -> dict[str, JsonValue]:
     """Accept only a canonical digest, not a credential or a user-supplied string."""
+    if reference is None:
+        return {"key_present": False, "key_suffix": None, "key_fingerprint": None}
     if not isinstance(reference, Fingerprint) or len(reference) != 16 or not _LOWER_HEX.fullmatch(reference):
         raise ValueError("Invalid provider key reference")
     return {"key_present": True, "key_suffix": None, "key_fingerprint": reference}
