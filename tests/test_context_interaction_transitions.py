@@ -92,9 +92,12 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
         monkeypatch.setattr(cb_documents, "set_document_mode", select)
         run = cb_documents.document_callback(update, context)
     else:
-        monkeypatch.setattr(cb_branches, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(cb_branches, "create_branch", AsyncMock(return_value=1))
-        monkeypatch.setattr(cb_branches, "update_user_chat", persist)
+
+        async def fork(user):
+            await persist(user)
+            return "created"
+
+        monkeypatch.setattr(cb_branches, "fork_current_chat", fork)
         run = cb_branches.branch_create_callback(update, context)
     try:
         await run

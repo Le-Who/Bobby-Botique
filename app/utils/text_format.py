@@ -178,14 +178,19 @@ def markdown_to_html(text: str) -> str:
 
             escaped_text = _BOLD_RE.sub(r"<b>\1</b>", escaped_text)
 
-            escaped_text = _ITALIC_UNDER_RE.sub(
-                lambda match: match.group(0) if match.group(0) in _PYTHON_DUNDER_NAMES else f"<i>{match.group(1)}</i>",
-                escaped_text,
-            )
+            if "__" in escaped_text:
+                escaped_text = _ITALIC_UNDER_RE.sub(
+                    lambda match: (
+                        match.group(0) if match.group(0) in _PYTHON_DUNDER_NAMES else f"<i>{match.group(1)}</i>"
+                    ),
+                    escaped_text,
+                )
 
-            escaped_text = _ITALIC_STAR_RE.sub(r"<i>\1</i>", escaped_text)
+            if "*" in escaped_text:
+                escaped_text = _ITALIC_STAR_RE.sub(r"<i>\1</i>", escaped_text)
 
-            escaped_text = _ITALIC_SINGLE_UNDER_RE.sub(r"<i>\1</i>", escaped_text)
+            if "_" in escaped_text:
+                escaped_text = _ITALIC_SINGLE_UNDER_RE.sub(r"<i>\1</i>", escaped_text)
 
             escaped_text = _STRIKETHROUGH_RE.sub(r"<s>\1</s>", escaped_text)
 

@@ -65,62 +65,44 @@ class TestBranchCreateCallback:
         from app.handlers.cb_branches import branch_create_callback
 
         update, query = _make_update()
-        chat_state = _make_chat_state()
-
-        with (
-            patch("app.handlers.cb_branches.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.handlers.cb_branches.create_branch", new_callable=AsyncMock, return_value=99),
-            patch("app.handlers.cb_branches.update_user_chat", new_callable=AsyncMock) as mock_save,
-        ):
+        with patch(
+            "app.handlers.cb_branches.fork_current_chat", new_callable=AsyncMock, return_value="created"
+        ) as fork:
             await branch_create_callback(update, MagicMock())
 
-        assert chat_state.branch_id == 99
-        mock_save.assert_awaited_once_with(42, chat_state)
+        fork.assert_awaited_once_with(42)
         query.message.reply_text.assert_awaited_once()
-        reply_text = query.message.reply_text.call_args[0][0]
-        assert "Ветка создана" in reply_text
+        assert "Ветка создана" in query.message.reply_text.call_args.args[0]
+        assert (
+            query.message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            == "branch_return"
+        )
 
     @pytest.mark.asyncio
-    async def test_rejects_if_already_in_branch(self):
+    @pytest.mark.parametrize(
+        ("receipt", "text"),
+        [
+            ("already", "уже в ветке"),
+            ("missing", "не найден"),
+            ("changed", "сохранить"),
+            ("unconfirmed", "Не удалось подтвердить"),
+        ],
+    )
+    async def test_refused_or_unknown_fork_does_not_claim_success(self, receipt, text):
         from app.handlers.cb_branches import branch_create_callback
 
         update, query = _make_update()
-        chat_state = _make_chat_state(branch_id=5)
-
-        with patch("app.handlers.cb_branches.get_user_chat", new_callable=AsyncMock, return_value=chat_state):
-            await branch_create_callback(update, MagicMock())
-
-        query.answer.assert_awaited()
-        alert_calls = [c for c in query.answer.call_args_list if c.kwargs.get("show_alert")]
-        assert len(alert_calls) >= 1
-
-    @pytest.mark.asyncio
-    async def test_handles_no_chat_state(self):
-        from app.handlers.cb_branches import branch_create_callback
-
-        update, query = _make_update()
-
-        with patch("app.handlers.cb_branches.get_user_chat", new_callable=AsyncMock, return_value=None):
-            await branch_create_callback(update, MagicMock())
-
-        alert_calls = [c for c in query.answer.call_args_list if c.kwargs.get("show_alert")]
-        assert len(alert_calls) >= 1
-
-    @pytest.mark.asyncio
-    async def test_handles_branch_creation_failure(self):
-        from app.handlers.cb_branches import branch_create_callback
-
-        update, query = _make_update()
-        chat_state = _make_chat_state()
-
         with (
-            patch("app.handlers.cb_branches.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.handlers.cb_branches.create_branch", new_callable=AsyncMock, return_value=None),
+            patch("app.handlers.cb_branches.fork_current_chat", new_callable=AsyncMock, return_value=receipt) as fork,
+            patch("app.state.clear_retry_request") as clear,
         ):
             await branch_create_callback(update, MagicMock())
 
-        alert_calls = [c for c in query.answer.call_args_list if c.kwargs.get("show_alert")]
-        assert len(alert_calls) >= 1
+        fork.assert_awaited_once_with(42)
+        assert text in query.answer.await_args.args[0]
+        assert query.answer.await_args.kwargs == {"show_alert": True}
+        query.message.reply_text.assert_not_awaited()
+        clear.assert_not_called()
 
 
 class TestBranchReturnCallback:

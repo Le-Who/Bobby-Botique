@@ -169,6 +169,32 @@ def test_split_text_safe_hard_split():
     assert len(chunks[2]) == 10
 
 
+def test_italic_substitutions_only_scan_text_that_contains_their_delimiter(monkeypatch):
+    from app.utils import text_format
+
+    visited = set()
+
+    class CheckedPattern:
+        def __init__(self, pattern, delimiter):
+            self.pattern = pattern
+            self.delimiter = delimiter
+
+        def sub(self, replacement, text):
+            assert self.delimiter in text
+            visited.add(self.delimiter)
+            return self.pattern.sub(replacement, text)
+
+    for name, delimiter in (("_ITALIC_UNDER_RE", "__"), ("_ITALIC_STAR_RE", "*"), ("_ITALIC_SINGLE_UNDER_RE", "_")):
+        monkeypatch.setattr(text_format, name, CheckedPattern(getattr(text_format, name), delimiter))
+
+    assert markdown_to_html("## Заголовок & карта") == "\n<b>Заголовок &amp; карта</b>"
+    assert markdown_to_html("**Сильно**") == "<b>Сильно</b>"
+    assert not visited
+    assert markdown_to_html("__два__ *три* _один_") == "<i>два</i> <i>три</i> <i>один</i>"
+    assert markdown_to_html("__init__") == "__init__"
+    assert visited == {"__", "*", "_"}
+
+
 def test_format_text_basic():
     text = "Hello world"
     result, mode = format_text(text)

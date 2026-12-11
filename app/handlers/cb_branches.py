@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 from app import state
 from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
-from app.repos.branches import create_branch, delete_branch, restore_branch
+from app.repos.branches import delete_branch, fork_current_chat, restore_branch
 from app.repos.chats import get_user_chat, update_user_chat
 
 logger = logging.getLogger(__name__)
@@ -34,24 +34,15 @@ async def branch_create_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        if not chat_state:
-            await query.answer("⚠️ Чат не найден", show_alert=True)
-            return
-
-        if chat_state.branch_id:
-            await query.answer("⚠️ Вы уже в ветке. Вернитесь в основную ветку сначала.", show_alert=True)
-            return
-
-        branch_id = await create_branch(user_id, chat_state.history, label="whatif")
-        if not branch_id:
-            await query.answer("❌ Не удалось создать ветку", show_alert=True)
-            return
-
-        chat_state.branch_id = branch_id
-        if not await update_user_chat(user_id, chat_state):
-            await delete_branch(branch_id, user_id)
-            await query.answer("❌ Не удалось сохранить ветку", show_alert=True)
+        outcome = await fork_current_chat(user_id)
+        if outcome != "created":
+            alerts = {
+                "already": "⚠️ Вы уже в ветке. Вернитесь в основную ветку сначала.",
+                "missing": "⚠️ Чат не найден",
+                "changed": "❌ Не удалось сохранить ветку",
+                "unconfirmed": "⚠️ Не удалось подтвердить создание ветки. Проверьте текущее состояние чата.",
+            }
+            await query.answer(alerts[outcome], show_alert=True)
             return
         from app.state import clear_retry_request
 
