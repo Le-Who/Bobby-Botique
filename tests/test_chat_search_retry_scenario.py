@@ -412,7 +412,7 @@ async def test_reset_clears_retry_and_legacy_text_even_without_changed_generatio
     assert s.chat.history == []
     if reset == "new_topic":
         monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=s.chat))
-        monkeypatch.setattr(cb_navigation, "update_user_chat", AsyncMock(return_value=True))
+        monkeypatch.setattr(cb_navigation, "reset_active_topic", AsyncMock(return_value=True))
         monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", AsyncMock())
         monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda uid: False)
         query = SimpleNamespace(
@@ -458,8 +458,16 @@ async def test_reset_reserves_user_before_hydration_so_retry_cannot_overtake(sce
     module = (
         commands if action == "new_chat_command" else cb_branches if action.startswith("branch_") else cb_navigation
     )
-    monkeypatch.setattr(module, "get_user_chat", hydrate)
-    monkeypatch.setattr(module, "update_user_chat", AsyncMock(return_value=True))
+    if action.startswith("branch_"):
+        monkeypatch.setattr(module, "get_user_chat", hydrate)
+        monkeypatch.setattr(module, "update_user_chat", AsyncMock(return_value=True))
+    else:
+
+        async def reset(uid, *, research):
+            await hydrate(uid)
+            return True
+
+        monkeypatch.setattr(module, "reset_active_topic", reset)
     monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", AsyncMock())
     monkeypatch.setattr(commands, "leave_tarot_for_chat", AsyncMock())
     monkeypatch.setattr(cb_branches, "create_branch", AsyncMock(return_value=23))

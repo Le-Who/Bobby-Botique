@@ -194,7 +194,7 @@ async def test_context_reset_retires_local_draft_before_next_text(input_boundary
     }[mode]
     await handler(boundary.callback, boundary.context)
     monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=make_chat_state()))
-    monkeypatch.setattr(commands, "update_user_chat", AsyncMock(return_value=True))
+    monkeypatch.setattr(commands, "reset_active_topic", AsyncMock(return_value=True))
     if reset == "newchat":
         await commands.new_chat_command(boundary.incoming, boundary.context)
     else:
@@ -388,7 +388,7 @@ async def test_newchat_invalidates_role_entry_waiting_for_keyboard_retirement(in
 
     boundary.incoming.message.reply_text.side_effect = reply
     monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=make_chat_state()))
-    monkeypatch.setattr(commands, "update_user_chat", AsyncMock(return_value=True))
+    monkeypatch.setattr(commands, "reset_active_topic", AsyncMock(return_value=True))
     older = asyncio.create_task(cb_roles.role_create_callback(boundary.callback, boundary.context))
     try:
         await asyncio.wait_for(entered.wait(), 1)

@@ -51,7 +51,7 @@ class TestNewTopicCallback:
         bot = SimpleNamespace(answer_callback_query=AsyncMock())
         update = _decode_callback("new_topic", bot)
         reader = AsyncMock()
-        monkeypatch.setattr(cb_navigation, "get_user_chat", reader)
+        monkeypatch.setattr(cb_navigation, "reset_active_topic", reader)
 
         assert not update.callback_query.message.is_accessible
         await cb_navigation.new_topic_callback(update, SimpleNamespace())
@@ -76,40 +76,29 @@ class TestNewTopicCallback:
 
         update, query = _make_update("new_topic")
 
-        mock_chat_state = MagicMock()
-        mock_chat_state.history = [{"role": "user", "parts": ["hello"]}]
-        mock_chat_state.token_count = 100
-        mock_chat_state.is_deep_dive = True
-        mock_chat_state.deep_dive_thread_id = "abc"
-        mock_chat_state.context_summary = "some summary"
-
         with (
             patch("app.handlers.cb_navigation._is_user_busy", return_value=False),
-            patch(
-                "app.handlers.cb_navigation.get_user_chat",
-                new_callable=AsyncMock,
-                return_value=mock_chat_state,
-            ),
-            patch("app.handlers.cb_navigation.update_user_chat", new_callable=AsyncMock) as mock_update,
+            patch("app.handlers.cb_navigation.get_user_chat", new_callable=AsyncMock) as full_read,
+            patch("app.handlers.cb_navigation.reset_active_topic", new=AsyncMock(return_value=True)) as reset,
         ):
             await new_topic_callback(update, MagicMock())
 
-        assert mock_chat_state.history == []
-        assert mock_chat_state.token_count == 0
-        assert mock_chat_state.system_prompt is None
-        assert mock_chat_state.context_summary is None
-        mock_update.assert_awaited_once()
+        full_read.assert_not_awaited()
+        reset.assert_awaited_once_with(42, research="disable_clear_thread")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("handler", "data", "initial_answer"),
+    ("handler", "data", "initial_answer", "unconfirmed"),
     [
-        ("new_topic_callback", "new_topic", "..."),
-        ("new_chat_callback", "new_chat", None),
-        ("deep_dive_callback", "deepdive:new_topic", ""),
-        ("deep_dive_callback", "deepdive:exit_search", ""),
-        ("toggle_search_callback", "toggle_search", None),
+        ("new_topic_callback", "new_topic", "...", False),
+        ("new_chat_callback", "new_chat", None, False),
+        ("deep_dive_callback", "deepdive:new_topic", "", False),
+        ("deep_dive_callback", "deepdive:exit_search", "", False),
+        ("toggle_search_callback", "toggle_search", None, False),
+        ("new_topic_callback", "new_topic", "...", True),
+        ("new_chat_callback", "new_chat", None, True),
+        ("deep_dive_callback", "deepdive:new_topic", "", True),
     ],
 )
 @pytest.mark.parametrize(
@@ -119,24 +108,29 @@ class TestNewTopicCallback:
         ("en", "Could not save the change. Please try again."),
     ],
 )
-async def test_stale_chat_write_preserves_menu_and_retry(handler, data, initial_answer, language, alert, monkeypatch):
+async def test_stale_chat_write_preserves_menu_and_retry(
+    handler, data, initial_answer, unconfirmed, language, alert, monkeypatch
+):
     from telegram import Message
 
     from app.handlers import cb_navigation
+    from app.i18n import t
 
     update, query = _make_update(data)
     update.effective_user.language_code = language
     query.message = MagicMock(spec=Message, is_accessible=True)
     query.message.reply_text = AsyncMock()
     snapshot = SimpleNamespace(history=[{"role": "user"}], search_enabled=True, thinking_level="low", model=None)
-    save = AsyncMock(return_value=None if data == "toggle_search" else False)
+    save = AsyncMock(return_value=None if data == "toggle_search" or unconfirmed else False)
     clear_retry = MagicMock()
     leave_tarot = AsyncMock()
     menu = AsyncMock(return_value=("menu", "HTML", None))
     monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(
-        cb_navigation, "toggle_search_preference" if data == "toggle_search" else "update_user_chat", save
-    )
+    writer = {
+        "toggle_search": "toggle_search_preference",
+        "deepdive:exit_search": "update_user_chat",
+    }.get(data, "reset_active_topic")
+    monkeypatch.setattr(cb_navigation, writer, save)
     monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", leave_tarot)
     monkeypatch.setattr(cb_navigation.state, "clear_retry_request", clear_retry)
     monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _user_id: False)
@@ -144,11 +138,15 @@ async def test_stale_chat_write_preserves_menu_and_retry(handler, data, initial_
 
     await getattr(cb_navigation, handler)(update, SimpleNamespace())
 
+    if unconfirmed:
+        alert = t("chat.reset_unconfirmed", language)
     if data == "toggle_search":
-        from app.i18n import t
-
         save.assert_awaited_once_with(42, menu=True)
         alert = t("search.unconfirmed", language)
+    elif writer == "reset_active_topic":
+        save.assert_awaited_once_with(
+            42, research="disable_keep_thread" if data.startswith("deep") else "disable_clear_thread"
+        )
     else:
         save.assert_awaited_once_with(42, snapshot)
     if initial_answer is None:

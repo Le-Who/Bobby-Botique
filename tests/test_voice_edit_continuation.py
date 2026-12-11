@@ -196,7 +196,7 @@ async def test_new_chat_clears_voice_edit_and_sources(admission, monkeypatch):
     data["unrelated"] = "preserved"
     await admission.dispatch(callback(admission, "edit"))
     monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=admission.chats[11]))
-    monkeypatch.setattr(commands, "update_user_chat", AsyncMock())
+    monkeypatch.setattr(commands, "reset_active_topic", AsyncMock())
     monkeypatch.setattr(commands, "leave_tarot_for_chat", AsyncMock())
     await commands.new_chat_command.__wrapped__(
         SimpleNamespace(effective_user=SimpleNamespace(id=11), message=SimpleNamespace(reply_text=AsyncMock())),

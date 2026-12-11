@@ -32,6 +32,7 @@ from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
+from app.repos.chat_reset import reset_active_topic
 from app.repos.chats import (
     append_chat_exchange,
     get_chat_settings,
@@ -39,7 +40,6 @@ from app.repos.chats import (
     get_user_chat,
     read_telegram_prompt,
     toggle_search_preference,
-    update_user_chat,
     write_telegram_prompt,
 )
 from app.repos.conversations import get_conversation_count
@@ -312,13 +312,16 @@ async def new_chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        chat_state.history = []
-        chat_state.token_count = 0
-        chat_state.system_prompt = None
-        chat_state.context_summary = None
-        if not await update_user_chat(user_id, chat_state):
-            await update.message.reply_text("❌ Не удалось начать новый чат. Попробуйте снова.")
+        saved = await reset_active_topic(user_id, research="keep")
+        if not saved:
+            await update.message.reply_text(
+                t(
+                    "chat.reset_unconfirmed",
+                    language_from_telegram(getattr(update.effective_user, "language_code", None)),
+                )
+                if saved is None
+                else "❌ Не удалось начать новый чат. Попробуйте снова."
+            )
             return
         from app.state import clear_retry_request
 

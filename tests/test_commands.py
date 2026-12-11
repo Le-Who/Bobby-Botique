@@ -19,21 +19,9 @@ async def test_new_chat_command():
     update.update_id = 11111
     update.message.reply_text = AsyncMock()
 
-    mock_chat_state = MagicMock()
-    mock_chat_state.search_enabled = False
-    mock_chat_state.model = "gemini-pro"
-    mock_chat_state.system_prompt = "Old prompt"
-    mock_chat_state.context_summary = "Previous topic"
-    mock_chat_state.history = [{"role": "user", "content": "hello"}]
-    mock_chat_state.token_count = 100
-
     with (
-        patch(
-            "app.handlers.commands.get_user_chat",
-            new_callable=AsyncMock,
-            return_value=mock_chat_state,
-        ) as mock_get,
-        patch("app.handlers.commands.update_user_chat", new_callable=AsyncMock) as mock_update,
+        patch("app.handlers.commands.get_user_chat", new_callable=AsyncMock) as full_read,
+        patch("app.handlers.commands.reset_active_topic", new=AsyncMock(return_value=True)) as reset,
         patch("app.utils.decorators.is_authorized", new_callable=AsyncMock) as mock_auth,
         patch("app.utils.decorators.set_request_id"),
     ):
@@ -43,17 +31,39 @@ async def test_new_chat_command():
 
         await new_chat_command(update, context)
 
-        mock_get.assert_called_once_with(12345)
-        mock_update.assert_called_once_with(12345, mock_chat_state)
-
-        assert mock_chat_state.history == []
-        assert mock_chat_state.token_count == 0
-        assert mock_chat_state.system_prompt is None
-        assert mock_chat_state.context_summary is None
+        full_read.assert_not_awaited()
+        reset.assert_awaited_once_with(12345, research="keep")
 
         update.message.reply_text.assert_called_once()
         args, kwargs = update.message.reply_text.call_args
         assert "Новый чат" in args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", [False, None])
+async def test_unconfirmed_new_chat_never_acknowledges_success_or_retires_retry(receipt, monkeypatch):
+    from app import state
+    from app.handlers import commands
+    from app.i18n import t
+
+    update = MagicMock()
+    update.effective_user = SimpleNamespace(id=12345, language_code="ru")
+    update.message.reply_text = AsyncMock()
+    context = SimpleNamespace(user_data={"voice_pending_fixture": "keep"})
+    reset = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(commands, "reset_active_topic", reset)
+    clear = MagicMock()
+    monkeypatch.setattr(state, "clear_retry_request", clear)
+    leave = AsyncMock()
+    monkeypatch.setattr(commands, "leave_tarot_for_chat", leave)
+    await commands.new_chat_command.__wrapped__(update, context)
+    reset.assert_awaited_once_with(12345, research="keep")
+    update.message.reply_text.assert_awaited_once_with(
+        t("chat.reset_unconfirmed", "ru") if receipt is None else "❌ Не удалось начать новый чат. Попробуйте снова."
+    )
+    clear.assert_not_called()
+    leave.assert_not_awaited()
+    assert context.user_data == {"voice_pending_fixture": "keep"}
 
 
 @pytest.mark.asyncio

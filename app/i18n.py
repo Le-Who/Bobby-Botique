@@ -942,6 +942,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "Не удалось подтвердить изменение. Откройте /thinking, чтобы проверить текущий уровень.",
         "en": "Could not confirm the change. Open /thinking to check the current level.",
     },
+    "chat.reset_unconfirmed": {
+        "ru": "Не удалось подтвердить сброс. Проверьте текущий диалог перед повторной попыткой.",
+        "en": "Couldn't confirm the reset. Check the current conversation before trying again.",
+    },
     "chat.save_failed": {
         "ru": "Не удалось сохранить изменения. Попробуйте ещё раз.",
         "en": "Could not save the change. Please try again.",

@@ -446,7 +446,7 @@ async def test_busy_state_mutating_callbacks_have_no_effects(module_name, handle
         getter, setter = (
             ("get_ordinary_preferences_row", "update_ordinary_preferences")
             if module_name == "cb_models"
-            else ("get_user_chat", "update_user_chat")
+            else ("get_user_chat", "reset_active_topic")
         )
         if handler_name == "toggle_search_callback":
             setter = "toggle_search_preference"

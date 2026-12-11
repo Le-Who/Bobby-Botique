@@ -37,6 +37,7 @@ from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
+from app.repos.chat_reset import reset_active_topic
 from app.repos.chats import (
     get_chat_settings,
     get_thinking_settings,
@@ -66,24 +67,20 @@ def _help_lang(update: Update, context: ContextTypes.DEFAULT_TYPE, explicit: str
     return lang
 
 
-async def _reset_chat_context(user_id: int, *, clear_research_thread: bool = True) -> bool:
+async def _reset_chat_context(user_id: int, *, clear_research_thread: bool = True) -> bool | None:
     async with state.get_user_lock(user_id):
-        chat_state = await get_user_chat(user_id)
-        chat_state.history = []
-        chat_state.token_count = 0
-        chat_state.system_prompt = None
-        chat_state.context_summary = None
-        chat_state.is_deep_dive = False
-        if clear_research_thread:
-            chat_state.deep_dive_thread_id = None
-        if not await update_user_chat(user_id, chat_state):
-            return False
-        state.clear_retry_request(user_id)
-        return True
+        saved = await reset_active_topic(
+            user_id, research="disable_clear_thread" if clear_research_thread else "disable_keep_thread"
+        )
+        if saved:
+            state.clear_retry_request(user_id)
+        return saved
 
 
-async def _report_chat_write_rejected(query: CallbackQuery, lang: str, *, acknowledged: bool = False) -> None:
-    text = t("chat.save_failed", lang)
+async def _report_chat_write_rejected(
+    query: CallbackQuery, lang: str, *, acknowledged: bool = False, unconfirmed_reset: bool = False
+) -> None:
+    text = t("chat.reset_unconfirmed" if unconfirmed_reset else "chat.save_failed", lang)
     if acknowledged and isinstance(query.message, Message):
         await query.message.reply_text(text)
     else:
@@ -106,8 +103,9 @@ async def deep_dive_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     if action == "new_topic":
-        if not await _reset_chat_context(user_id, clear_research_thread=False):
-            await _report_chat_write_rejected(query, _lang(update), acknowledged=True)
+        saved = await _reset_chat_context(user_id, clear_research_thread=False)
+        if not saved:
+            await _report_chat_write_rejected(query, _lang(update), acknowledged=True, unconfirmed_reset=saved is None)
             return
         if isinstance(message, Message):
             await message.reply_text(t("chat.new_topic", _lang(update)))
@@ -146,8 +144,9 @@ async def new_topic_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
 
-    if not await _reset_chat_context(user_id):
-        await _report_chat_write_rejected(query, lang, acknowledged=True)
+    saved = await _reset_chat_context(user_id)
+    if not saved:
+        await _report_chat_write_rejected(query, lang, acknowledged=True, unconfirmed_reset=saved is None)
         return
     await leave_tarot_for_chat(user_id, query.message)
 
@@ -168,8 +167,9 @@ async def new_chat_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
 
-    if not await _reset_chat_context(user_id):
-        await _report_chat_write_rejected(query, _lang(update))
+    saved = await _reset_chat_context(user_id)
+    if not saved:
+        await _report_chat_write_rejected(query, _lang(update), unconfirmed_reset=saved is None)
         return
     await leave_tarot_for_chat(user_id, query.message)
 

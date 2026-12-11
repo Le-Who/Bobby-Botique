@@ -60,7 +60,7 @@ async def test_ordinary_chat_action_clears_persisted_tarot(module, handler_name,
     getter, setter = (
         ("get_ordinary_preferences_row", "update_ordinary_preferences")
         if module is cb_models
-        else ("get_chat_settings" if handler_name == "start_command" else "get_user_chat", "update_user_chat")
+        else ("get_chat_settings" if handler_name == "start_command" else "get_user_chat", "reset_active_topic")
     )
     with (
         patch("app.repos.users.load_user_state", new=AsyncMock(return_value=persisted)),

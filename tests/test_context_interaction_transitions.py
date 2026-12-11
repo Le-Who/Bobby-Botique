@@ -51,7 +51,7 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
 
     if action in {"reset", "prompt"}:
         monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(commands, "update_user_chat" if action == "reset" else "write_telegram_prompt", persist)
+        monkeypatch.setattr(commands, "reset_active_topic" if action == "reset" else "write_telegram_prompt", persist)
         monkeypatch.setattr(commands, "leave_tarot_for_chat", leave)
         context.args = ["Synthetic", "prompt"]
         run = (
