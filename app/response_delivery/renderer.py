@@ -410,14 +410,13 @@ class TelegramRenderer:
 
     async def _split(
         self,
-        displayed_text: str,
+        formatted: str,
         actions: InlineKeyboardMarkup | None,
         *,
         budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt:
-        html = _formatted_html(displayed_text)
-        parts = split_text_safe(html, max_length=self._message_limit)
+        parts = split_text_safe(formatted, max_length=self._message_limit)
         if not parts:
             raise TelegramDeliveryError("Telegram split produced no deliverable parts")
 
@@ -650,7 +649,7 @@ class TelegramRenderer:
             reason_code="private_or_publication_unavailable",
             private_content=self._private_content,
         )
-        return await self._split(displayed_text, actions, budget=budget, on_visible_text=on_visible_text)
+        return await self._split(formatted, actions, budget=budget, on_visible_text=on_visible_text)
 
 
 class TelegramRenderSession:

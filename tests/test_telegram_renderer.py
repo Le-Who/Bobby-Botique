@@ -176,12 +176,18 @@ async def test_literal_draft_spanning_deltas_switches_to_full_markdown_rendering
 
 
 @pytest.mark.asyncio
-async def test_final_response_splits_when_only_its_formatting_limit_is_exceeded():
+async def test_final_response_splits_when_only_its_formatting_limit_is_exceeded(monkeypatch):
+    from app.response_delivery import renderer as module
+
+    formatter = MagicMock(wraps=module._formatted_html)
+    monkeypatch.setattr(module, "_formatted_html", formatter)
     transport = RecordingTransport()
     renderer = TelegramRenderer(transport, private_content=True)
     actions = _actions()
 
-    receipt = await renderer.open().finalize(displayed_text="**🧪** " * 101, title="Answer", actions=actions)
+    displayed = "**🧪** " * 101
+    receipt = await renderer.open().finalize(displayed_text=displayed, title="Answer", actions=actions)
+    formatter.assert_called_once_with(displayed)
 
     assert receipt.kind is DeliveryKind.SPLIT
     assert len(transport.edits) == 1 and len(transport.sends) == 1
