@@ -14,13 +14,18 @@ from telegram.ext import Application
 from app import state
 from app.database import db_manager
 from app.errors import DatabaseConnectionError
-from app.handlers import ai_photo, messages
+from app.handlers import ai_photo, callbacks, messages
 from app.providers.stream_types import (
+    ErrorCode,
+    FailurePhase,
     FinishReason,
     GroundingReport,
+    KeyDisposition,
     ProviderKind,
+    RetryDisposition,
     RouteUsed,
     StreamCompleted,
+    StreamFailed,
     TextDelta,
     TokenUsage,
 )
@@ -29,6 +34,7 @@ from app.repos.chat_turns import save_chat_turn
 from app.response_delivery.delivery import TelegramResponseDelivery
 from app.runtime_settings import lifecycle
 from app.runtime_settings.store import SettingsSnapshot
+from tests.integration.contracts.test_group_regular_context import until
 from tests.integration.contracts.test_ordinary_turn_persistence import Wire
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -43,6 +49,7 @@ class PhotoWire(Wire):
         image = BytesIO()
         Image.new("RGB", (8, 8), "green").save(image, "PNG")
         self.png = image.getvalue()
+        self.description_choice = None
 
     async def do_request(self, url, method, request_data=None, *args, **kwargs):
         if url.endswith("/getFile"):
@@ -61,7 +68,16 @@ class PhotoWire(Wire):
         if url.endswith("/photos/fixture.png"):
             self.actions.append(("download", ""))
             return 200, self.png
-        return await super().do_request(url, method, request_data, *args, **kwargs)
+        if url.endswith("/answerCallbackQuery"):
+            self.actions.append(("answerCallbackQuery", request_data.parameters.get("text", "")))
+            return 200, b'{"ok":true,"result":true}'
+        status, body = await super().do_request(url, method, request_data, *args, **kwargs)
+        if url.endswith("/sendMessage") and (markup := request_data.parameters.get("reply_markup")):
+            for row in markup["inline_keyboard"]:
+                for button in row:
+                    if button["text"] == "🖼️ Только описать фото":
+                        self.description_choice = json.loads(body)["result"], button["callback_data"]
+        return status, body
 
 
 @pytest.fixture
@@ -85,9 +101,16 @@ async def owner_pool(db_conn, contract_database_url, monkeypatch):
         await db_conn.execute(f'DROP ROLE "{role}"')
 
 
-@pytest.mark.parametrize("scenario", ["owner-change", "reset", "rollback", "lost-ack"])
+@pytest.mark.parametrize(
+    ("choose", "scenario"),
+    [
+        pytest.param(choose, case, id=f"chosen-{case}" if choose else case)
+        for choose in (False, True)
+        for case in ("owner-change", "partial-owner-change", "reset", "rollback", "lost-ack")
+    ],
+)
 async def test_direct_photo_completion_preserves_accepted_changes_and_the_visible_answer(
-    db_conn, owner_pool, monkeypatch, scenario
+    db_conn, owner_pool, monkeypatch, choose, scenario
 ):
     state.purge_user_runtime_state(UID)
     await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
@@ -119,12 +142,25 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
 
         monkeypatch.setattr(ai_photo, "save_chat_turn", lose_receipt)
 
+    provider_calls = 0
+
     class Provider:
         async def stream(self, request):
+            nonlocal provider_calls
+            provider_calls += 1
             assert len(request.turns) == 1 and len(request.turns[0].parts) == 2
             arrived.set()
             await asyncio.wait_for(release.wait(), 5)
             yield TextDelta(ANSWER)
+            if scenario == "partial-owner-change":
+                yield StreamFailed(
+                    ErrorCode.TIMEOUT,
+                    FailurePhase.AFTER_TEXT,
+                    RetryDisposition.DO_NOT_RETRY,
+                    KeyDisposition.UNCHANGED,
+                    "synthetic interruption",
+                )
+                return
             yield StreamCompleted(
                 FinishReason.from_raw("STOP"),
                 TokenUsage(total=777),
@@ -145,6 +181,7 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
         .build()
     )
     messages.register(app)
+    callbacks.register(app)
 
     async def data():
         return [
@@ -165,10 +202,29 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
                 "message_id": 14,
                 "from": {"id": UID, "is_bot": False, "first_name": "fixture"},
                 "chat": {"id": UID, "type": "private"},
-                "caption": PROMPT,
+                "caption": "? " + PROMPT if choose else PROMPT,
                 "photo": [{"file_id": "image-fixture", "file_unique_id": "photo-fixture", "height": 8, "width": 8}],
             }
             await app.process_update(Update.de_json({"update_id": 24, "message": raw}, app.bot))
+            if choose:
+                await until(lambda: wire.description_choice is not None and not state.is_ordinary_request_busy(UID))
+                assert not arrived.is_set()
+                button_message, choice = wire.description_choice
+                await app.process_update(
+                    Update.de_json(
+                        {
+                            "update_id": 25,
+                            "callback_query": {
+                                "id": "25",
+                                "chat_instance": "fixture",
+                                "from": raw["from"],
+                                "message": button_message,
+                                "data": choice,
+                            },
+                        },
+                        app.bot,
+                    )
+                )
             try:
                 await asyncio.wait_for(arrived.wait(), 5)
                 other = await chats.get_user_chat(UID)
@@ -177,7 +233,7 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
                     other.context_summary = None
                     other.token_count = 0
                     assert await chats.update_user_chat(UID, other, rewrite_history=True)
-                elif scenario == "owner-change":
+                elif scenario in ("owner-change", "partial-owner-change"):
                     row = await chats.get_ordinary_preferences_row(UID)
                     assert await chats.update_ordinary_preferences(
                         row,
@@ -214,7 +270,12 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
                 await app.stop()
                 if job := state.get_active_task(UID):
                     await asyncio.wait_for(job, 5)
-        assert [text for action, text in wire.actions if action == "editMessageText"][-1] == ANSWER
+        assert provider_calls == 1
+        visible = [text for action, text in wire.actions if action == "editMessageText"][-1]
+        if scenario == "partial-owner-change":
+            assert visible.startswith(ANSWER) and "таймаут" in visible
+        else:
+            assert visible == ANSWER
         assert not any(action == "sendMessage" and ANSWER in text for action, text in wire.actions)
         assert await header() == expected
         final = await data()

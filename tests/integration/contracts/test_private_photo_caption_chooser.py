@@ -42,6 +42,7 @@ async def surface(db_conn, monkeypatch):
     state.purge_user_runtime_state(UID)
     wire = PhotoWire()
     started = []
+    scoped_descriptions = []
     album_release = asyncio.Event()
     app = (
         Application.builder()
@@ -57,6 +58,7 @@ async def surface(db_conn, monkeypatch):
 
     async def vision(placeholder, source, _state, **kwargs):
         started.append(("vision", source.message_id, source.caption))
+        scoped_descriptions.append(kwargs.get("direct_photo", False))
 
     async def search(placeholder, source, prefix):
         started.append((prefix, source.message_id, source.caption))
@@ -116,7 +118,14 @@ async def surface(db_conn, monkeypatch):
         async with app:
             await app.start()
             try:
-                yield SimpleNamespace(photo=photo, click=click, wire=wire, started=started, album_release=album_release)
+                yield SimpleNamespace(
+                    photo=photo,
+                    click=click,
+                    wire=wire,
+                    started=started,
+                    album_release=album_release,
+                    scoped_descriptions=scoped_descriptions,
+                )
             finally:
                 album_release.set()
                 await app.stop()
@@ -154,6 +163,7 @@ async def test_direct_private_question_waits_for_its_real_choice(surface, db_con
     else:
         await until(lambda: bool(s.started))
         assert s.started == [("vision" if button == 0 else prefix, 15, caption)]
+        assert s.scoped_descriptions == ([True] if button == 0 else [])
 
 
 @pytest.mark.parametrize(
@@ -171,11 +181,12 @@ async def test_other_non_album_photos_keep_existing_dispatch(surface, caption, c
     await s.photo(caption, chat=chat, **fields)
     await until(lambda: bool(s.started) or any(k == BUTTONS for k in s.wire.keyboards.values()))
     assert s.started == [("vision", 15, caption)]
+    assert s.scoped_descriptions == [chat == UID and not fields]
     assert BUTTONS not in s.wire.keyboards.values()
 
 
-@pytest.mark.parametrize("count", [1, 2])
-async def test_existing_native_album_dispatch_is_unchanged(surface, count):
+@pytest.mark.parametrize(("count", "button"), [(1, 1), (2, None), (1, 0)], ids=["1", "2", "singleton-description"])
+async def test_existing_native_album_dispatch_is_unchanged(surface, count, button):
     s = surface
     group = "fixture-album"
     caption = "?? это фото"
@@ -187,9 +198,10 @@ async def test_existing_native_album_dispatch_is_unchanged(surface, count):
     s.album_release.set()
     if count == 1:
         ref = await menu(s, LEGACY_BUTTONS)
-        await s.click(ref, 1, 64, quoted=original)
+        await s.click(ref, button, 64, quoted=original)
         await until(lambda: bool(s.started))
-        assert s.started == [("??", 15, caption)]
+        assert s.started == [("??" if button == 1 else "vision", 15, caption)]
+        assert s.scoped_descriptions == ([] if button == 1 else [False])
     else:
         await until(lambda: bool(s.started))
         assert s.started == [("album", [15, 16], caption)]

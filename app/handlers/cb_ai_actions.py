@@ -289,7 +289,7 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
         if action == "vision_only":
             await placeholder_message.edit_text(t("processing.describing_image"))
             chat_state = await get_user_chat(user_id)
-            task_to_run = agent._handle_photo(placeholder_message, original_message, chat_state)  # type: ignore[arg-type]
+            task_to_run = agent._handle_photo(placeholder_message, original_message, chat_state, direct_photo=direct)
         elif action == "confirm":
             search_prefix = "??" if (original_message.caption and original_message.caption.startswith("??")) else "?"
             task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)
