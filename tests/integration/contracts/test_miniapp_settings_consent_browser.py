@@ -16,10 +16,15 @@ from quart import Quart, request
 from app import voice_engine, web_miniapp
 from app.database import db_manager
 from app.repos import chats, memory_autosave, memory_consent
-from app.runtime_settings import store
 from tests.factories import make_valid_init_data
+from tests.integration.contracts.miniapp_runtime import bind_miniapp_runtime
 
 pytestmark = [pytest.mark.integration, pytest.mark.browser, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def app_runtime(monkeypatch):
+    return bind_miniapp_runtime(monkeypatch)
 
 
 @pytest.mark.parametrize("initial", [True, False], ids=["stale-on-after-peer-opt-out", "already-off"])
@@ -146,7 +151,7 @@ async def _run_browser(app, root, unused_tcp_port, user, **scenario):
 
 @pytest.mark.parametrize("scenario", ["model", "mixed", "pending-off"])
 async def test_admin_managed_model_receipt_matches_persisted_state(
-    contract_pool, db_conn, unused_tcp_port, monkeypatch, scenario
+    contract_pool, db_conn, unused_tcp_port, monkeypatch, scenario, app_runtime
 ):
     root = Path(__file__).resolve().parents[3]
     user, model = 469283, "gemini-2.5-flash"
@@ -157,8 +162,6 @@ async def test_admin_managed_model_receipt_matches_persisted_state(
         user,
         model,
     )
-    runtime = store.RuntimeSettingsStore()
-    monkeypatch.setattr(store, "get_snapshot", runtime.get_snapshot)
     monkeypatch.setattr(db_manager, "_user_auth_cache", {})
     app = Quart(__name__, template_folder=str(root / "app/templates"), static_folder=str(root / "app/static"))
     app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
@@ -166,8 +169,8 @@ async def test_admin_managed_model_receipt_matches_persisted_state(
 
     @app.post("/fixture/admin-lock")
     async def lock_model():
-        snapshot = await runtime.get_snapshot(force=True)
-        newer = await runtime.set_value(
+        snapshot = await app_runtime.get_snapshot(force=True)
+        newer = await app_runtime.set_value(
             "process:chat",
             {"models": [model], "strategy": "sequential", "inherit_user_model": False},
             expected_revision=snapshot.revision,
