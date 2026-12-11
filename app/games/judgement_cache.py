@@ -166,35 +166,44 @@ async def _redis_hash_operation(namespace: str, action: str, key: str, value: st
     )
 
 
-def _load_from_disk() -> None:
-    """Load the JSON cache file into _store. Called once at import time."""
-    if not _CACHE_PATH.exists():
+def _load_snapshot(path: Path, store: OrderedDict[str, str], capacity: int, label: str) -> None:
+    """Merge one disk snapshot into its existing LRU in insertion order."""
+    if not path.exists():
         return
     try:
-        raw: dict[str, str] = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
-        _store.update(raw)
-        while len(_store) > _MAX_ENTRIES:
-            _store.popitem(last=False)
-        logger.debug("Judgement cache loaded: %d entries from %s", len(_store), _CACHE_PATH)
+        raw: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+        store.update(raw)
+        while len(store) > capacity:
+            store.popitem(last=False)
+        if label == "Judgement":
+            logger.debug("Judgement cache loaded: %d entries from %s", len(store), path)
+        else:
+            logger.debug(f"{label} cache loaded: %d entries", len(store))
     except Exception as exc:
-        logger.warning("Judgement cache load failed (%s): %s — starting empty", _CACHE_PATH, exc)
+        if label == "Judgement":
+            logger.warning("Judgement cache load failed (%s): %s — starting empty", path, exc)
+        else:
+            logger.warning(f"{label} cache load failed: %s — starting empty", exc)
 
 
-def _persist_sync() -> None:
-    """Write the current _store to disk. Runs inside to_thread — never call from async directly."""
-    with _PERSIST_LOCK:
+def _write_snapshot(path: Path, store: OrderedDict[str, str], lock: threading.Lock, label: str) -> None:
+    """Called in a worker: take this cache's snapshot and replace only its own file under its lock."""
+    with lock:
         try:
             _DATA_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = _CACHE_PATH.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(dict(_store), ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_CACHE_PATH)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(dict(store), ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
         except Exception as exc:
-            logger.debug("Judgement cache persist failed: %s", exc)
+            logger.debug(f"{label} cache persist failed: %s", exc)
+
+
+def _load_from_disk() -> None:
+    _load_snapshot(_CACHE_PATH, _store, _MAX_ENTRIES, "Judgement")
 
 
 async def _persist() -> None:
-    """Async wrapper: off-load blocking file I/O to a thread so events loop stays free."""
-    await asyncio.to_thread(_persist_sync)
+    await asyncio.to_thread(_write_snapshot, _CACHE_PATH, _store, _PERSIST_LOCK, "Judgement")
 
 
 _load_from_disk()
@@ -290,34 +299,11 @@ def _hints_key(word: str, category: str, topic_id: str | None = "") -> str:
 
 
 def _load_hints_from_disk() -> None:
-    """Load the hints JSON file into _hints_store. Called once at import."""
-    if not _HINTS_CACHE_PATH.exists():
-        return
-    try:
-        raw: dict[str, str] = json.loads(_HINTS_CACHE_PATH.read_text(encoding="utf-8"))
-        _hints_store.update(raw)
-        while len(_hints_store) > _MAX_HINTS:
-            _hints_store.popitem(last=False)
-        logger.debug("Hints cache loaded: %d entries", len(_hints_store))
-    except Exception as exc:
-        logger.warning("Hints cache load failed: %s — starting empty", exc)
-
-
-def _persist_hints_sync() -> None:
-    """Write _hints_store to disk. Runs inside to_thread."""
-    with _PERSIST_HINTS_LOCK:
-        try:
-            _DATA_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = _HINTS_CACHE_PATH.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(dict(_hints_store), ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_HINTS_CACHE_PATH)
-        except Exception as exc:
-            logger.debug("Hints cache persist failed: %s", exc)
+    _load_snapshot(_HINTS_CACHE_PATH, _hints_store, _MAX_HINTS, "Hints")
 
 
 async def _persist_hints() -> None:
-    """Async wrapper: off-load hints file I/O to a thread."""
-    await asyncio.to_thread(_persist_hints_sync)
+    await asyncio.to_thread(_write_snapshot, _HINTS_CACHE_PATH, _hints_store, _PERSIST_HINTS_LOCK, "Hints")
 
 
 _load_hints_from_disk()
@@ -368,32 +354,11 @@ def _cat_key(word: str) -> str:
 
 
 def _load_cat_from_disk() -> None:
-    if not _CAT_CACHE_PATH.exists():
-        return
-    try:
-        raw: dict[str, str] = json.loads(_CAT_CACHE_PATH.read_text(encoding="utf-8"))
-        _cat_store.update(raw)
-        while len(_cat_store) > _MAX_CAT:
-            _cat_store.popitem(last=False)
-        logger.debug("Category cache loaded: %d entries", len(_cat_store))
-    except Exception as exc:
-        logger.warning("Category cache load failed: %s — starting empty", exc)
-
-
-def _persist_cat_sync() -> None:
-    """Write _cat_store to disk. Runs inside to_thread."""
-    with _PERSIST_CAT_LOCK:
-        try:
-            _DATA_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = _CAT_CACHE_PATH.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(dict(_cat_store), ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_CAT_CACHE_PATH)
-        except Exception as exc:
-            logger.debug("Category cache persist failed: %s", exc)
+    _load_snapshot(_CAT_CACHE_PATH, _cat_store, _MAX_CAT, "Category")
 
 
 async def _persist_cat() -> None:
-    await asyncio.to_thread(_persist_cat_sync)
+    await asyncio.to_thread(_write_snapshot, _CAT_CACHE_PATH, _cat_store, _PERSIST_CAT_LOCK, "Category")
 
 
 _load_cat_from_disk()
@@ -438,32 +403,13 @@ def _generated_words_key(lang: str, category: str, topic_id: str | None = "") ->
 
 
 def _load_generated_words_from_disk() -> None:
-    if not _GEN_WORDS_CACHE_PATH.exists():
-        return
-    try:
-        raw: dict[str, str] = json.loads(_GEN_WORDS_CACHE_PATH.read_text(encoding="utf-8"))
-        _generated_words_store.update(raw)
-        while len(_generated_words_store) > _MAX_GEN_WORDS:
-            _generated_words_store.popitem(last=False)
-        logger.debug("Generated word-bank cache loaded: %d entries", len(_generated_words_store))
-    except Exception as exc:
-        logger.warning("Generated word-bank cache load failed: %s — starting empty", exc)
-
-
-def _persist_generated_words_sync() -> None:
-    """Write _generated_words_store to disk. Runs inside to_thread."""
-    with _PERSIST_GEN_WORDS_LOCK:
-        try:
-            _DATA_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = _GEN_WORDS_CACHE_PATH.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(dict(_generated_words_store), ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_GEN_WORDS_CACHE_PATH)
-        except Exception as exc:
-            logger.debug("Generated word-bank cache persist failed: %s", exc)
+    _load_snapshot(_GEN_WORDS_CACHE_PATH, _generated_words_store, _MAX_GEN_WORDS, "Generated word-bank")
 
 
 async def _persist_generated_words() -> None:
-    await asyncio.to_thread(_persist_generated_words_sync)
+    await asyncio.to_thread(
+        _write_snapshot, _GEN_WORDS_CACHE_PATH, _generated_words_store, _PERSIST_GEN_WORDS_LOCK, "Generated word-bank"
+    )
 
 
 _load_generated_words_from_disk()

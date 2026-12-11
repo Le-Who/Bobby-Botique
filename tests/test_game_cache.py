@@ -305,3 +305,84 @@ class TestGeneratedWordsCacheRoundTrip:
 
         assert not _generated_words_store
         assert await get_cached_generated_words("ru", "Персонаж Genshin Impact", topic_id="custom:ru:abc") is None
+
+
+_DISK_CASES = [
+    (
+        ("judgement", "_store", "_CACHE_PATH", "_PERSIST_LOCK", "_load_from_disk"),
+        (cache_judgement, ("кот", "рысь", _WARM), _make_key_v2("кот", "рысь"), _WARM.model_dump_json()),
+    ),
+    (
+        ("hints", "_hints_store", "_HINTS_CACHE_PATH", "_PERSIST_HINTS_LOCK", "_load_hints_from_disk"),
+        (cache_hints, ("кот", "природа", ["Ищи 🐾"]), "\0кот\0природа", '["Ищи 🐾"]'),
+    ),
+    (
+        ("category", "_cat_store", "_CAT_CACHE_PATH", "_PERSIST_CAT_LOCK", "_load_cat_from_disk"),
+        (cache_word_category, (" Ёж ", "Животные"), "ёж", "Животные"),
+    ),
+    (
+        (
+            "generated_words",
+            "_generated_words_store",
+            "_GEN_WORDS_CACHE_PATH",
+            "_PERSIST_GEN_WORDS_LOCK",
+            "_load_generated_words_from_disk",
+        ),
+        (cache_generated_words, ("ru", "лес", ["Ёлка"]), "\0ru\0лес", '["Ёлка"]'),
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _DISK_CASES, ids=[binding[0] for binding, _ in _DISK_CASES])
+async def test_cache_snapshot_replaces_only_its_own_file_and_recovers_from_failure(case, tmp_path, monkeypatch):
+    import threading
+    from pathlib import Path
+
+    cache = judgement_cache_module
+    (name, store_attr, path_attr, lock_attr, loader), (write, args, key, value) = case
+    target = tmp_path / f"{name}_cache.json"
+    assert getattr(cache, path_attr).name == target.name
+    monkeypatch.setattr(cache, "redis_client", None)
+    monkeypatch.setattr(cache, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(cache, path_attr, target)
+    store = getattr(cache, store_attr)
+    load = getattr(cache, loader)
+    original = '{"старый":"первый"}'.encode()
+    target.write_bytes(original)
+    load()
+    expected = {"старый": "первый", key: value}
+    encoded = json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode()
+    event_loop_thread = threading.get_ident()
+    replace = Path.replace
+    snapshots = []
+
+    def observe(source, destination):
+        held = []
+        for (_, _, _, attr, _), _ in _DISK_CASES:
+            lock = getattr(cache, attr)
+            if lock.acquire(blocking=False):
+                lock.release()
+            else:
+                held.append(attr)
+        snapshots.append((source, destination, source.read_bytes(), target.read_bytes(), held, threading.get_ident()))
+        if len(snapshots) == 1:
+            source.rename(tmp_path / "withheld")  # The real OS replace now fails, without touching the old file.
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", observe)
+    await write(*args)
+    assert store == expected
+    assert target.read_bytes() == original
+    await write(*args)
+    sibling = target.with_suffix(".json.tmp")
+    assert len(snapshots) == 2
+    for source, destination, raw, previous, held_locks, thread in snapshots:
+        assert (source, destination, raw, previous, held_locks) == (sibling, target, encoded, original, [lock_attr])
+        assert thread != event_loop_thread
+    assert target.read_bytes() == encoded and not sibling.exists()
+    store.clear()
+    load()
+    assert list(store.items()) == list(expected.items())
+    target.write_bytes(b"{")
+    load()
+    assert list(store.items()) == list(expected.items())  # One unreadable snapshot cannot clear live entries.
