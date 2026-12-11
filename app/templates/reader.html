@@ -652,6 +652,7 @@
       const modalCode = document.getElementById('{{ ui["code-modal-code"] }}');
       modalCode.className = `hljs language-${lang}`;
       modalCode.textContent = raw;
+      delete modalCode.dataset.highlighted;
       if (typeof hljs !== 'undefined') hljs.highlightElement(modalCode);
 
       document.getElementById('{{ ui["code-modal-overlay"] }}').classList.add('open');

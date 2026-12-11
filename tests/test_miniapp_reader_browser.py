@@ -179,6 +179,7 @@ def test_reader_highlight_assets_do_not_gate_plain_articles(fenced):
     markdown = "# Обзор\n\nСтрока с `примером`.\n\n## Подробности\n\nПолный ответ."
     if fenced:
         markdown += '\n\n```python\nprint("ёж & <лёд>")\n```'
+        markdown += "\n\n```javascript\nconst n = 3;\n```\n\n```unknownlang\nn < 3\n```"
     _run_page("reader", "highlight_assets", probe="reader_highlight_probe.cjs", markdown=markdown, fenced=fenced)
 
 
