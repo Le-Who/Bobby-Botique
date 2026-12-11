@@ -51,7 +51,7 @@ def input_boundary(monkeypatch):
     monkeypatch.setattr(messages, "submit_task", ignore_background)
     user = SimpleNamespace(id=uid, language_code="ru")
     chat = SimpleNamespace(id=uid, type="private")
-    progress = SimpleNamespace(edit_text=AsyncMock(), delete=AsyncMock())
+    progress = SimpleNamespace(message_id=82, edit_text=AsyncMock(), delete=AsyncMock())
     message = SimpleNamespace(
         text="Synthetic new input",
         message_id=81,

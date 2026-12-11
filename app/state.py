@@ -21,6 +21,15 @@ from uuid import uuid4
 from app.observability.events import emit, record_exception
 
 
+@dataclass
+class RolePreviewDelivery:
+    chat_id: int
+    message_id: int
+    edit: asyncio.Task
+    settled: asyncio.Event = field(default_factory=asyncio.Event)
+    observed: bool = False
+
+
 @dataclass(eq=False)
 class InteractionOwner:
     """One input/preview and its request-scoped work in a user generation."""
@@ -33,6 +42,7 @@ class InteractionOwner:
     task: asyncio.Task | None = None
     on_retire: Callable[[], None] | None = None
     rename_menu: tuple[int, int | None, int] | None = None
+    role_preview_delivery: RolePreviewDelivery | None = None
 
     def current(self) -> bool:
         return (
@@ -474,10 +484,10 @@ async def cancel_interaction(user_id: int, *, input_intent: object | None = None
     state._role_inputs_retired = True
     _schedule_persist(state)
     current_task = asyncio.current_task()
-    await _drain_interaction_tasks(tuple(task for task in tasks if task is not current_task))
+    await drain_interaction_tasks(tuple(task for task in tasks if task is not current_task))
 
 
-async def _drain_interaction_tasks(tasks: tuple[asyncio.Task, ...]) -> None:
+async def drain_interaction_tasks(tasks: tuple[asyncio.Task, ...]) -> None:
     drain = asyncio.gather(*tasks, return_exceptions=True)
     cancellation: asyncio.CancelledError | None = None
     while not drain.done():
@@ -499,7 +509,7 @@ async def run_interaction(owner: InteractionOwner, work: Callable[[], Awaitable[
     predecessors = tuple(owner.state._interaction_tasks)
 
     async def run() -> None:
-        await _drain_interaction_tasks(predecessors)
+        await drain_interaction_tasks(predecessors)
         if owner.current():
             await work()
 
@@ -523,7 +533,7 @@ async def run_interaction(owner: InteractionOwner, work: Callable[[], Awaitable[
         if not task.done() and not task.cancelling():
             task.cancel()
         try:
-            await _drain_interaction_tasks((task,))
+            await drain_interaction_tasks((task,))
         finally:
             owner.state._interaction_tasks.discard(task)
             if task.cancelling() and owner.state.interaction is owner:

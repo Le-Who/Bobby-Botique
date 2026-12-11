@@ -1457,6 +1457,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "🔄 Попробовать ещё раз",
         "en": "🔄 Try again",
     },
+    "role.preview_unconfirmed": {
+        "ru": "Не удалось подтвердить показ карточки роли. Если она появилась, используйте её кнопки. Если нет, откройте /roles и начните заново.",
+        "en": "I couldn't confirm that the role preview was shown. If you see it, use its buttons. Otherwise, open /roles to start again.",
+    },
     "role.generation_error": {
         "ru": "❌ Произошла ошибка при генерации роли.",
         "en": "❌ An error occurred during role generation.",

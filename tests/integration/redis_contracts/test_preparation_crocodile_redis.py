@@ -279,3 +279,15 @@ async def test_simultaneous_websocket_pending_id_persists_one_attempt(redis_boun
     assert await first.hlen(runtime._pending_key(game_id)) == 1
     assert len(published) == 1
     assert published[0]["event"] == "spectator_result"
+
+
+async def test_authorized_spectator_snapshot_reads_changes_from_another_worker(redis_boundary):
+    first, second, _, gid = redis_boundary
+    writer, observer = replica(first), replica(second)
+    await writer.append_runtime_history(gid, {"word": "lamp", "attempts": 1})
+    initial = await observer.get_runtime_history(gid)
+    await writer.append_runtime_history(gid, {"word": "lamp", "attempts": 2})
+    snapshot, count = await observer.spectator_checkpoint(gid, ["lamp", "lamp"])
+    assert initial == snapshot[:1]
+    assert [row["word"] for row in snapshot] == ["lamp", "lamp"]
+    assert snapshot[0]["seq"] < snapshot[1]["seq"] and count == 2

@@ -2553,6 +2553,7 @@ async def game_ws():
 
     from app.games.crocodile import get_game_hints, get_game_history, load_game
     from app.games.crocodile_runtime import (
+        GameCheckpointUnavailable,
         await_owned_game_action,
         cache_pending_action_result,
         game_mutation_lock,
@@ -2561,6 +2562,7 @@ async def game_ws():
         get_runtime_replay,
         open_game_event_subscription,
         publish_runtime_event,
+        spectator_checkpoint,
         stamp_runtime_payload,
     )
 
@@ -2633,35 +2635,58 @@ async def game_ws():
             logger.debug("game_ws: activity record failed user=%s: %s", user_id, exc)
 
     is_creator = user_id == game.creator_id
-    await wire.send(
-        {
-            "event": "game_state",
-            "category": game.category,
-            "lang": game.lang,
-            "attempts": len(game.attempts),
-            "max_attempts": game.max_attempts,
-            "is_creator": is_creator,
-            "target_word": game.target_word if is_creator else None,
-        },
-    )
+    subscriber_id = uuid.uuid4().hex
+    subscription = None
+    represented: set[int] = set()
+    history: list[dict] = []
+    try:
+        attempts = len(game.attempts)
+        if is_creator:
+            subscription = await open_game_event_subscription(game_id, subscriber_id, confirmed=True)
+            history, attempts = await spectator_checkpoint(game_id, game.attempts)
+            represented = {item["seq"] for item in history if type(item.get("seq")) is int}
 
-    history = await get_runtime_history(game_id)
-    if not history:
-        history = get_game_history(game_id)
-    if history:
-        replay_items = await get_runtime_replay(game_id, after_seq=last_seen_seq) if last_seen_seq > 0 else history
-        if replay_items:
-            history_event = "history_replay" if last_seen_seq > 0 else "history_sync"
+        await wire.send(
+            {
+                "event": "game_state",
+                "category": game.category,
+                "lang": game.lang,
+                "attempts": attempts,
+                "max_attempts": game.max_attempts,
+                "is_creator": is_creator,
+                "target_word": game.target_word if is_creator else None,
+            },
+        )
+        if is_creator:
+            replay = (
+                [item for item in history if type(item.get("seq")) is int and item["seq"] > last_seen_seq]
+                if last_seen_seq
+                else history
+            )
+        else:
+            history = await get_runtime_history(game_id) or get_game_history(game_id)
+            replay = (
+                await get_runtime_replay(game_id, after_seq=last_seen_seq) if history and last_seen_seq else history
+            )
+        if replay:
             await wire.send(
                 {
-                    "event": history_event,
-                    "items": replay_items,
-                    "from_seq": last_seen_seq if last_seen_seq > 0 else None,
+                    "event": "history_replay" if last_seen_seq else "history_sync",
+                    "items": replay,
+                    "from_seq": last_seen_seq or None,
                 },
             )
-
-    subscriber_id = uuid.uuid4().hex
-    subscription = await open_game_event_subscription(game_id, subscriber_id)
+        if subscription is None:
+            subscription = await open_game_event_subscription(game_id, subscriber_id)
+    except GameCheckpointUnavailable:
+        if subscription is not None:
+            await subscription.close()
+        await websocket.close(1013, "Game temporarily unavailable")
+        return
+    except BaseException:
+        if subscription is not None:
+            await subscription.close()
+        raise
 
     async def apply_and_publish_guess(word: str, pending_id: str) -> dict[str, Any]:
         accepted = await game.process_guess(word)
@@ -2680,25 +2705,26 @@ async def game_ws():
         except Exception as exc:
             logger.debug("game_ws: accepted reply send failed game=%s: %s", game_id, type(exc).__name__)
 
-        broadcast_payload = {
-            "event": "spectator_result",
-            "word": word,
-            "status": accepted.get("status"),
-            "score": accepted.get("score"),
-            "hint": accepted.get("hint"),
-            "seq": accepted.get("seq"),
-            "server_time_ms": accepted.get("server_time_ms"),
-        }
-        if accepted.get("event") == "game_over":
-            broadcast_payload["event"] = "spectator_game_over"
-            broadcast_payload["word"] = accepted.get("word", word)
-        elif accepted.get("status") == "exact_match":
-            broadcast_payload["event"] = "spectator_win"
-            broadcast_payload["word"] = accepted.get("word", word)
-        try:
-            await publish_runtime_event(game_id, broadcast_payload, exclude_subscriber_id=subscriber_id)
-        except Exception as exc:
-            logger.warning("game_ws: broadcast failed game=%s: %s", game_id, exc)
+        if accepted.get("event") in ("result", "game_over"):
+            broadcast_payload = {
+                "event": "spectator_result",
+                "word": word,
+                "status": accepted.get("status"),
+                "score": accepted.get("score"),
+                "hint": accepted.get("hint"),
+                "seq": accepted.get("seq"),
+                "server_time_ms": accepted.get("server_time_ms"),
+            }
+            if accepted.get("event") == "game_over":
+                broadcast_payload["event"] = "spectator_game_over"
+                broadcast_payload["word"] = accepted.get("word", word)
+            elif accepted.get("status") == "exact_match":
+                broadcast_payload["event"] = "spectator_win"
+                broadcast_payload["word"] = accepted.get("word", word)
+            try:
+                await publish_runtime_event(game_id, broadcast_payload, exclude_subscriber_id=subscriber_id)
+            except Exception as exc:
+                logger.warning("game_ws: broadcast failed game=%s: %s", game_id, exc)
 
         if game.status in ("won", "lost"):
             try:
@@ -2723,6 +2749,11 @@ async def game_ws():
         try:
             while True:
                 payload = await subscription.get()
+                if type(payload.get("seq")) is int and payload["seq"] in represented:
+                    if payload.get("event") == "spectator_result":
+                        continue
+                    if payload.get("event") == "spectator_win":
+                        payload = {**payload, "attempt_shown": True}
                 try:
                     await websocket.send_json(payload)
                 except Exception:

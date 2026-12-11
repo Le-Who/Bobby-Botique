@@ -13,6 +13,7 @@ from app import state
 from app.database import db_manager, set_user_context
 from app.handlers import callbacks, cb_roles, commands, messages
 from app.metrics import role_conv_metrics
+from app.update_processor import UserScopedUpdateProcessor
 from tests.integration.contracts.test_group_regular_context import Wire, until
 from tests.integration.contracts.test_role_change_receipts import wait_for_lock
 
@@ -23,7 +24,7 @@ PROMPT = "Назови дату и номер экспоната. " * 8 + "За�
 
 
 @pytest.fixture
-async def bot(db_conn, contract_database_url, monkeypatch):
+async def bot(db_conn, contract_database_url, monkeypatch, request):
     role = "manual_role_" + uuid4().hex
     await db_conn.execute(f'CREATE ROLE "{role}" NOSUPERUSER NOBYPASSRLS NOLOGIN')
     try:
@@ -41,6 +42,10 @@ async def bot(db_conn, contract_database_url, monkeypatch):
                 "SELECT rolsuper OR rolbypassrls OR has_table_privilege(current_user,'active_chat_messages','SELECT') "
                 "FROM pg_roles WHERE rolname=current_user"
             )
+            ordinary = getattr(request, "param", None) == "ordinary"
+            if ordinary:
+                monkeypatch.setitem(globals(), "UID", uuid4().int >> 80)
+                await db_conn.execute(f'GRANT SELECT,DELETE ON active_chat_messages TO "{role}"')
             monkeypatch.setattr(db_manager, "pool", pool)
             monkeypatch.setattr(db_manager, "_user_auth_cache", {})
             monkeypatch.setattr(state, "_schedule_persist", lambda _: None)
@@ -69,15 +74,26 @@ async def bot(db_conn, contract_database_url, monkeypatch):
 
             wire = ManualWire()
             wire.ack_held, wire.release_ack = asyncio.Event(), asyncio.Event()
-            app = (
+            builder = (
                 Application.builder()
                 .token("123:local")
                 .request(wire)
                 .get_updates_request(wire)
                 .job_queue(None)
                 .updater(None)
-                .build()
             )
+            if ordinary:
+                builder = builder.concurrent_updates(UserScopedUpdateProcessor(8))
+            app = builder.build()
+
+            async def dispatch(payload):
+                update = Update.de_json(payload, app.bot)
+                operation = app.process_update(update)
+                if ordinary:
+                    await app.update_processor.process_update(update, operation)
+                else:
+                    await operation
+
             commands.register(app)
             callbacks.register(app)
             messages.register(app)
@@ -90,7 +106,7 @@ async def bot(db_conn, contract_database_url, monkeypatch):
                 msg = {"message_id": i, "date": 1, "chat": {"id": UID, "type": "private"}, "from": user, "text": value}
                 if cmd:
                     msg["entities"] = [{"type": "bot_command", "offset": 0, "length": len(value)}]
-                await app.process_update(Update.de_json({"update_id": i, "message": msg}, app.bot))
+                await dispatch({"update_id": i, "message": msg})
                 await until(lambda: len(wire.out) > old)
                 return max(mid for uid, mid in wire.out if uid == UID)
 
@@ -103,7 +119,7 @@ async def bot(db_conn, contract_database_url, monkeypatch):
                 msg, key = button
                 i = next(n)
                 event = {"id": str(i), "from": user, "chat_instance": "fixture", "message": msg, "data": key}
-                await app.process_update(Update.de_json({"update_id": i, "callback_query": event}, app.bot))
+                await dispatch({"update_id": i, "callback_query": event})
                 await until(lambda: any(cb == str(i) for cb, _ in wire.acks))
                 return next(t for cb, t in wire.acks if cb == str(i))
 
@@ -120,7 +136,7 @@ async def bot(db_conn, contract_database_url, monkeypatch):
             async with app:
                 await app.start()
                 try:
-                    yield wire, draft, click
+                    yield wire, draft, click, send, issued
                 finally:
                     await app.stop()
     finally:
@@ -145,7 +161,7 @@ async def bot(db_conn, contract_database_url, monkeypatch):
     ],
 )
 async def test_manual_role_commit_agrees_with_real_preview_and_settings(db_conn, bot, monkeypatch, case):
-    wire, draft, click = bot
+    wire, draft, click, _, _ = bot
     await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
     if case != "new-chat":
         await db_conn.execute(
@@ -258,3 +274,314 @@ async def test_manual_role_commit_agrees_with_real_preview_and_settings(db_conn,
     assert [
         r[0] for r in await db_conn.fetch("SELECT content FROM active_chat_messages WHERE user_id=$1 ORDER BY id", UID)
     ] == ([] if case == "new-chat" else ["older", "later"] if case == "peer" else ["older"])
+
+
+async def test_generated_role_preview_and_its_retry_do_not_need_prior_chat_messages(db_conn, bot, monkeypatch):
+    from app.prompt_registry import get_registry
+    from app.runtime_settings import lifecycle
+    from app.runtime_settings.store import SettingsSnapshot
+
+    wire, _, click, send, issued = bot
+    model = "gemini-2.5-flash"
+    new_instruction = "Задай вопрос о номере экспоната."
+    old_text = "Эта реплика принадлежит старому чату."
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
+    await db_conn.execute("INSERT INTO chats(user_id,model,token_count) VALUES($1,$2,31)", UID, model)
+    await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user',$2)", UID, old_text)
+    requests = []
+
+    async def resolve(preferred):
+        assert preferred == model
+        return {"api_key": "fixture"}, model, None
+
+    async def complete(credential, history, chosen, *, system_instruction, user_id, chat_id):
+        requests.append((chosen, history, system_instruction, user_id, chat_id))
+        return '{"title":"Смотритель","purpose":"Найти экспонат","prompt":"Спроси номер."}', 7
+
+    monkeypatch.setattr("app.handlers.ai_core._resolve_ai_request", resolve)
+    monkeypatch.setattr("app.handlers.ai_core._get_ai_response", complete)
+    snapshot = lifecycle._operation_snapshot.set(SettingsSnapshot(1, {}))
+    try:
+        hub = await send("/roles", cmd=True)
+        await click(issued(hub, "role_create"))
+        await until(lambda: any(k.startswith("role_create_cancel:") for k in wire.keyboards[UID, hub]))
+        first = await send(new_instruction)
+        await until(lambda: any(k.startswith("role_custom_retry:") for k in wire.keyboards.get((UID, first), ())))
+        retry = issued(first, "role_custom_retry")
+        await click(retry)
+        await until(
+            lambda: any(
+                mid > first and any(k.startswith("role_custom_retry:") for k in keys)
+                for (_, mid), keys in wire.keyboards.items()
+            )
+        )
+        last = max(mid for (uid, mid) in wire.keyboards if uid == UID)
+        assert wire.out[UID, first]["text"] == wire.out[UID, last]["text"]
+        assert "Смотритель" in wire.out[UID, first]["text"] and issued(last, "role_custom_retry")[1] != retry[1]
+        prompt = get_registry().get("prompt_engineer")
+        assert prompt is not None
+        assert requests == [(model, [{"role": "user", "parts": [new_instruction]}], prompt.text, UID, UID)] * 2
+        assert await db_conn.fetchval("SELECT content FROM active_chat_messages WHERE user_id=$1", UID) == old_text
+    finally:
+        lifecycle._operation_snapshot.reset(snapshot)
+
+
+@pytest.mark.parametrize("bot", ["ordinary"], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "early-retry",
+        "early-apply",
+        "early-save",
+        "early-cancel",
+        "lost-apply",
+        "lost-held-notice",
+        "rejected",
+        "unseen",
+        "unseen-failed-notice",
+    ],
+)
+async def test_generated_role_buttons_follow_the_displayed_preview(db_conn, bot, monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from telegram.error import TimedOut
+
+    from app import database
+    from app.i18n import t
+    from app.runtime_settings import lifecycle
+    from app.runtime_settings.store import SettingsSnapshot
+
+    wire, _, click, send, issued = bot
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
+    await db_conn.execute("INSERT INTO chats(user_id,system_prompt,token_count) VALUES($1,'prior',21)", UID)
+    await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','older')", UID)
+    response = '{"title":"Смотритель","purpose":"Найти экспонат","prompt":"Спроси номер."}'
+    provider = AsyncMock(return_value=(response, 7))
+    monkeypatch.setattr(
+        "app.handlers.ai_core._resolve_ai_request",
+        AsyncMock(return_value=({"api_key": "fixture"}, "gemini-2.5-flash", None)),
+    )
+    monkeypatch.setattr("app.handlers.ai_core._get_ai_response", provider)
+    apply = AsyncMock(wraps=cb_roles.update_user_chat)
+    save = AsyncMock(wraps=cb_roles.create_custom_role)
+    monkeypatch.setattr(cb_roles, "update_user_chat", apply)
+    monkeypatch.setattr(cb_roles, "create_custom_role", save)
+    delays = []
+    if case == "early-save":
+
+        async def backoff(delay):
+            delays.append(delay)
+
+        clock = SimpleNamespace(**vars(asyncio))
+        clock.sleep = backoff
+        monkeypatch.setattr(database, "asyncio", clock)
+
+    transport = wire.do_request
+    publishing, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+    notice_attempts = 0
+    first = None
+    notice_received = asyncio.Event()
+    notice_release = asyncio.Event()
+
+    async def receive(url, method, request_data=None, *args, **kwargs):
+        nonlocal attempts, first, notice_attempts
+        fields = request_data.parameters if request_data else {}
+        markup = fields.get("reply_markup") or {}
+        is_preview = url.endswith("/editMessageText") and any(
+            b.get("callback_data", "").startswith("role_custom_retry:")
+            for row in markup.get("inline_keyboard", ())
+            for b in row
+        )
+        if is_preview:
+            attempts += 1
+            if attempts == 1:
+                first = fields["message_id"]
+        is_notice = url.endswith("/sendMessage") and fields["text"] == t("role.preview_unconfirmed")
+        if is_notice:
+            notice_attempts += 1
+            if case == "unseen-failed-notice":
+                notice_received.set()
+                raise TimedOut("fixture, optional notice also unconfirmed")
+        if is_preview and attempts == 1 and (case == "rejected" or case.startswith("unseen")):
+            publishing.set()
+            if case.startswith("unseen"):
+                raise TimedOut("fixture, no visible message")
+            return 400, b'{"ok":false,"error_code":400,"description":"Bad Request: cannot edit message"}'
+        result = await transport(url, method, request_data, *args, **kwargs)
+        if is_notice:
+            notice_received.set()
+            if case == "lost-held-notice":
+                await notice_release.wait()
+        if url.endswith("/editMessageText") and not markup:
+            wire.keyboards.pop((UID, fields["message_id"]), None)
+        if is_preview and attempts == 1:
+            publishing.set()
+            if case.startswith("lost-"):
+                raise TimedOut("fixture, Telegram already accepted this edit")
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(wire, "do_request", receive)
+    snapshot = lifecycle._operation_snapshot.set(SettingsSnapshot(1, {}))
+    try:
+        hub = await send("/roles", cmd=True)
+        await click(issued(hub, "role_create"))
+        await until(lambda: any(k.startswith("role_create_cancel:") for k in wire.keyboards[UID, hub]))
+        await send("Создай смотрителя музея.")
+        await asyncio.wait_for(publishing.wait(), 3)
+        assert first is not None
+        uncertain = case.startswith(("lost-", "unseen"))
+        if uncertain:
+            await asyncio.wait_for(notice_received.wait(), 3)
+        if case == "rejected" or case.startswith("unseen"):
+            await until(lambda: not state.get_user_state(UID)._interaction_tasks)
+            assert not wire.keyboards.get((UID, first))
+            assert wire.out[UID, first]["text"] == t(
+                "role.generation_error" if case == "rejected" else "role.generating"
+            )
+            if case == "unseen":
+                assert wire.out[UID, max(mid for uid, mid in wire.out if uid == UID)]["text"] == t(
+                    "role.preview_unconfirmed"
+                )
+        else:
+            action = "apply" if case == "lost-held-notice" else case.split("-")[1]
+            button = issued(first, "role_create_cancel" if action == "cancel" else "role_custom_" + action)
+            await asyncio.wait_for(click(button), 5)
+            receipt = wire.out[UID, first]["text"]
+            if action == "retry":
+                await until(lambda: any(mid > first and keys for (_, mid), keys in wire.keyboards.items()))
+                last = max(mid for uid, mid in wire.keyboards if uid == UID)
+                assert issued(last, "role_custom_retry")[1] != button[1]
+                assert wire.out[UID, last]["text"] == receipt
+            elif action == "apply":
+                assert "применена" in receipt
+            elif action == "save":
+                assert "Ошибка сохранения роли" in receipt and delays == [1, 2, 4]
+            else:
+                assert issued(first, "role_create") and "Роли" in receipt
+            if action in ("retry", "apply"):
+                assert "устарел" in await click(button)
+                assert wire.out[UID, first]["text"] == receipt
+        assert notice_attempts == int(uncertain)
+        assert (attempts, provider.await_count) == ((2, 2) if case == "early-retry" else (1, 1))
+        assert apply.await_count == int(case in ("early-apply", "lost-apply", "lost-held-notice"))
+        assert save.await_count == int(case == "early-save")
+        assert await db_conn.fetchval("SELECT count(*) FROM user_roles WHERE user_id=$1", UID) == 0
+        assert await db_conn.fetchval("SELECT system_prompt FROM chats WHERE user_id=$1", UID) == (
+            "Спроси номер." if apply.await_count else "prior"
+        )
+        assert await db_conn.fetchval("SELECT content FROM active_chat_messages WHERE user_id=$1", UID) == "older"
+    finally:
+        release.set()
+        notice_release.set()
+        lifecycle._operation_snapshot.reset(snapshot)
+
+
+@pytest.mark.parametrize("bot", ["ordinary"], indirect=True)
+@pytest.mark.parametrize("case", ["pending-edit", "pending-notice", "no-preview", "cancel-during-generation"])
+async def test_retry_owns_generation_until_its_next_visible_preview(db_conn, bot, monkeypatch, case):
+    from unittest.mock import AsyncMock
+
+    from telegram.error import TimedOut
+
+    from app.i18n import t
+    from app.runtime_settings import lifecycle
+    from app.runtime_settings.store import SettingsSnapshot
+
+    wire, _, click, send, issued = bot
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
+    await db_conn.execute("INSERT INTO chats(user_id,system_prompt,token_count) VALUES($1,'prior',21)", UID)
+    await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','older')", UID)
+    entered, cleanup, barrier, release = (asyncio.Event() for _ in range(4))
+    calls = 0
+
+    async def model(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            entered.set()
+            if case == "no-preview":
+                return "unparseable fixture", 7
+            if case == "cancel-during-generation":
+                try:
+                    await asyncio.Future()
+                finally:
+                    cleanup.set()
+                    await release.wait()
+        return '{"title":"Смотритель","purpose":"Музей","prompt":"Спроси номер."}', 7
+
+    monkeypatch.setattr(
+        "app.handlers.ai_core._resolve_ai_request",
+        AsyncMock(return_value=({"api_key": "fixture"}, "gemini-2.5-flash", None)),
+    )
+    monkeypatch.setattr("app.handlers.ai_core._get_ai_response", model)
+    write = AsyncMock(wraps=cb_roles.update_user_chat)
+    monkeypatch.setattr(cb_roles, "update_user_chat", write)
+    real_request = wire.do_request
+    cards = []
+
+    async def telegram_request(url, method, request_data=None, *args, **kwargs):
+        fields = request_data.parameters if request_data else {}
+        result = await real_request(url, method, request_data, *args, **kwargs)
+        if url.endswith("/editMessageText") and any(
+            b.get("callback_data", "").startswith("role_custom_retry:")
+            for row in (fields.get("reply_markup") or {}).get("inline_keyboard", ())
+            for b in row
+        ):
+            cards.append(fields["message_id"])
+            if len(cards) == 2:
+                if case == "pending-notice":
+                    raise TimedOut("fixture, second edit accepted")
+                if case == "pending-edit":
+                    barrier.set()
+                    await release.wait()
+        elif url.endswith("/sendMessage") and fields["text"] == t("role.preview_unconfirmed"):
+            barrier.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(wire, "do_request", telegram_request)
+    pinned = lifecycle._operation_snapshot.set(SettingsSnapshot(1, {}))
+    operation = None
+    try:
+        hub = await send("/roles", cmd=True)
+        await click(issued(hub, "role_create"))
+        await until(lambda: any(k.startswith("role_create_cancel:") for k in wire.keyboards[UID, hub]))
+        await send("Придумай музейного смотрителя.")
+        await until(lambda: bool(cards))
+        retry = issued(cards[0], "role_custom_retry")
+        operation = asyncio.create_task(click(retry))
+        await asyncio.wait_for(entered.wait(), 5)
+        if case == "cancel-during-generation":
+            operation.cancel()
+            await asyncio.wait_for(cleanup.wait(), 5)
+            assert not operation.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(operation, 5)
+            assert state.get_user_state(UID).interaction is None
+        elif case == "no-preview":
+            await asyncio.wait_for(operation, 5)
+            assert any(m["text"] == t("role.generation_failed") for m in wire.out.values())
+        else:
+            await asyncio.wait_for(barrier.wait(), 5)
+            apply = issued(cards[1], "role_custom_apply")
+            await asyncio.wait_for(click(apply), 3)
+            shown = wire.out[UID, cards[1]]["text"]
+            assert "применена" in shown and not release.is_set()
+            assert "устарел" in await click(apply)
+            assert wire.out[UID, cards[1]]["text"] == shown
+        succeeded = case.startswith("pending")
+        assert (calls, len(cards), write.await_count) == (2, 2 if succeeded else 1, int(succeeded))
+        assert await db_conn.fetchval("SELECT system_prompt FROM chats WHERE user_id=$1", UID) == (
+            "Спроси номер." if succeeded else "prior"
+        )
+        assert await db_conn.fetchval("SELECT content FROM active_chat_messages WHERE user_id=$1", UID) == "older"
+        assert await db_conn.fetchval("SELECT count(*) FROM private_data_leases WHERE user_id=$1", UID) == 0
+    finally:
+        release.set()
+        if operation is not None:
+            await asyncio.gather(operation, return_exceptions=True)
+        lifecycle._operation_snapshot.reset(pinned)

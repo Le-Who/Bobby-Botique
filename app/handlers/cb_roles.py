@@ -2,6 +2,7 @@
 Role management callbacks — apply, clear, create, delete, rename, detail, nav, page.
 """
 
+import asyncio
 import logging
 
 import telegram
@@ -199,6 +200,7 @@ async def role_create_cancel_callback(update: Update, context: ContextTypes.DEFA
     await ensure_state_loaded(user_id)
     from app.state import cancel_interaction, get_user_state
 
+    await _settle_role_preview(user_id, query, "role_create_cancel")
     owner = get_user_state(user_id).interaction
     if owner is not None and owner.kind != "role":
         await query.answer("Запрос уже устарел.")
@@ -244,6 +246,22 @@ def _callback_token(query, prefix: str) -> str | None:
     return data.removeprefix(prefix + ":") if data.startswith(prefix + ":") else None
 
 
+async def _settle_role_preview(user_id: int, query, prefix: str) -> None:
+    """A click on this exact card confirms publication before its edit reply arrives."""
+    from app.state import get_user_state
+
+    owner = get_user_state(user_id).interaction
+    if owner is None or owner.role_preview_delivery is None or _callback_token(query, prefix) != owner.token:
+        return
+    delivery = owner.role_preview_delivery
+    message = query.message
+    if (message.chat.id, message.message_id) == (delivery.chat_id, delivery.message_id):
+        delivery.observed = True
+        if not delivery.edit.done():
+            delivery.edit.cancel()
+        await delivery.settled.wait()
+
+
 def _role_preview_owner(user_id: int, query, prefix: str):
     from app.state import begin_interaction, get_user_state
 
@@ -265,6 +283,16 @@ def _role_preview_owner(user_id: int, query, prefix: str):
     return owner
 
 
+async def _answer_role_preview(user_id: int, query, prefix: str) -> bool:
+    if _callback_token(query, prefix) is not None:
+        await _settle_role_preview(user_id, query, prefix)
+        if _role_preview_owner(user_id, query, prefix) is None:
+            await query.answer("Запрос уже устарел. Создайте роль заново.")
+            return False
+    await query.answer()
+    return True
+
+
 async def _use_custom_role(update: Update, *, save: bool) -> None:
     from app.handlers.interaction_work import interaction_current, private_interaction
     from app.state import run_interaction
@@ -276,11 +304,13 @@ async def _use_custom_role(update: Update, *, save: bool) -> None:
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
         return
-    await query.answer()
     prefix = "role_custom_save" if save else "role_custom_apply"
+    if not await _answer_role_preview(user_id, query, prefix):
+        return
     owner = _role_preview_owner(user_id, query, prefix)
     if owner is None:
-        await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
+        if _callback_token(query, prefix) is None:
+            await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
         return
     role = get_generated_role(user_id)
     assert role is not None
@@ -333,7 +363,7 @@ async def role_custom_save_callback(update: Update, context: ContextTypes.DEFAUL
 
 async def role_custom_retry_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from app.handlers.msg_roles import generate_custom_role
-    from app.state import begin_interaction
+    from app.state import begin_interaction, drain_interaction_tasks
 
     query = await editable_callback(update)
     if query is None:
@@ -342,23 +372,59 @@ async def role_custom_retry_callback(update: Update, context: ContextTypes.DEFAU
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
         return
-    await query.answer()
+    prefix = "role_custom_retry"
+    if not await _answer_role_preview(user_id, query, prefix):
+        return
     role = get_generated_role(user_id)
-    if role is not None and _role_preview_owner(user_id, query, "role_custom_retry") is None:
-        await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
+    token = _callback_token(query, prefix)
+    if role is not None and _role_preview_owner(user_id, query, prefix) is None:
+        if token is None:
+            await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
+        return
+    if role is None and token is not None:
         return
     last_prompt = get_last_custom_role_prompt(user_id)
     if not last_prompt:
         await query.edit_message_text("❌ Нет предыдущего запроса для повтора.")
         return
-    if role is None and _callback_token(query, "role_custom_retry") is not None:
-        await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
-        return
     message = query.message
     if not isinstance(message, Message):
         return
-    begin_interaction(user_id, "role")
-    await generate_custom_role(user_id, user_id, last_prompt, message.reply_text, get_chat=get_user_chat)
+    retry_owner = begin_interaction(user_id, "role")
+
+    async def retry(preview_started: asyncio.Event | None = None) -> None:
+        if retry_owner.current():
+            await generate_custom_role(
+                user_id,
+                user_id,
+                last_prompt,
+                message.reply_text,
+                get_chat=get_user_chat,
+                preview_started=preview_started,
+            )
+
+    if token is None:
+        await retry()
+        return
+    publishing = asyncio.Event()
+    work = retry(publishing)
+    task = context.application.create_task(work, update=update)
+
+    def finished(_: asyncio.Task) -> None:
+        work.close()
+        publishing.set()
+
+    task.add_done_callback(finished)
+    try:
+        await publishing.wait()
+    except asyncio.CancelledError:
+        task.cancel()
+        try:
+            await drain_interaction_tasks((task,))
+        finally:
+            if retry_owner.current():
+                clear_custom_role_state(user_id)
+        raise
 
 
 async def role_delete_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

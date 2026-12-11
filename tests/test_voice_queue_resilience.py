@@ -168,26 +168,45 @@ async def test_close_cancels_scrubs_and_rejects_new_work(manager):
 
 
 @pytest.mark.asyncio
-async def test_status_creation_serialized_and_terminal_state_never_regresses(manager):
+async def test_status_creation_serialized_and_terminal_state_never_regresses(manager, monkeypatch):
     instance, owner = manager
     entered, release = asyncio.Event(), asyncio.Event()
-    messages = []
+    waiting, allow_delete = asyncio.Event(), asyncio.Event()
+    delays, messages = [], []
+
+    async def wait_before_delete(seconds):
+        if asyncio.current_task() not in instance._cleanup_tasks:
+            return await asyncio.sleep(seconds)
+        delays.append(seconds)
+        waiting.set()
+        await allow_delete.wait()
+
+    clock = SimpleNamespace(**vars(asyncio))
+    clock.sleep = wait_before_delete
+    monkeypatch.setattr(voice_engine, "asyncio", clock)
 
     async def send(**kwargs):
         messages.append(kwargs)
         entered.set()
         await release.wait()
-        return SimpleNamespace(message_id=len(messages))
+        return SimpleNamespace(message_id=91)
 
-    bot = SimpleNamespace(send_message=send, edit_message_text=AsyncMock())
-    job = voice_engine.VoiceJob("job", 1, 1, 1, "safe", "", None, "key", bot, 1)
+    bot = SimpleNamespace(send_message=send, edit_message_text=AsyncMock(), delete_message=AsyncMock())
+    job = voice_engine.VoiceJob("job", 1, 43, 17, "safe", "", None, "key", bot, 1)
     first = asyncio.create_task(instance._set_status(job, status="done", detail="done"))
     await entered.wait()
     second = asyncio.create_task(instance._set_status(job, status="queued", detail="old"))
     release.set()
-    await asyncio.gather(first, second)
-    assert len(messages) == 1 and job.state.status == "done"
-    await owner.drain(timeout=1)
+    try:
+        await asyncio.gather(first, second)
+        assert len(messages) == 1 and job.state.status == "done"
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        assert delays == [5.0]
+        bot.delete_message.assert_not_awaited()
+    finally:
+        allow_delete.set()
+        assert await owner.drain(timeout=1)
+    bot.delete_message.assert_awaited_once_with(chat_id=43, message_id=91)
 
 
 @pytest.mark.asyncio

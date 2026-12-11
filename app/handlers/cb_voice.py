@@ -333,7 +333,7 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
         if not current or not await _pending_current(pending):
             return
         chat_state = (
-            await get_user_chat(pending["user_id"])
+            await get_user_chat(pending["user_id"], include_history=False)
             if shared_audience(query.message, pending["user_id"]) is None
             else None
         )

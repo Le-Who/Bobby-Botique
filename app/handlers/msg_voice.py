@@ -575,7 +575,7 @@ async def _show_transcript_only(
     if shared_audience(placeholder, user_id) is not None:
         return
     if chat_state is None:
-        chat_state = await get_user_chat(user_id)
+        chat_state = await get_user_chat(user_id, include_history=False)
 
     chat_state.history.append(
         {

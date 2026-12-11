@@ -57,8 +57,8 @@ async def admission(monkeypatch, ownership):
     effects = []
     chats = {uid: SimpleNamespace(history=[], memory_epoch=52) for uid in (11, 22)}
 
-    async def get_chat(uid):
-        effects.append(("chat", uid))
+    async def get_chat(uid, *, include_history=True):
+        effects.append(("chat", uid, include_history))
         return chats[uid]
 
     @asynccontextmanager
@@ -304,6 +304,8 @@ async def test_idle_voice_action_still_admits_once(admission, action):
     else:
         assert sum(effect[0] == expected_effect for effect in admission.effects) == 1
     assert admission.edits or action == "transcribe_only"
+    expected_reads = {"confirm": [True], "deep_search": [True], "transcribe_only": [False]}
+    assert [event[2] for event in admission.effects if event[0] == "chat"] == expected_reads.get(action, [])
     assert len(admission.chats[11].history) == (1 if action == "deep_search" else 0)
 
 

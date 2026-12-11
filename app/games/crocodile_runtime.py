@@ -257,30 +257,60 @@ async def set_runtime_hints(game_id: str, hints: list[str]) -> None:
         logger.debug("Runtime hints write failed game=%s: %s", game_id, exc)
 
 
-async def get_runtime_history(game_id: str) -> list[dict]:
-    local = _local_history.get(game_id)
-    if local:
-        return [dict(item) for item in local]
+class GameCheckpointUnavailable(RuntimeError):
+    """The spectator must reconnect rather than accept a partial snapshot."""
 
-    if redis_client:
-        try:
-            raw_items = await redis_client.lrange(_history_key(game_id), 0, -1)  # type: ignore[misc]
-            if raw_items:
-                history: list[dict] = []
-                for raw in raw_items:
-                    text = _decode_text(raw)
-                    if not text:
-                        continue
-                    item = json.loads(text)
-                    if isinstance(item, dict):
-                        history.append(item)
-                if history:
-                    _local_history[game_id] = history
-                    return [dict(item) for item in history]
-        except Exception as exc:
-            logger.debug("Runtime history read failed game=%s: %s", game_id, exc)
 
+async def get_runtime_history(game_id: str, *, authoritative: bool = False) -> list[dict]:
+    local = _local_history.get(game_id, [])
+    if (local and not authoritative) or not redis_client:
+        return [dict(item) for item in local[-_HISTORY_LIMIT:]]
+
+    try:
+        raw_items = await redis_client.lrange(_history_key(game_id), -_HISTORY_LIMIT, -1)  # type: ignore[misc]
+        history: list[dict] = []
+        for raw in raw_items:
+            text = _decode_text(raw)
+            item = json.loads(text) if text else None
+            if authoritative and (
+                not isinstance(item, dict)
+                or not isinstance(item.get("word"), str)
+                or ("seq" in item and type(item["seq"]) is not int)
+            ):
+                raise ValueError("invalid history item")
+            if isinstance(item, dict):
+                history.append(item)
+        if authoritative:
+            if history and game_id not in _local_history:
+                _local_history[game_id] = [dict(item) for item in history]
+            return history
+        if history:
+            _local_history[game_id] = history
+            return [dict(item) for item in history]
+    except Exception as exc:
+        if authoritative:
+            raise GameCheckpointUnavailable("history unavailable") from exc
+        logger.debug("Runtime history read failed game=%s: %s", game_id, exc)
     return [dict(item) for item in _local_history.get(game_id, [])]
+
+
+async def spectator_checkpoint(game_id: str, attempts: list[str]) -> tuple[list[dict], int]:
+    """Read one bounded snapshot after subscribing; never present a stale Redis replica."""
+    from app.games.crocodile import get_game_history
+
+    history = await get_runtime_history(game_id, authoritative=True)
+    if not redis_client and not history and attempts:
+        legacy = get_game_history(game_id)[-_HISTORY_LIMIT:]
+        if [row.get("word") for row in legacy] == attempts[-_HISTORY_LIMIT:]:
+            history = [dict(row) for row in legacy]
+    if len(history) < min(len(attempts), _HISTORY_LIMIT):
+        raise GameCheckpointUnavailable("incomplete history")
+    count = max(len(attempts), len(history))
+    if history:
+        ordinal = history[-1].get("attempts")
+        if type(ordinal) is int:
+            count = max(count, ordinal)
+    return history, count
 
 
 async def get_runtime_replay(game_id: str, *, after_seq: int = 0) -> list[dict]:
@@ -505,13 +535,35 @@ class GameEventSubscription:
                 pass
 
 
-async def open_game_event_subscription(game_id: str, subscriber_id: str) -> GameEventSubscription:
+async def open_game_event_subscription(
+    game_id: str, subscriber_id: str, *, confirmed: bool = False
+) -> GameEventSubscription:
     if redis_client:
+        pubsub = None
+        channel = _events_channel(game_id)
         try:
             pubsub = redis_client.pubsub()
-            await pubsub.subscribe(_events_channel(game_id))
+            await pubsub.subscribe(channel)
+            if confirmed:
+                async with asyncio.timeout(3):
+                    while True:
+                        message = await pubsub.get_message(ignore_subscribe_messages=False, timeout=None)
+                        if message is None:
+                            continue
+                        if message.get("type") != "subscribe" or _decode_text(message.get("channel")) != channel:
+                            raise GameCheckpointUnavailable("subscription not acknowledged")
+                        break
             return GameEventSubscription(game_id=game_id, subscriber_id=subscriber_id, pubsub=pubsub)
-        except Exception as exc:
+        except BaseException as exc:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    pass
+            if not isinstance(exc, Exception):
+                raise
+            if confirmed:
+                raise GameCheckpointUnavailable("subscription unavailable") from exc
             logger.warning("Runtime pubsub subscribe failed game=%s: %s", game_id, exc)
 
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)  # type: ignore[type-arg]

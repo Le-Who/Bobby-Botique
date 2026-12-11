@@ -46,9 +46,10 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
     )
     orig, reads, selected = msg_voice.get_user_chat, [], []
 
-    async def observe(uid):
-        reads.append(uid)
-        return await orig(uid)
+    async def observe(uid, *, include_history=True):
+        snapshot = await orig(uid, include_history=include_history)
+        reads.append((uid, include_history, len(snapshot.history)))
+        return snapshot
 
     monkeypatch.setattr(msg_voice, "get_user_chat", observe)
     monkeypatch.setattr(cb_voice, "get_user_chat", observe)
@@ -134,7 +135,8 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
                 }
             finally:
                 await app.stop()
-        assert reads == ([OWNER] if private else [])
+        personal_reads = [(OWNER, True, 1)] if mode == "auto" else [(OWNER, False, 0)]
+        assert reads == (personal_reads if private else [])
         rows = [
             r[0]
             for r in await db_conn.fetch("SELECT content FROM active_chat_messages WHERE user_id=$1 ORDER BY id", OWNER)

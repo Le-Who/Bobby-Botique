@@ -4,9 +4,11 @@ Extracted from messages.py to isolate the text-input state machines
 for role creation (AI-generated and manual) and conversation renaming.
 """
 
+import asyncio
 import logging
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from app.errors import is_error_message
@@ -343,13 +345,14 @@ async def generate_custom_role(
     reply_text,
     *,
     get_chat=get_user_chat,
+    preview_started: asyncio.Event | None = None,
 ) -> None:
     """Generate and publish one owned preview; retry uses the same boundary."""
     from app.config import settings
     from app.handlers.ai_core import _get_ai_response, _resolve_ai_request
     from app.handlers.interaction_work import interaction_current, private_interaction, reject_busy_interaction
     from app.process_policies import execute_text_process, resolve_process
-    from app.state import begin_interaction, get_user_state, run_interaction
+    from app.state import RolePreviewDelivery, begin_interaction, get_user_state, run_interaction
 
     state = get_user_state(user_id)
     if await reject_busy_interaction(user_id, reply_text):
@@ -361,11 +364,14 @@ async def generate_custom_role(
     if owner is None or owner.kind != "role" or owner.phase == "preview":
         owner = begin_interaction(user_id, "role")
     state.generating_custom_role = True
+    delivery: RolePreviewDelivery | None = None
+    unconfirmed = False
 
     async def generate() -> None:
+        nonlocal delivery, unconfirmed
         progress_msg = None
         try:
-            chat_state = await get_chat(user_id)
+            chat_state = await get_chat(user_id, include_history=False)
             async with private_interaction(owner, chat_state) as allowed:
                 if not allowed:
                     if owner.current():
@@ -446,9 +452,28 @@ async def generate_custom_role(
                     [InlineKeyboardButton(t("btn.cancel"), callback_data=f"role_create_cancel:{owner.token}")],
                 ]
                 formatted_text, parse_mode = TelegramFormatter.format_text(preview)
-                await progress_msg.edit_text(
-                    formatted_text, parse_mode=parse_mode, reply_markup=InlineKeyboardMarkup(kb_rows)
+                delivery = RolePreviewDelivery(
+                    chat_id,
+                    progress_msg.message_id,
+                    asyncio.create_task(
+                        progress_msg.edit_text(
+                            formatted_text, parse_mode=parse_mode, reply_markup=InlineKeyboardMarkup(kb_rows)
+                        )
+                    ),
                 )
+                owner.role_preview_delivery = delivery
+                if preview_started is not None:
+                    preview_started.set()
+                try:
+                    await delivery.edit
+                except asyncio.CancelledError:
+                    if not delivery.observed or not owner.current():
+                        raise
+                except BadRequest:
+                    raise
+                except NetworkError as exc:
+                    unconfirmed = True
+                    logging.warning("Role preview delivery unconfirmed: %s", type(exc).__name__)
                 if not await interaction_current(owner):
                     return
                 set_last_custom_role_prompt(user_id, message_text)
@@ -470,7 +495,28 @@ async def generate_custom_role(
                 except Exception:
                     pass
 
-    await run_interaction(owner, generate)
+    try:
+        try:
+            await run_interaction(owner, generate)
+        finally:
+            if delivery is not None:
+                delivery.settled.set()
+        if (
+            unconfirmed
+            and delivery is not None
+            and await interaction_current(owner)
+            and not delivery.observed
+            and owner.phase == "preview"
+        ):
+            try:
+                notice = await reply_text(t("role.preview_unconfirmed"))
+                if delivery.observed or not owner.current():
+                    await notice.delete()
+            except Exception as exc:
+                logging.warning("Role preview notice unconfirmed: %s", type(exc).__name__)
+    finally:
+        if delivery is not None and owner.role_preview_delivery is delivery:
+            owner.role_preview_delivery = None
 
 
 async def handle_custom_role_generation(
