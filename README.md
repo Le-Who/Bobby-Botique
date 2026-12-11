@@ -777,6 +777,7 @@ Any functional regression, schema/type error from a provider, unexplained error-
 - **Public command catalog** (the same catalog powers Telegram's menu and `/help`):
   - **Start and chat:** `/start`, `/help`, `/newchat`.
   - **Personalization:** `/model`, `/roles`, `/setprompt`, `/thinking`, `/settings`.
+    With no arguments, `/setprompt` shows your saved instruction. If it is too long for one message or contains control characters such as tabs, run the command in your private chat with the bot to receive the exact text as a UTF-8 file.
   - **Search and briefings:** `/res` toggles web search; `/subscribe` and `/unsubscribe` manage the daily intelligence briefing checked by the hourly scheduler.
   - **Documents, images, and voice:** `/documents`, `/draw`, `/live`. Image-generation aliases `/img`, `/image`, and `/generate` remain accepted but are not duplicated in the public menu.
   - **Conversation history:** `/save`, `/conversations`, `/switch`, `/rename`, `/delete`, `/export`, `/stats`.

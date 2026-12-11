@@ -6,8 +6,11 @@ Conversation commands: see cmd_conversations.py
 
 import logging
 import os
+import re
+from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
+from telegram.constants import MessageLimit
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -43,6 +46,7 @@ from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
 from app.utils.json_compat import json
+from app.utils.text_format import fits_telegram_html
 
 register_controlled_text(
     "trivia.explain",
@@ -227,6 +231,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     logging.info("Help command completed successfully for user %s", user_id)
 
 
+_PROMPT_CHARS_NORMALIZED_BY_TELEGRAM = re.compile(
+    r"[\x00-\x09\x0b-\x1f\u030a\u0333\u033f\u2028-\u202e]|[\u200e\u200f]{2}"
+)
+
+
 @authorized_only
 async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None or update.effective_user is None:
@@ -237,17 +246,28 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if not confirmed:
             await update.message.reply_text("Не удалось загрузить текущую инструкцию. Попробуйте ещё раз.")
             return
-        prompt_display = f"`{current_prompt}`" if current_prompt else "_(не задана, используется стандартная)_"
-
         help_text = (
-            f"⚙️ **Текущая системная инструкция:**\n{prompt_display}\n\n"
-            "📝 **Как изменить:**\n"
-            "`/setprompt Вы - опытный программист Python...`\n\n"
-            "🧹 **Как сбросить:**\n"
-            "`/setprompt clear`"
+            "📝 <b>Как изменить:</b>\n<code>/setprompt Вы - опытный программист Python...</code>\n\n"
+            "🧹 <b>Как сбросить:</b>\n<code>/setprompt clear</code>"
         )
-        formatted_text, parse_mode = TelegramFormatter.format_text(help_text)
-        await update.message.reply_text(formatted_text, parse_mode=parse_mode)
+        prompt = current_prompt or ""
+        if len(prompt) <= MessageLimit.MAX_TEXT_LENGTH and not _PROMPT_CHARS_NORMALIZED_BY_TELEGRAM.search(prompt):
+            display = f"<code>{escape(prompt)}</code>" if prompt else "<i>(не задана, используется стандартная)</i>"
+            preview = f"⚙️ <b>Текущая системная инструкция:</b>\n{display}\n\n{help_text}"
+            if fits_telegram_html(preview, len(preview)):
+                await update.message.reply_text(preview, parse_mode="HTML")
+                return
+        if update.message.chat.type == "private" and update.message.chat_id == user_id:
+            await update.message.reply_document(
+                document=prompt.encode("utf-8"),
+                filename="system_prompt.txt",
+                caption=f"📄 Текущая системная инструкция в файле.\n\n{help_text}",
+                parse_mode="HTML",
+            )
+        else:
+            await update.message.reply_text(
+                "Отправьте /setprompt в личном чате с ботом, чтобы получить инструкцию целиком."
+            )
         return
 
     if _is_user_busy(user_id):
