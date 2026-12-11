@@ -346,6 +346,7 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
             pending["user_id"],
             pending.get("voice_bytes", b""),
             type("FakeVoice", (), {"file_unique_id": pending.get("file_unique_id")})(),
+            memory_epoch=pending["memory_epoch"],
             chat_state=chat_state,
             ltm_epoch=pending.get("ltm_epoch"),
         )

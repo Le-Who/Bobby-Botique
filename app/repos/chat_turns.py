@@ -99,6 +99,15 @@ async def save_chat_turn(
     return receipt
 
 
+@timed_operation("append_voice_transcript")
+async def append_voice_transcript(user_id: int, chat: ChatState, *, expected_epoch: int, content: str) -> TurnWrite:
+    """Append one DM transcript only to the generation captured before ASR."""
+    if chat._metadata_origin != (user_id, expected_epoch):
+        return "stale"
+    receipt, _ = await _write_turn(user_id, chat, expected_epoch, ["user"], [content])
+    return receipt
+
+
 @timed_operation("append_photo_turn")
 async def append_photo_turn(origin: PhotoAppendOrigin, *, expected_epoch: int, prompt: str, answer: str) -> TurnWrite:
     if origin.observed_epoch is not None and origin.observed_epoch != expected_epoch:

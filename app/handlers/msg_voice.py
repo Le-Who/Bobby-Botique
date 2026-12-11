@@ -26,6 +26,7 @@ from telegram.ext import ContextTypes
 from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import detect_language, t
 from app.observability.content import content_fields
+from app.repos.chat_turns import append_voice_transcript
 from app.repos.chats import get_user_chat, update_user_chat
 from app.repos.memory_autosave import submit_memory_task
 from app.utils.metrics_middleware import mark_operation_failed
@@ -126,7 +127,7 @@ async def _process_voice_pipeline_leased_impl(
     voice,
     lang: str,
     *,
-    memory_epoch: int | None = None,
+    memory_epoch: int,
     ltm_epoch: int | None = None,
 ) -> None:
     """Core voice pipeline: download → transcribe → show UI / auto-route."""
@@ -195,6 +196,7 @@ async def _process_voice_pipeline_leased_impl(
             user_id,
             voice_bytes,
             voice,
+            memory_epoch=memory_epoch,
             ltm_epoch=ltm_epoch,
         )
     else:
@@ -559,6 +561,7 @@ async def _show_transcript_only(
     voice_bytes: bytes,
     voice,
     *,
+    memory_epoch: int,
     chat_state=None,
     ltm_epoch: int | None = None,
 ) -> None:
@@ -577,13 +580,11 @@ async def _show_transcript_only(
     if chat_state is None:
         chat_state = await get_user_chat(user_id, include_history=False)
 
-    chat_state.history.append(
-        {
-            "role": "user",
-            "parts": [f"{t('voice.history_marker', lang)}\n{transcript}"],
-        }
+    if chat_state is None:
+        return
+    await append_voice_transcript(
+        user_id, chat_state, expected_epoch=memory_epoch, content=f"{t('voice.history_marker', lang)}\n{transcript}"
     )
-    await update_user_chat(user_id, chat_state)
 
     _queue_voice_memory(user_id, voice_bytes, voice, ltm_epoch)
 

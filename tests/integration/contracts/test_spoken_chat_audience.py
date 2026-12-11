@@ -12,6 +12,7 @@ from app import state
 from app.database import db_manager
 from app.handlers import ai_chat, callbacks, cb_voice, messages, msg_voice
 from app.middleware import dedup
+from app.repos.chats import replace_context_summary
 from app.utils import multimodal_processor
 from tests.integration.contracts.test_group_regular_context import BOT, Wire, until
 from tests.integration.contracts.test_group_regular_context import only_local_transports as only_local_transports
@@ -49,6 +50,10 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
     async def observe(uid, *, include_history=True):
         snapshot = await orig(uid, include_history=include_history)
         reads.append((uid, include_history, len(snapshot.history)))
+        if not include_history:
+            assert await replace_context_summary(
+                uid, expected_summary=None, new_summary="Уточнённый маршрут", expected_epoch=snapshot.memory_epoch
+            )
         return snapshot
 
     monkeypatch.setattr(msg_voice, "get_user_chat", observe)
@@ -154,6 +159,10 @@ async def test_spoken_turn_keeps_its_origin(db_conn, monkeypatch, mode, private,
         assert len(rows) == 1 + int(private and mode != "auto")
         if len(rows) > 1:
             assert QUESTION in rows[-1]
+            assert (
+                await db_conn.fetchval("SELECT context_summary FROM chats WHERE user_id=$1", OWNER)
+                == "Уточнённый маршрут"
+            )
     finally:
         state.purge_user_runtime_state(OWNER)
         dedup.clear_user_dedup(OWNER)

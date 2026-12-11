@@ -233,8 +233,10 @@ def _chat_from_row(user_id: int, row, *, include_history: bool) -> ChatState:
     if include_history:
         chat_state._history_owner_id = user_id
         chat_state._history_tail_id = row_dict.get("tail_id")
-        chat_state._default_model_pending = not has_chat or not row_dict.get("model")
-        chat_state._legacy_chat_origin = not has_chat
+    elif row_dict.get("memory_epoch") is not None:
+        chat_state._metadata_origin = (user_id, row_dict["memory_epoch"])
+    chat_state._default_model_pending = not has_chat or not row_dict.get("model")
+    chat_state._legacy_chat_origin = not has_chat
 
     return chat_state
 

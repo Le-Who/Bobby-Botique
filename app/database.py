@@ -4,7 +4,7 @@ import hashlib
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
@@ -49,6 +49,7 @@ class ChatState:
     _history_tail_id: int | None = None
     _default_model_pending: bool = False
     _legacy_chat_origin: bool = False
+    _metadata_origin: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
 
 class DatabaseManager:
