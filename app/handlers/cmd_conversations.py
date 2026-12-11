@@ -1,6 +1,6 @@
 """Conversation management commands: save, list, switch, rename, delete."""
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.ext import ContextTypes
 
 from app.handlers import menus
@@ -72,8 +72,15 @@ async def switch_conversation_command(update: Update, context: ContextTypes.DEFA
     success = await switch_to_conversation(user_id, conv_id)
 
     if success:
+        from app.handlers.tarot_chat import leave_tarot_for_chat, owns_tarot_chat
+
+        left_tarot = owns_tarot_chat(message.chat, user_id) and await leave_tarot_for_chat(user_id, None)
         await role_conv_metrics.record_conversation_switched()
-        await message.reply_text(f"✅ Переключились на беседу {conv_id}")
+        confirmation = f"✅ Переключились на беседу {conv_id}"
+        if left_tarot:
+            await message.reply_text(confirmation, reply_markup=ReplyKeyboardRemove())
+        else:
+            await message.reply_text(confirmation)
     else:
         await message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
 

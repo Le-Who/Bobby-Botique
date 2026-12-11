@@ -844,6 +844,8 @@ a live web connection alone does not mean Telegram processing is ready.
   an ordinary request, including the first message after state restoration.
   A successful model selection, `/newchat`, normal `/start`, or the new-chat/
   new-topic buttons end the Tarot session and remove its reply keyboard.
+  Restoring a saved conversation in your private chat, with `/switch <ID>` or
+  its menu button, also returns the next message to that conversation.
 - `?` requests quick search; `??` requests bounded agentic research.
 - Enable inline mode in BotFather and use the deployed bot's username. Deferred
   AI answers also require chosen-result feedback; immediate compatibility results

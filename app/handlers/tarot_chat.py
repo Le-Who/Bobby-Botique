@@ -109,24 +109,25 @@ async def _finish_tarot_session(update: Update, user_id: int) -> None:
 
 async def leave_tarot_for_chat(
     user_id: int, message: MaybeInaccessibleMessage | None, *, input_intent: object | None = None
-) -> None:
-    """End a persisted Tarot session when an ordinary-chat action succeeds."""
+) -> bool:
+    """Return whether the ordinary-chat transition ended a persisted Tarot session."""
     await ensure_state_loaded(user_id)
     from app.state import get_user_state
 
     if input_intent is not None and get_user_state(user_id).text_input_intent is not input_intent:
-        return
+        return False
     if not is_in_tarot_mode(user_id) and get_tarot_session(user_id) is None:
-        return
+        return False
     from app.state import cancel_interaction
 
     clear_tarot_session(user_id)
     await cancel_interaction(user_id, input_intent=input_intent)
     if input_intent is not None and get_user_state(user_id).text_input_intent is not input_intent:
-        return
+        return False
     reply_text = getattr(message, "reply_text", None)
     if reply_text is not None:
         await reply_text("Сеанс Таро завершен. Возвращаюсь в обычный режим.", reply_markup=ReplyKeyboardRemove())
+    return True
 
 
 async def _send_idle_route_choice(message: Message, user_id: int, session: dict, text: str) -> None:

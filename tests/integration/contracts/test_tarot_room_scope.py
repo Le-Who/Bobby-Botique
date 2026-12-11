@@ -43,8 +43,8 @@ def _room_app(wire=None):
         nonlocal seq
         seq += 1
         msg = {"message_id": seq, "date": 1, "from": user, "chat": {"id": chat_id, "type": chat_type}, "text": text}
-        if text == "/tarot":
-            msg["entities"] = [{"type": "bot_command", "offset": 0, "length": 6}]
+        if text.startswith("/") and not call:
+            msg["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
         if chat_type == "supergroup":
             msg.update(message_thread_id=12, is_topic_message=True)
         env = (
