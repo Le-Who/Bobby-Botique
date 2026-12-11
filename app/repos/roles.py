@@ -93,6 +93,48 @@ async def delete_custom_role(role_id: int, user_id: int) -> None:
     await db.db_query("DELETE FROM user_roles WHERE id = $1 AND user_id = $2", (role_id, user_id))
 
 
+async def delete_telegram_role(role_id: int, user_id: int) -> bool:
+    """Remove an owned role, clearing only the instruction the Telegram menu still marks active."""
+    from app.prompt_registry import DEFAULT_ROLES
+    from app.repos.users import is_admin
+
+    if not db.db_manager.is_connected:
+        await db.reconnect_database()
+    async with db.db_manager.pool.acquire() as conn, conn.transaction():
+        await db.set_user_context(user_id, False, conn=conn)
+        # set_chat_role uses the same lock before resolving a stored role.
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+        removed = await conn.fetchrow(
+            """DELETE FROM public.user_roles r USING public.users u
+               WHERE r.user_id=$1 AND r.id=$2 AND u.user_id=r.user_id AND (u.is_authorized=1 OR $3::boolean)
+               RETURNING r.prompt,r.created_at""",
+            user_id,
+            role_id,
+            is_admin(user_id),
+        )
+        if (
+            removed
+            and (prompt := removed["prompt"])
+            and not any(meta.get("prompt") == prompt for meta in DEFAULT_ROLES.values())
+        ):
+            # A matching built-in wins above; among custom copies the menu highlights newest date, then ID.
+            # Include the just-deleted option in this ranking; do not clear another role or a newer instruction.
+            await conn.execute(
+                """UPDATE public.chats SET system_prompt=NULL
+                   WHERE user_id=$1 AND token_count IS NOT NULL AND NOT private_data_blocked AND system_prompt=$2
+                   AND $3::integer=(SELECT id FROM (
+                       SELECT id,created_at FROM public.user_roles WHERE user_id=$1 AND prompt=$2
+                       UNION ALL SELECT $3::integer,$4::timestamptz
+                   ) AS choices ORDER BY created_at DESC,id DESC LIMIT 1)""",
+                user_id,
+                prompt,
+                role_id,
+                removed["created_at"],
+            )
+        await db.clear_user_context(conn=conn, raise_on_error=True)
+    return removed is not None
+
+
 async def rename_custom_role(role_id: int, user_id: int, new_title: str) -> bool:
     """Return whether the caller's existing role accepted the new title."""
     rows = await db.db_query(

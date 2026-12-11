@@ -2,7 +2,6 @@
 Role management callbacks — apply, clear, create, delete, rename, detail, nav, page.
 """
 
-import asyncio
 import logging
 
 import telegram
@@ -27,8 +26,7 @@ from app.repos.chats import get_chat_settings, get_user_chat, set_chat_role, upd
 from app.repos.conversations import get_role_data
 from app.repos.roles import (
     create_custom_role,
-    delete_custom_role,
-    get_custom_role_prompt,
+    delete_telegram_role,
     get_user_custom_roles,
 )
 from app.repos.users import is_authorized as _is_authorized
@@ -414,25 +412,19 @@ async def role_delete_confirm_callback(update: Update, context: ContextTypes.DEF
         await query.answer("❌ Ошибка удаления роли")
         return
     try:
-        chat_state, role_prompt = await asyncio.gather(get_user_chat(user_id), get_custom_role_prompt(role_id, user_id))
+        removed = await delete_telegram_role(role_id, user_id)
+    except Exception as exc:
+        logging.warning("Could not confirm Telegram role deletion: %s", type(exc).__name__)
+        await query.answer("Не удалось подтвердить удаление. Откройте список ролей и проверьте.")
+        return
 
-        await delete_custom_role(role_id, user_id)
-
-        if role_prompt and chat_state.system_prompt == role_prompt:
-            chat_state.system_prompt = None
-            await update_user_chat(user_id, chat_state)
-
-        text, parse_mode, reply_markup = await menus.get_roles_menu_content(
-            user_id, chat_state, view_mode="my_roles", page=0
-        )
-
+    try:
+        text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="my_roles")
         await _edit_role_menu(query, text, parse_mode, reply_markup)
-
-        await query.answer("🗑️ Роль удалена.")
-
-    except Exception as e:
-        logging.error("Error deleting role: %s", e, exc_info=True)
-        await query.answer("❌ Ошибка удаления роли")
+    except Exception as exc:
+        # A failed redraw cannot undo or invalidate the committed deletion.
+        logging.warning("Could not refresh Telegram role list: %s", type(exc).__name__)
+    await query.answer("🗑️ Роль удалена." if removed else "Роль уже удалена или недоступна.")
 
 
 async def role_detail_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
