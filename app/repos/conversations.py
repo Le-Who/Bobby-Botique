@@ -186,34 +186,25 @@ async def save_conversation(
         return None
 
 
-async def get_user_conversations(user_id: int, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
+async def get_user_conversations(
+    user_id: int, limit: int = 10, offset: int = 0, *, headers_only: bool = False
+) -> list[dict[str, Any]]:
+    details = "" if headers_only else "c.role_type, c.role_id, c.summary,"
+    page_order = "c.created_at DESC, c.id DESC" if headers_only else "c.created_at DESC"
     try:
         async with _owned_chat(user_id) as conn:
-            result = await db_query(
-                """SELECT c.id, c.title, c.role_type, c.role_id, c.summary, c.token_budget, c.created_at,
-                          r.title as role_title, COALESCE(ur.title, c.role_snapshot->>'title') as user_role_title
+            return await db_query(
+                f"""SELECT c.id, c.title, {details} c.token_budget, c.created_at,
+                          COALESCE(NULLIF(r.title, ''), ur.title, c.role_snapshot->>'title') AS role_title
                    FROM public.conversations c
                    LEFT JOIN roles r ON c.role_type = 'role' AND c.role_id = r.id
                    LEFT JOIN user_roles ur ON c.role_type = 'user_role' AND c.role_id = ur.id AND ur.user_id=c.user_id
                    WHERE c.user_id = $1
-                   ORDER BY c.created_at DESC
+                   ORDER BY {page_order}
                    LIMIT $2 OFFSET $3""",
                 (user_id, limit, offset),
                 conn=conn,
             )
-        return [
-            {
-                "id": row["id"],
-                "title": row["title"],
-                "role_type": row["role_type"],
-                "role_id": row["role_id"],
-                "summary": row["summary"],
-                "token_budget": row["token_budget"],
-                "created_at": row["created_at"],
-                "role_title": row["role_title"] or row["user_role_title"],
-            }
-            for row in result
-        ]
     except asyncpg.PostgresError, asyncpg.InterfaceError:
         return []
 

@@ -698,12 +698,9 @@ async def get_conversations_menu_content(user_id, page=1):
     limit = 5
     offset = (page - 1) * limit
 
-    if 0 <= offset <= 2**63 - 1:
-        conversations, total_count = await asyncio.gather(
-            get_user_conversations(user_id, limit, offset), get_conversation_count(user_id)
-        )
-    else:
-        conversations, total_count = [], 0
+    conversations = (
+        await get_user_conversations(user_id, limit + 1, offset, headers_only=True) if 0 <= offset <= 2**63 - 1 else []
+    )
 
     if not conversations:
         empty_text = (
@@ -718,7 +715,7 @@ async def get_conversations_menu_content(user_id, page=1):
 
     parts = [f"📝 *Сохранённые беседы* (страница {page})\n\n"]
 
-    for conv in conversations:
+    for conv in conversations[:limit]:
         role_info = f" | {conv['role_title']}" if conv["role_title"] else ""
         created = conv["created_at"].strftime("%d.%m.%Y %H:%M") if conv["created_at"] else "Неизвестно"
         parts.append(
@@ -730,7 +727,7 @@ async def get_conversations_menu_content(user_id, page=1):
     nav_row = []
     if page > 1:
         nav_row.append(InlineKeyboardButton("⬅️ Предыдущая", callback_data=f"conv_page:{page - 1}"))
-    if len(conversations) == limit and offset + limit < total_count:
+    if len(conversations) > limit:
         nav_row.append(InlineKeyboardButton("➡️ Следующая", callback_data=f"conv_page:{page + 1}"))
 
     if nav_row:

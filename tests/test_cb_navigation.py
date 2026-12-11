@@ -359,10 +359,9 @@ async def test_conversation_page_preserves_postgres_offset_boundary(monkeypatch,
     assert "Сохранённые беседы" in bot.edit_message_text.await_args.kwargs["text"]
     if overflow:
         conversations.assert_not_awaited()
-        count.assert_not_awaited()
     else:
-        conversations.assert_awaited_once_with(42, 5, (last_page - 1) * 5)
-        count.assert_awaited_once_with(42)
+        conversations.assert_awaited_once_with(42, 6, (last_page - 1) * 5, headers_only=True)
+    count.assert_not_awaited()
 
 
 class TestExports:
