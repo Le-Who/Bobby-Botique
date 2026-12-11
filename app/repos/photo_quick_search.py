@@ -38,7 +38,6 @@ async def get_photo_quick_search_input(user_id: int) -> PhotoQuickSearchInput | 
             row = rows[0]
             epoch = row["memory_epoch"]
             if epoch is None:
-                # Do not adopt an existing generation created after observing this account without a chat.
                 epoch = await conn.fetchval(
                     """INSERT INTO public.chats(user_id) VALUES($1)
                        ON CONFLICT(user_id) DO NOTHING RETURNING memory_epoch""",
@@ -48,7 +47,6 @@ async def get_photo_quick_search_input(user_id: int) -> PhotoQuickSearchInput | 
                     return None
         finally:
             await clear_user_context(conn=conn, raise_on_error=True)
-    # Old/missing chats have no visible role, branch, or model override. Epoch zero is still a real generation.
     legacy = row["legacy"]
     return PhotoQuickSearchInput(
         user_id,

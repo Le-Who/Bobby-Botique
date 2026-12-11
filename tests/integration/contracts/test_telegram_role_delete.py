@@ -164,7 +164,6 @@ async def test_telegram_role_delete_owns_only_the_visible_current_role(
             assert await click(mid, f"role_delete_cancel:{selected}") is None
         else:
             if case == "new-prompt":
-                # Current owner commits a replacement while the actual delete is queued on this chat tuple.
                 async with db_manager.pool.acquire() as peer:
                     async with peer.transaction():
                         await set_user_context(uid, False, conn=peer)

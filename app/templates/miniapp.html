@@ -1202,7 +1202,6 @@ function renderVoices(v) {
   });
 }
 
-// A missing catalog is different from a confirmed empty one: do not reset a saved voice.
 function renderSettingsCatalog(kind, data, retry) {
   const roles = kind === 'roles';
   const list = document.getElementById(roles ? 's-roles-wrap' : 'settings-voices-list');
@@ -1233,7 +1232,6 @@ async function loadSettings(useCache = true) {
   const catalogs = {};
   const current = () => generation === settingsLoadGeneration;
   function storeComplete() {
-    // A newer acknowledged write is not part of this snapshot.
     if (!confirmed || !catalogs.roles || !catalogs.voices || savesAtDisplay !== settingsSaves) return;
     try { tg.CloudStorage?.setItem('gemaibot_settings_cache',
       JSON.stringify({d:confirmed, r:catalogs.roles, v:catalogs.voices})); } catch {}

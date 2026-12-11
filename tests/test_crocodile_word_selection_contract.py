@@ -54,7 +54,6 @@ def test_rotation_uses_lemma_or_raw_and_wraps_after_the_chosen_position(monkeypa
 
 
 def test_rotation_preserves_raw_bank_membership_even_for_equal_serializations(monkeypatch):
-    # The historical digest joins words with this delimiter; a persisted raw word can contain it.
     monkeypatch.setattr(bank.random, "shuffle", lambda _: None)
     assert bank._pick_rotating_word("x", ["a", "b", "c"]) == "a"
     assert bank._pick_rotating_word("x", ["a\x1fb", "c"]) == "c"

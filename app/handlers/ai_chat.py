@@ -902,7 +902,6 @@ async def _complete_regular_chat_response(
                 dropped=assembled.messages_dropped,
             )
         except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
-            # Telegram confirmed this answer; a missing DB receipt does not prove rollback.
             mark_operation_failed()
             emit("chat.history_save_unconfirmed", level="warning", error_type=type(exc).__name__)
             return

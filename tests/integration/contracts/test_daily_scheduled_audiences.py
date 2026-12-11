@@ -77,9 +77,6 @@ async def test_due_game_jobs_remain_idempotent_and_local(contract_pool, monkeypa
         ),
     )
 
-    # 1–3 explicitly select each game; 4 inherits the admin default. 5 is at 13:00
-    # local for discovery. 6 is not at 13:00, 7 is not due until 14:00, 8 was
-    # delivered earlier this local day, 9 was sent this absolute puzzle date.
     rows = [(i + 1, True, "UTC", 13, game, None, None) for i, game in enumerate(GAMES)] + [
         (4, True, "UTC", 13, None, None, None),
         (5, False, "UTC", 13, None, None, None),

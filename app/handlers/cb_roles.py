@@ -522,7 +522,6 @@ async def role_delete_confirm_callback(update: Update, context: ContextTypes.DEF
         text, parse_mode, reply_markup = await menus.get_roles_menu_content(user_id, view_mode="my_roles")
         await _edit_role_menu(query, text, parse_mode, reply_markup)
     except Exception as exc:
-        # A failed redraw cannot undo or invalidate the committed deletion.
         logging.warning("Could not refresh Telegram role list: %s", type(exc).__name__)
     await query.answer("🗑️ Роль удалена." if removed else "Роль уже удалена или недоступна.")
 
@@ -983,7 +982,6 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
         return
     await query.answer()
     if state.interaction is not owner or (owner is not None and owner.task is not None):
-        # Cancellation, replacement or another confirmed click won while Telegram acknowledged this button.
         return
     title = get_manual_role_title(user_id)
     prompt_text = get_manual_role_prompt(user_id)
@@ -997,7 +995,6 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
         try:
             await _edit_role_menu(query, text, parse_mode, reply_markup)
         except telegram.error.BadRequest:
-            # Only an explicitly rejected edit warrants a second delivery, never a second database write.
             if state.interaction is None and isinstance(message := query.message, Message):
                 await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup, do_quote=False)
 
@@ -1016,7 +1013,6 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
                 saved = await save_telegram_manual_role(user_id, title, prompt_text, expected_epoch=owner.epoch)
                 visible = await interaction_current(owner)
                 if owner.current():
-                    # This exact preview cannot be replayed, even if the confirmation card fails to render.
                     clear_manual_role_state(user_id)
                 if not visible:
                     return

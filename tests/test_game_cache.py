@@ -366,7 +366,7 @@ async def test_cache_snapshot_replaces_only_its_own_file_and_recovers_from_failu
                 held.append(attr)
         snapshots.append((source, destination, source.read_bytes(), target.read_bytes(), held, threading.get_ident()))
         if len(snapshots) == 1:
-            source.rename(tmp_path / "withheld")  # The real OS replace now fails, without touching the old file.
+            source.rename(tmp_path / "withheld")
         return replace(source, destination)
 
     monkeypatch.setattr(Path, "replace", observe)
@@ -385,4 +385,4 @@ async def test_cache_snapshot_replaces_only_its_own_file_and_recovers_from_failu
     assert list(store.items()) == list(expected.items())
     target.write_bytes(b"{")
     load()
-    assert list(store.items()) == list(expected.items())  # One unreadable snapshot cannot clear live entries.
+    assert list(store.items()) == list(expected.items())

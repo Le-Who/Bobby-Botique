@@ -51,7 +51,6 @@ async def test_registered_text_distinguishes_delivery_from_history(
     monkeypatch.setattr(
         "app.response_delivery.delivery.get_telegram_response_delivery", lambda: TelegramResponseDelivery(router)
     )
-    # Save errors must be distinguished by type, not by these arbitrary contents.
     failure = (
         asyncpg.ConnectionFailureError("fixture-private-detail")
         if fault != "unexpected"
@@ -60,7 +59,6 @@ async def test_registered_text_distinguishes_delivery_from_history(
     if fault == "before-delivery":
         monkeypatch.setattr(agent, "get_direct_text_input", AsyncMock(side_effect=failure))
     elif fault == "rollback":
-        # The native INSERT and usage update are atomic; the synthetic DB rejects the model row.
         await db_conn.execute("ALTER TABLE active_chat_messages ADD CHECK (role <> 'model') NOT VALID")
     elif fault in ("lost-ack", "unexpected"):
         write = chat_turns._write_turn

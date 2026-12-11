@@ -118,7 +118,7 @@ async def test_clear_acknowledges_only_a_confirmed_storage_operation(backend, tm
                             assert destination == path
                             attempts.append(outcome)
                             if outcome == "rejected":
-                                source.unlink()  # Force the actual atomic rename to fail before committing.
+                                source.unlink()
                             result = original(source, destination)
                             if outcome == "lost_ack":
                                 raise OSError("fixture: interrupted after atomic rename")
@@ -139,7 +139,7 @@ async def test_clear_acknowledges_only_a_confirmed_storage_operation(backend, tm
                                 result = await script(keys=keys, args=args)
                                 if outcome == "lost_ack":
                                     raise RedisConnectionError("fixture: lost response after real Lua commit")
-                                return result  # The script returns nil even for a successful clear.
+                                return result
 
                             return execute
 

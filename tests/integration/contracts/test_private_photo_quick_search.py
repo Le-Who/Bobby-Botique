@@ -152,12 +152,10 @@ async def test_new_chat_records_its_actual_owner_generation_before_releasing_the
         rows = await read(*args, **kwargs)
         assert rows and rows[0]["memory_epoch"] is None
         if change == "display-name":
-            # The real Mini App also updates this row; it is not a new Telegram account.
             await update_user_display_name(OWNER, "Имя для таблицы игроков")
         elif change == "competing-chat":
             await db_conn.execute("INSERT INTO chats(user_id) VALUES($1)", OWNER)
         else:
-            # A DELETE needs a conflicting row lock. NOWAIT proves exclusion without a wall-clock sleep.
             with pytest.raises(asyncpg.LockNotAvailableError):
                 async with db_conn.transaction():
                     await db_conn.fetchval("SELECT user_id FROM users WHERE user_id=$1 FOR UPDATE NOWAIT", OWNER)

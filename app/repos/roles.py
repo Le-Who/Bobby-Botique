@@ -133,7 +133,6 @@ async def delete_telegram_role(role_id: int, user_id: int) -> bool:
         await db.reconnect_database()
     async with db.db_manager.pool.acquire() as conn, conn.transaction():
         await db.set_user_context(user_id, False, conn=conn)
-        # set_chat_role uses the same lock before resolving a stored role.
         await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
         removed = await conn.fetchrow(
             """DELETE FROM public.user_roles r USING public.users u
@@ -148,8 +147,6 @@ async def delete_telegram_role(role_id: int, user_id: int) -> bool:
             and (prompt := removed["prompt"])
             and not any(meta.get("prompt") == prompt for meta in DEFAULT_ROLES.values())
         ):
-            # A matching built-in wins above; among custom copies the menu highlights newest date, then ID.
-            # Include the just-deleted option in this ranking; do not clear another role or a newer instruction.
             await conn.execute(
                 """UPDATE public.chats SET system_prompt=NULL
                    WHERE user_id=$1 AND token_count IS NOT NULL AND NOT private_data_blocked AND system_prompt=$2
