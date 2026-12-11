@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import asyncpg
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import BadRequest, NetworkError
 
@@ -15,6 +16,7 @@ from app.config import DEFAULT_GEMINI_MODELS, GEMINI_ECONOMY_MODEL, GEMINI_PRIMA
 from app.core.agentic import AgenticResult, AgenticSearch
 from app.core.research_budget import BudgetExhausted, ResearchBudget
 from app.database import ChatState
+from app.errors import DatabaseError
 from app.observability.events import emit
 
 _bg_tasks: set[asyncio.Task[Any]] = set()
@@ -27,7 +29,8 @@ from app.handlers.ai_core import (
 from app.metrics import metrics_collector, track_metrics
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.providers.base import is_opencode_model
-from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.repos.chat_turns import append_research_turn
+from app.repos.chats import DirectResearchState, ensure_chat_generation, get_user_chat, update_user_chat
 from app.response_delivery.outcomes import TelegramResponseOutcome
 from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 from app.runtime_settings.provider_routing import chat_model, quick_search_models
@@ -249,6 +252,11 @@ async def _handle_qna_search_leased_impl(
     return None
 
 
+async def _cancel_research(placeholder_message: Message) -> None:
+    await _retire_placeholder_notice(placeholder_message)
+    await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+
+
 @track_metrics("research_search")
 async def _handle_research_agent(
     placeholder_message: Message,
@@ -265,10 +273,16 @@ async def _handle_research_agent(
     from app.repos.memory_consent import private_data_lease
 
     known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
+    if isinstance(chat_state, DirectResearchState) and known_epoch is None:
+        expected_epoch = (
+            await ensure_chat_generation(user_id, expected_epoch=None, first_owner=chat_state.first_owner)
+            if chat_state.first_owner is not None
+            else None
+        )
+    else:
+        expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
     if expected_epoch is None:
-        await _retire_placeholder_notice(placeholder_message)
-        await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+        await _cancel_research(placeholder_message)
         return
     chat_state.memory_epoch = expected_epoch
     chat_state._has_persisted_chat = True
@@ -302,8 +316,7 @@ async def _handle_research_agent(
         require_ltm=False,
     ) as lease_current:
         if not lease_current:
-            await _retire_placeholder_notice(placeholder_message)
-            await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+            await _cancel_research(placeholder_message)
             return
         return await _handle_research_agent_leased_impl(
             placeholder_message,
@@ -596,6 +609,23 @@ async def _handle_research_agent_leased_impl(
                     )
             except Exception as tts_err:
                 logging.debug("Auto TTS for research skipped: %s", tts_err)
+
+        if isinstance(chat_state, DirectResearchState):
+            try:
+                saved = await append_research_turn(
+                    user_id,
+                    chat_state,
+                    expected_epoch=_expected_epoch,
+                    question=actual_search_query,
+                    answer=final_answer,
+                )
+            except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+                logging.warning("Could not confirm private research history: %s", type(exc).__name__)
+                mark_operation_failed()
+                return
+            if saved != "saved":
+                mark_operation_failed()
+            return
 
         chat_state.history.append({"role": "user", "parts": [actual_search_query]})
         chat_state.history.append({"role": "model", "parts": [final_answer]})

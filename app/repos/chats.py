@@ -70,13 +70,21 @@ LEFT JOIN public.chats c ON u.user_id = c.user_id{join}
 WHERE u.user_id = $1
 """
 _CHAT_METADATA_READ = _CHAT_READ.format(history="", join="")
-_CHAT_HISTORY_READ = _CHAT_READ.format(
-    history=", h.tail_id, COALESCE(h.messages, ARRAY[]::text[]) AS messages",
+_FULL_HISTORY = _CHAT_READ.format(
+    history=", h.tail_id, COALESCE(h.messages, ARRAY[]::text[]) AS messages{origin}",
     join="""
 LEFT JOIN LATERAL (
     SELECT array_agg(ARRAY[role,content] ORDER BY id) AS messages, max(id) AS tail_id
     FROM public.active_chat_messages WHERE user_id = u.user_id AND c.token_count IS NOT NULL
 ) h ON true""",
+)
+
+_CHAT_HISTORY_READ = _FULL_HISTORY.format(origin="")
+_DIRECT_RESEARCH_READ = _FULL_HISTORY.format(
+    origin=""", CASE WHEN c.user_id IS NULL THEN u.xmin::text END AS first_owner,
+    CASE WHEN c.token_count IS NULL THEN (SELECT max(owned.id) FROM (
+        SELECT id FROM public.active_chat_messages WHERE user_id=u.user_id OFFSET 0
+    ) owned) END AS hidden_tail"""
 )
 
 
@@ -141,6 +149,14 @@ async def get_photo_append_origin(user_id: int) -> PhotoAppendOrigin | None:
 
 
 @dataclass
+class DirectResearchState(ChatState):
+    """Full snapshot for one actual private ?? message; only append its new exchange."""
+
+    first_owner: str | None = None
+    observed_branch: int | None = None
+
+
+@dataclass
 class SharedTurnState(ChatState):
     """A transient, room-bound regular request. Never save it as the owner's DM."""
 
@@ -183,8 +199,13 @@ async def get_shared_turn_state(user_id: int, audience: tuple[int | None, int | 
 
 
 @timed_operation("get_user_chat")
-async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatState | None:
+async def get_user_chat(
+    user_id: int, *, include_history: bool = True, direct_research: bool = False
+) -> ChatState | None:
     """Load a chat snapshot, omitting history only for metadata-only operations."""
+    if direct_research and not include_history:
+        raise ValueError("A direct research snapshot requires its real history origin")
+    state_type = DirectResearchState if direct_research else ChatState
     if not db_manager.is_connected:
         await reconnect_database()
 
@@ -192,10 +213,12 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
         await set_user_context(user_id, False, conn=conn)
         try:
             query = _CHAT_HISTORY_READ if include_history else _CHAT_METADATA_READ
+            if direct_research:
+                query = _DIRECT_RESEARCH_READ
             result = await db_query(query, (user_id,), conn=conn)
 
             if not result:
-                return _default_chat_state()
+                return None if direct_research else _default_chat_state()
 
             row = result[0]
             row_dict = dict(row)
@@ -203,7 +226,7 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
             has_chat = row_dict.get("token_count") is not None
 
             if not has_chat:
-                chat_state = _default_chat_state()
+                chat_state = _default_chat_state(state_type)
             else:
                 history = [{"role": role, "parts": [content]} for role, content in row_dict.get("messages") or ()]
                 try:
@@ -215,7 +238,7 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
                     validated = ChatStateRow.model_construct(**row_dict)
                 fields = dict(validated)
                 fields["model"] = fields["model"] or _default_model()
-                chat_state = ChatState(history=history, **fields)
+                chat_state = state_type(history=history, **fields)
 
             try:
                 u = UserInfoRow.model_validate(row_dict)
@@ -227,9 +250,16 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
 
             chat_state._original_length = len(chat_state.history)
             chat_state._has_persisted_chat = has_chat
+            if isinstance(chat_state, DirectResearchState):
+                chat_state._has_persisted_chat = row_dict["memory_epoch"] is not None
+                chat_state.memory_epoch = row_dict["memory_epoch"] or 0
+                chat_state.first_owner = row_dict["first_owner"]
+                chat_state.observed_branch = row_dict["branch_id"]
             if include_history:
                 chat_state._history_owner_id = user_id
-                chat_state._history_tail_id = row_dict.get("tail_id")
+                chat_state._history_tail_id = row_dict.get(
+                    "hidden_tail" if direct_research and not has_chat else "tail_id"
+                )
                 chat_state._default_model_pending = not has_chat or not row_dict.get("model")
                 chat_state._legacy_chat_origin = not has_chat
 
@@ -647,8 +677,8 @@ def _default_model() -> str:
     return settings.DEFAULT_MODEL if settings else "gemini-3.1-flash-lite"
 
 
-def _default_chat_state() -> ChatState:
-    return ChatState(
+def _default_chat_state(state_type: type[ChatState] = ChatState) -> ChatState:
+    return state_type(
         history=[],
         model=_default_model(),
         token_count=0,
@@ -727,6 +757,7 @@ async def ensure_chat_generation(
     user_id: int,
     *,
     expected_epoch: int | None,
+    first_owner: str | None = None,
 ) -> int | None:
     """Return an exact live chat generation, creating only a known-missing row.
 
@@ -742,6 +773,17 @@ async def ensure_chat_generation(
         await set_user_context(user_id, False, conn=conn)
         try:
             await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+            if expected_epoch is None and first_owner is not None:
+                from app.repos.users import is_admin
+
+                return await conn.fetchval(
+                    """INSERT INTO public.chats(user_id) SELECT user_id FROM public.users
+                       WHERE user_id=$1 AND xmin::text=$2 AND (is_authorized=1 OR $3::boolean) FOR KEY SHARE
+                       ON CONFLICT(user_id) DO NOTHING RETURNING memory_epoch""",
+                    user_id,
+                    first_owner,
+                    is_admin(user_id),
+                )
             if expected_epoch is None:
                 await db_query(
                     """

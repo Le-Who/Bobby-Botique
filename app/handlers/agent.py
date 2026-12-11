@@ -36,6 +36,7 @@ from app.handlers.ai_photo import (  # noqa: F401
     process_media_group_request,
 )
 from app.handlers.ai_search import (  # noqa: F401
+    _cancel_research,
     _handle_complex_agent_search,
     _handle_qna_search,
     _handle_research_agent,
@@ -104,6 +105,23 @@ async def process_long_request(
             and text == update.message.text
         ):
             chat_state = await get_user_chat(user_id, include_history=False)
+        elif (
+            text.startswith("??")
+            and not is_photo
+            and effective_msg
+            and update.message is effective_msg
+            and text == effective_msg.text
+            and getattr(effective_msg, "via_bot", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and _inplace_override is None
+            and forwarded_photos is None
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            chat_state = await get_user_chat(user_id, direct_research=True)
+            if chat_state is None:
+                await _cancel_research(placeholder_message)
+                return
         else:
             chat_state = await get_user_chat(user_id)
 

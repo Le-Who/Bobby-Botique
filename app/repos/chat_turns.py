@@ -1,9 +1,10 @@
 """Commit only the active history, compaction and usage owned by a completed chat turn."""
 
 from typing import Literal
+from uuid import uuid4
 
 from app.database import ChatState, clear_user_context, db_manager, reconnect_database, set_user_context
-from app.repos.chats import PhotoAppendOrigin, SharedTurnState, _extract_message_content
+from app.repos.chats import DirectResearchState, PhotoAppendOrigin, SharedTurnState, _extract_message_content
 from app.repos.users import is_admin
 from app.utils.logging_config import timed_operation
 
@@ -105,6 +106,25 @@ async def append_photo_turn(origin: PhotoAppendOrigin, *, expected_epoch: int, p
     return receipt
 
 
+class _ResearchChanged(Exception):
+    """Roll back even tentative legacy materialization or appended rows."""
+
+
+@timed_operation("append_research_turn")
+async def append_research_turn(
+    user_id: int, chat: DirectResearchState, *, expected_epoch: int, question: str, answer: str
+) -> TurnWrite:
+    if chat._history_owner_id != user_id or expected_epoch != chat.memory_epoch:
+        return "stale"
+    try:
+        receipt, _ = await _write_turn(
+            user_id, chat, expected_epoch, ["user", "model"], [question, answer], research=chat
+        )
+    except _ResearchChanged:
+        return "stale"
+    return receipt
+
+
 async def _write_turn(
     user_id: int,
     chat: ChatState | PhotoAppendOrigin,
@@ -112,6 +132,7 @@ async def _write_turn(
     roles: list[str],
     contents: list[str],
     *,
+    research: DirectResearchState | None = None,
     complete: bool = False,
     n: int = 0,
     end: int = 0,
@@ -131,8 +152,8 @@ async def _write_turn(
                FOR UPDATE""",
             user_id,
             expected_epoch,
-            chat.branch_id,
-            chat._legacy_chat_origin,
+            research.observed_branch if research is not None else chat.branch_id,
+            research is None and chat._legacy_chat_origin,
         )
         if owner is None or not await conn.fetchval(
             """SELECT TRUE FROM public.users WHERE user_id=$1 AND (is_authorized=1 OR $2::boolean) FOR SHARE""",
@@ -177,6 +198,8 @@ async def _write_turn(
                 else await conn.fetchrow(_SAVE_APPEND, *args)
             )
             if row is None:
+                if research is not None:
+                    raise _ResearchChanged
                 await clear_user_context(conn=conn, raise_on_error=True)
                 return ("stale_retry" if end < n else "stale"), None
             last_id, exact = row["last_id"], row["exact"]
@@ -186,5 +209,15 @@ async def _write_turn(
                 user_id,
                 chat.model,
             )
+        if research is not None and not await conn.fetchval(
+            """UPDATE public.users SET is_deep_dive=true,deep_dive_thread_id=$4 WHERE user_id=$1
+               AND deep_dive_thread_id IS NOT DISTINCT FROM $2::text
+               AND (NOT $3::boolean OR is_deep_dive IS TRUE) RETURNING true""",
+            user_id,
+            research.deep_dive_thread_id,
+            research.is_deep_dive,
+            research.deep_dive_thread_id or str(uuid4()),
+        ):
+            raise _ResearchChanged
         await clear_user_context(conn=conn, raise_on_error=True)
     return ("kept_newer_summary" if preserve_summary or not exact else "saved"), last_id

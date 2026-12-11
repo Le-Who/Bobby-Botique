@@ -92,10 +92,10 @@ async def search_surface(monkeypatch):
 
     async def observe(sql, *args, **kwargs):
         result = await original_query(sql, *args, **kwargs)
-        if sql in {chats._CHAT_HISTORY_READ, chats._CHAT_METADATA_READ}:
+        if sql in {chats._CHAT_HISTORY_READ, chats._DIRECT_RESEARCH_READ, chats._CHAT_METADATA_READ}:
             reads.append(
                 (
-                    sql == chats._CHAT_HISTORY_READ,
+                    sql != chats._CHAT_METADATA_READ,
                     len(result[0].get("messages") or ()) if result else 0,
                 )
             )
@@ -282,6 +282,11 @@ async def test_search_generation_and_existing_retry_boundaries(case, db_conn, mo
     ("origin", "route"),
     [
         ("research", "research"),
+        ("research-group", "research"),
+        ("research-via-bot", "research"),
+        ("research-forward", "research"),
+        ("research-edited", "research"),
+        ("research-enriched", "research"),
         ("edited", "qna"),
         ("voice", "qna"),
         ("photo", "photo-prompt"),
@@ -297,8 +302,8 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
 
     await seed(db_conn)
     async with search_surface(monkeypatch) as f:
-        text = ("??" if origin == "research" else "" if origin == "ordinary" else "?") + QUERY
-        body = message(f.app, raw=text).to_dict()
+        text = ("??" if origin.startswith("research") else "" if origin == "ordinary" else "?") + QUERY
+        body = message(f.app, raw=text, room=-100123010 if origin == "research-group" else None).to_dict()
         msg = body["message"]
         if origin == "voice":
             msg.pop("text")
@@ -306,11 +311,13 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
         elif origin == "photo":
             msg["caption"] = msg.pop("text")
             msg["photo"] = [{"width": 5, "height": 5, "file_id": "fixture", "file_unique_id": "fixture"}]
-        elif origin == "edited":
+        elif origin == "research-via-bot":
+            msg["via_bot"] = {"id": 9082, "first_name": "Inline", "is_bot": True}
+        elif origin in ("edited", "research-edited"):
             body["edited_message"] = body.pop("message")
-        elif origin == "forward":
+        elif origin in ("forward", "research-forward"):
             msg["forward_origin"] = {"type": "hidden_user", "date": 1, "sender_user_name": "Fixture"}
-        elif origin == "enriched":
+        elif origin in ("enriched", "research-enriched"):
             text += "\n<live_data>fixture</live_data>"
         parsed = Update.de_json(body, f.app.bot)
         upd = (
@@ -331,7 +338,7 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
 
             async def stop(*args, _name=key, **kwargs):
                 chat = next(value for value in args if isinstance(value, chats.ChatState))
-                reached.append((_name, chat.history))
+                reached.append((_name, chat.history, isinstance(chat, chats.DirectResearchState)))
 
             monkeypatch.setattr(agent, handler, stop)
         await agent.process_long_request(
@@ -345,7 +352,7 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
         if route == "photo-prompt":
             assert not reached and any("сложный запрос" in text for _, _, _, text in f.wire.ledger)
         else:
-            assert reached == [(route, [{"role": "user", "parts": ["UNRELATED-OLD-TURN"]}])]
+            assert reached == [(route, [{"role": "user", "parts": ["UNRELATED-OLD-TURN"]}], origin == "research")]
 
 
 async def test_denied_actor_cannot_begin_quick_search(db_conn, monkeypatch):
