@@ -1173,6 +1173,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "📄 К документам",
         "en": "📄 Go to documents",
     },
+    "doc.lookup_unavailable": {
+        "ru": "Не удалось проверить выбранный документ. Отправьте вопрос ещё раз.",
+        "en": "Couldn't check the selected document. Please send your question again.",
+    },
     "doc.not_found": {
         "ru": "❌ Документ не найден.",
         "en": "❌ Document not found.",

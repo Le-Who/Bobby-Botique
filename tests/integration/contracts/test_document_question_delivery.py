@@ -4,13 +4,14 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import asyncpg
 import httpx
 import pytest
 from telegram import Update
 from telegram.error import TimedOut
 from telegram.ext import Application
 
-from app import state
+from app import database, state
 from app.database import db_manager
 from app.handlers import callbacks, messages
 from app.i18n import t
@@ -88,6 +89,30 @@ class DocumentWire(MenuWire):
         return 200, json.dumps({"ok": True, "result": m}).encode()
 
 
+async def _recover_selected_lookup(app, wire, question, did, db, monkeypatch):
+    async with asyncio.timeout(4):
+        while not await db.fetchval(
+            "SELECT document_mode AND selected_document_id=$2 FROM user_state WHERE user_id=$1", UID, did
+        ):
+            await asyncio.sleep(0.01)
+    wire.calls.clear()
+    retry = Update.de_json({"update_id": 9, "message": {**question, "message_id": INCOMING - 2}}, app.bot)
+    with monkeypatch.context() as boundary:
+        exhausted = AsyncMock(side_effect=asyncpg.LockNotAvailableError("metadata busy"))
+        boundary.setattr(database, "db_query_for_owner", exhausted)
+        await app.process_update(retry)
+        await app.stop()
+        await app.start()
+    exhausted.assert_awaited_once()
+    assert len(wire.calls) == 1
+    op, payload = wire.calls[0]
+    assert (op, payload["text"]) == ("sendMessage", t("doc.lookup_unavailable"))
+    assert payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "open_documents"
+    assert state.is_in_document_mode(UID) and state.get_selected_document_id(UID) == did
+    state.purge_user_runtime_state(UID)
+    wire.sent.clear()
+
+
 @pytest.mark.parametrize(
     "mode",
     [
@@ -98,6 +123,7 @@ class DocumentWire(MenuWire):
         "ambiguous",
         "cancel",
         "deleted",
+        "lookup-outage",
         "flood-final-ack",
         "edit-final-ack",
         "edit-final-rejected",
@@ -176,6 +202,9 @@ async def test_question_targets_its_bot_message(db_conn, monkeypatch, mode):
                     while not any(op == "editMessageText" and "chosen.pdf" in p["text"] for op, p in wire.calls):
                         await asyncio.sleep(0.002)
                 assert state.get_selected_document_id(UID) == did
+                if mode == "lookup-outage":
+                    await _recover_selected_lookup(app, wire, question, did, db_conn, monkeypatch)
+                    assert requests == []
                 if mode == "deleted":
                     await db_conn.execute("DELETE FROM user_documents WHERE id=$1", did)
                 wire.calls.clear()
@@ -237,6 +266,7 @@ async def test_question_targets_its_bot_message(db_conn, monkeypatch, mode):
             mode
             in {
                 "stream",
+                "lookup-outage",
                 "forum",
                 "long",
                 "flood",

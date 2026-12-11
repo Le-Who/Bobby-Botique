@@ -7,6 +7,7 @@ mode interaction, and document-context Q&A.
 import logging
 from time import monotonic
 
+import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
@@ -75,6 +76,10 @@ async def handle_document_mode_interaction(update: Update, context: ContextTypes
     return False
 
 
+def _open_documents_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]])
+
+
 async def handle_document_question(update: Update, context: ContextTypes.DEFAULT_TYPE, document_id: int) -> None:
     """Process a user's question about a specific document."""
     user = update.effective_user
@@ -87,31 +92,22 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
     user_message = message.text
 
     try:
-        from app.document_processor import get_document_by_id
-        from app.documents.repository import has_document_content
+        from app.documents.repository import get_document_by_id, has_document_content
 
-        document = await get_document_by_id(document_id, user_id)
-        if not document:
-            await _reply_once(
-                message,
-                t("doc.not_found"),
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-                ),
-            )
+        try:
+            document = await get_document_by_id(document_id, user_id, raise_on_error=True)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError) as exc:
+            logging.warning("Selected document lookup failed: %s", type(exc).__name__)
+            await _reply_once(message, t("doc.lookup_unavailable"), reply_markup=_open_documents_keyboard())
+            return
+        if document is None:
+            await _reply_once(message, t("doc.not_found"), reply_markup=_open_documents_keyboard())
             from app.state import clear_document_state
 
             clear_document_state(user_id)
             return
-
         if not await has_document_content(document_id, user_id):
-            await _reply_once(
-                message,
-                t("doc.content_unavailable"),
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-                ),
-            )
+            await _reply_once(message, t("doc.content_unavailable"), reply_markup=_open_documents_keyboard())
             return
 
         from app.handlers.agent import _handle_document_question
@@ -130,13 +126,7 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
 
     except Exception as e:
         logging.error("Error handling document question: %s", e, exc_info=True)
-        await _reply_once(
-            message,
-            t("doc.error_question"),
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-            ),
-        )
+        await _reply_once(message, t("doc.error_question"), reply_markup=_open_documents_keyboard())
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

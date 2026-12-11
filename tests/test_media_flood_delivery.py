@@ -102,14 +102,15 @@ def boundary(monkeypatch):
     document_reads = []
 
     def selected_field(name, value):
-        async def read(doc_id, user_id):
+        async def read(doc_id, user_id, *, raise_on_error=False):
+            assert raise_on_error is (name == "metadata" and not lease_events)
             document_reads.append((name, doc_id, user_id, tuple(lease_events)))
             return value if (doc_id, user_id) == (7, user.id) else None
 
         return read
 
     monkeypatch.setattr(
-        "app.document_processor.get_document_by_id", selected_field("metadata", {"id": 7, "filename": "sample"})
+        "app.documents.repository.get_document_by_id", selected_field("metadata", {"id": 7, "filename": "sample"})
     )
     monkeypatch.setattr("app.documents.repository.has_document_content", selected_field("available", True))
     monkeypatch.setattr("app.document_processor.get_document_content", selected_field("body", "sample content"))

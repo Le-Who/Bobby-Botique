@@ -174,7 +174,8 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
         finally:
             in_lease = False
 
-    async def read_metadata(doc_id, user_id):
+    async def read_metadata(doc_id, user_id, *, raise_on_error=False):
+        assert raise_on_error is (not in_lease)
         assert (doc_id, user_id) == (7, 123)
         return None if case == "no-row" or (in_lease and case == "deleted-after-check") else selected
 
@@ -188,7 +189,7 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
     request = AsyncMock(return_value=SimpleNamespace(models=("test",)))
     generation = AsyncMock(return_value=None if case == "stale-epoch" else 4)
     monkeypatch.setattr("app.documents.repository.has_document_content", availability, raising=False)
-    monkeypatch.setattr("app.document_processor.get_document_by_id", read_metadata)
+    monkeypatch.setattr("app.documents.repository.get_document_by_id", read_metadata)
     monkeypatch.setattr("app.document_processor.get_document_content", read_body)
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
     monkeypatch.setattr("app.handlers.ai_document.ensure_chat_generation", generation)

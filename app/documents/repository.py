@@ -100,8 +100,8 @@ async def save_document_content(
     return None
 
 
-async def get_document_by_id(document_id: int, user_id: int) -> dict[str, Any] | None:
-    """Retrieve document metadata by ID."""
+async def get_document_by_id(document_id: int, user_id: int, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+    """Read owner-scoped metadata; strict callers distinguish storage failure from absence."""
     try:
         result = await database.db_query_for_owner(
             user_id,
@@ -122,6 +122,8 @@ async def get_document_by_id(document_id: int, user_id: int) -> dict[str, Any] |
         return None
 
     except (asyncpg.PostgresError, asyncpg.InterfaceError) as e:
+        if raise_on_error:
+            raise
         logger.error("Error getting document by ID: %s", e, exc_info=True)
         return None
 
