@@ -152,6 +152,24 @@ def test_markdown_to_reader_html_renders_links():
     assert ">OpenAI<" in out
 
 
+def test_reader_keeps_markup_order_and_boundaries_between_mixed_lists_and_plain_text():
+    article = (
+        "Начало <3 & не ссылка [x].\n"
+        "- Пункт без разметки\n"
+        "+\t`x` и **жирно** / *тонко*\n"
+        "١.\t_метка_ и ~~старое~~\n"
+        "2. [Сюда](https://example.test/guide)\n"
+        "-². буквально\nПосле [ и ~."
+    )
+    assert markdown_to_reader_html(article, []) == (
+        "<p>Начало &lt;3 &amp; не ссылка [x].</p>\n"
+        "<ul><li>Пункт без разметки</li><li><code>x</code> и <b>жирно</b> / <i>тонко</i></li></ul>\n"
+        "<ol><li><i>метка</i> и <s>старое</s></li><li>"
+        '<a href="https://example.test/guide" target="_blank" rel="noopener noreferrer">Сюда</a></li></ol>\n'
+        "<p>-². буквально После [ и ~.</p>"
+    )
+
+
 def test_markdown_to_reader_html_renders_hr():
     """--- produces a <hr> tag."""
     md = "Section A\n\n---\n\nSection B"

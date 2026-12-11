@@ -40,8 +40,6 @@ _BLOCK_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
 _BLOCK_HR_RE = re.compile(r"^[-*_]{3,}\s*$")
 _BLOCK_UL_RE = re.compile(r"^[-*+]\s+")
 _BLOCK_OL_RE = re.compile(r"^\d+\.\s+")
-_BLOCK_UL_STRIP_RE = re.compile(r"^[-*+]\s+")
-_BLOCK_OL_STRIP_RE = re.compile(r"^\d+\.\s+")
 _HEADING_MD_STRIP_RE = re.compile(r"\*+|_+|`+")
 
 
@@ -252,24 +250,20 @@ def _append_reader_prose(text: str, out_lines: list[str]) -> None:
             out_lines.append(f"<blockquote>{bq_html}</blockquote>")
             continue
 
-        if _BLOCK_UL_RE.match(stripped):
+        item = _BLOCK_UL_RE.match(stripped) or _BLOCK_OL_RE.match(stripped)
+        if item:
             _flush_para()
+            pattern = item.re
+            tag = "ul" if pattern is _BLOCK_UL_RE else "ol"
             items: list[str] = []
-            while i < len(lines) and _BLOCK_UL_RE.match(lines[i].strip()):
-                item_text = _BLOCK_UL_STRIP_RE.sub("", lines[i].strip(), count=1)
-                items.append(f"<li>{_inline_markup(html.escape(item_text))}</li>")
+            while item:
+                items.append(f"<li>{_inline_markup(html.escape(stripped[item.end() :]))}</li>")
                 i += 1
-            out_lines.append("<ul>" + "".join(items) + "</ul>")
-            continue
-
-        if _BLOCK_OL_RE.match(stripped):
-            _flush_para()
-            items = []
-            while i < len(lines) and _BLOCK_OL_RE.match(lines[i].strip()):
-                item_text = _BLOCK_OL_STRIP_RE.sub("", lines[i].strip(), count=1)
-                items.append(f"<li>{_inline_markup(html.escape(item_text))}</li>")
-                i += 1
-            out_lines.append("<ol>" + "".join(items) + "</ol>")
+                if i == len(lines):
+                    break
+                stripped = lines[i].strip()
+                item = pattern.match(stripped)
+            out_lines.append(f"<{tag}>" + "".join(items) + f"</{tag}>")
             continue
 
         if not stripped:
@@ -284,17 +278,19 @@ def _append_reader_prose(text: str, out_lines: list[str]) -> None:
 
 
 def _inline_markup(text: str) -> str:
-    """Apply inline Markdown markup to an already-HTML-escaped string.
-
-    ⚡ Perf: all regex patterns pre-compiled at module level to avoid
-    6× re._cache lookups per call (this fires per paragraph/list item).
-    """
-    text = _INLINE_CODE_SUB_RE.sub(lambda m: f"<code>{m.group(1)}</code>", text)
-    text = _INLINE_BOLD_SUB_RE.sub(r"<b>\1</b>", text)
-    text = _INLINE_ITALIC_STAR_RE.sub(r"<i>\1</i>", text)
-    text = _INLINE_ITALIC_UNDER_RE.sub(r"<i>\1</i>", text)
-    text = _INLINE_STRIKE_RE.sub(r"<s>\1</s>", text)
-    text = _INLINE_LINK_RE.sub(_render_link, text)
+    """Format escaped prose, skipping only patterns whose required literal is absent."""
+    if "`" in text:
+        text = _INLINE_CODE_SUB_RE.sub(lambda m: f"<code>{m.group(1)}</code>", text)
+    if "**" in text:
+        text = _INLINE_BOLD_SUB_RE.sub(r"<b>\1</b>", text)
+    if "*" in text:
+        text = _INLINE_ITALIC_STAR_RE.sub(r"<i>\1</i>", text)
+    if "_" in text:
+        text = _INLINE_ITALIC_UNDER_RE.sub(r"<i>\1</i>", text)
+    if "~~" in text:
+        text = _INLINE_STRIKE_RE.sub(r"<s>\1</s>", text)
+    if "](" in text:
+        text = _INLINE_LINK_RE.sub(_render_link, text)
     return text
 
 
