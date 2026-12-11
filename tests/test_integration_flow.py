@@ -57,6 +57,7 @@ def make_update(user_id=123, chat_id=None, text="Hello AI", photo=False):
     msg.photo = [MagicMock()] if photo else []
     msg.caption = "What is this?" if photo else None
     msg.media_group_id = None
+    msg.forward_origin = None
     msg.message_id = 1001
 
     placeholder_msg = MagicMock(spec=Message)
@@ -278,6 +279,7 @@ async def test_happy_path_text_message(run_background_sync):
     saved_state = m_update_chat.call_args[0][1]
 
     assert len(saved_state.history) == 2, "Expected 1 user message + 1 mock response"
+    assert saved_state.history[0] == {"role": "user", "parts": ["Tell me a joke"]}
     assert saved_state.history[-1]["role"] == "model"
     assert "Mocked joke!" in str(saved_state.history[-1]["parts"])
 
