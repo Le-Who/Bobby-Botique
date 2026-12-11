@@ -60,7 +60,8 @@ async def surface(db_conn, monkeypatch):
         started.append(("vision", source.message_id, source.caption))
         scoped_descriptions.append(isinstance(_state, chats.PhotoAppendOrigin))
 
-    async def search(placeholder, source, prefix):
+    async def search(placeholder, source, prefix, *, direct_quick=False):
+        assert direct_quick is (prefix == "?" and source.media_group_id is None)
         started.append((prefix, source.message_id, source.caption))
 
     async def album(_placeholder, _update, _context, items, caption, *, native_album):

@@ -28,9 +28,9 @@ MODEL = "gemini-2.5-flash"
 
 
 @asynccontextmanager
-async def search_surface(monkeypatch):
+async def search_surface(monkeypatch, *, wire=None, vision_query=None):
     sdk, requests, reads, errors = [], [], [], []
-    wire = Wire()
+    wire = Wire() if wire is None else wire
     app = make_application(wire)
     callbacks.register(app)
     messages.register(app)
@@ -50,10 +50,13 @@ async def search_surface(monkeypatch):
                     }
                 },
             )
+        is_vision = any("inlineData" in part for turn in sdk[-1]["contents"] for part in turn["parts"])
+        if is_vision:
+            assert vision_query is not None
         event = {
             "candidates": [
                 {
-                    "content": {"role": "model", "parts": [{"text": ANSWER}]},
+                    "content": {"role": "model", "parts": [{"text": vision_query if is_vision else ANSWER}]},
                     "finishReason": "STOP",
                     "groundingMetadata": {
                         "groundingChunks": [
@@ -110,7 +113,10 @@ async def search_surface(monkeypatch):
     app.add_error_handler(on_error)
     with monkeypatch.context() as patch:
         async with local_provider(patch, sdk_post) as adapter:
-            delivery = TelegramResponseDelivery(Router())
+            router = Router()
+            delivery = TelegramResponseDelivery(router)
+            if vision_query is not None:
+                patch.setattr("app.providers.get_provider_router", lambda: router)
             patch.setattr(
                 "app.response_delivery.delivery.get_telegram_response_delivery",
                 lambda: delivery,
@@ -119,8 +125,11 @@ async def search_surface(monkeypatch):
             patch.setattr(research_input, "db_query", observe)
             patch.setattr(debounce, "_DEFAULT_WINDOW_S", 0)
             route_store = store.RuntimeSettingsStore()
+            routes = {"live_route:base_provider": "gemini", "process:search": {"models": [MODEL]}}
+            if vision_query is not None:
+                routes["process:vision.search_query"] = {"models": [MODEL]}
             frozen = await route_store.update_values(
-                {"live_route:base_provider": "gemini", "process:search": {"models": [MODEL]}},
+                routes,
                 expected_revision=(await route_store.get_snapshot(force=True)).revision,
                 actor="fixture",
             )

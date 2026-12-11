@@ -9,6 +9,7 @@ from typing import Literal
 from telegram import Message
 
 from app import state
+from app.repos.photo_quick_search import PhotoQuickSearchInput
 
 _MAX_SHARED_PARTIAL = 32_768
 
@@ -76,7 +77,7 @@ class RetryRequest:
     search_query: str | None
     generation: int
     branch_id: object | None
-    history_start: int
+    history_start: int | None
     response_ref: tuple[int, int] | None = None
     memory_scheduled: bool = False
     running: bool = False
@@ -141,10 +142,18 @@ def begin_request(
     search_query: str | None = None,
     retry: RetryRequest | None = None,
 ) -> RetryRequest:
+    photo_search = isinstance(chat_state, PhotoQuickSearchInput)
+    if photo_search and (kind != "search" or retry is not None):
+        raise StaleRetryRequest("A photo's quick-search snapshot is only for its initial search")
     if retry is not None:
-        if current_request(user_id) is not retry or not scope_matches(retry, chat_state):
+        if (
+            current_request(user_id) is not retry
+            or not scope_matches(retry, chat_state)
+            or (retry.history_start is None and kind != "search")
+        ):
             raise StaleRetryRequest("Retry scope changed")
         return retry
+    history_start = None if photo_search else len(getattr(chat_state, "history", ()))
     request = RetryRequest(
         uuid.uuid4().hex[:16],
         kind,
@@ -152,7 +161,7 @@ def begin_request(
         search_query,
         int(getattr(chat_state, "memory_epoch", 0) or 0),
         getattr(chat_state, "branch_id", None),
-        len(getattr(chat_state, "history", ())),
+        history_start,
         audience=_shared_scope(chat_state),
     )
     try:
@@ -168,8 +177,10 @@ def begin_request(
 
 def retry_history(request: RetryRequest, chat_state) -> list:
     """Trim only the exact last logical turn; callers retain the original for rollback."""
-    history = chat_state.history
     start = request.history_start
+    if start is None:
+        raise StaleRetryRequest("Search requests have no chat turn to rewrite")
+    history = chat_state.history
     if request.saved_tail_id is not None:
         if request.saved_tail_id != getattr(chat_state, "_history_tail_id", None) or len(history) < 2:
             raise StaleRetryRequest("Persisted turn is no longer last")

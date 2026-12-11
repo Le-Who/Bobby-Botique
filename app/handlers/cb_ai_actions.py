@@ -293,7 +293,12 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
                 task_to_run = agent._handle_photo(placeholder_message, original_message, chat)
         elif action == "confirm":
             search_prefix = "??" if (original_message.caption and original_message.caption.startswith("??")) else "?"
-            task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)
+            if direct and search_prefix == "?":
+                task_to_run = agent._handle_complex_agent_search(
+                    placeholder_message, original_message, search_prefix, direct_quick=True
+                )
+            else:
+                task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)
 
         if task_to_run:
 
