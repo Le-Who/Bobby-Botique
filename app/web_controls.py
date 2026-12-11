@@ -401,6 +401,7 @@ def register_controls(app, require_auth) -> None:
     @require_auth
     async def queue_job(task_id):
         from app.queue import task_queue
+        from app.queue_contracts import QueueUnavailable
 
         _queue_identifier(task_id)
         try:
@@ -409,8 +410,9 @@ def register_controls(app, require_auth) -> None:
             if job is None:
                 return jsonify(available=False, reason_code="job_not_found"), 404
             return jsonify(job=_public_job(job), available=True, observed_at=time.time())
-        except Exception:
-            return jsonify(available=False, reason_code="source_unavailable"), 503
+        except Exception as error:
+            pending = isinstance(error, QueueUnavailable) and error.reason_code == "status_reconciling"
+            return jsonify(available=False, reason_code="status_reconciling" if pending else "source_unavailable"), 503
 
     @bp.route("/api/controls/jobs/<task_id>/<action>", methods=["POST"])
     @require_auth

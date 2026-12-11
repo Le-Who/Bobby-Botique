@@ -50,6 +50,7 @@ async def test_dedicated_ltm_toggle_returns_trigger_managed_epoch():
         patch.object(chats, "clear_user_context", new_callable=AsyncMock),
         patch.object(chats, "db_query", new_callable=AsyncMock, return_value=[{"memory_epoch": 8}]) as query,
         patch("app.repos.memory_consent.wait_for_private_data_leases", wait_for_leases),
+        patch("app.repos.memory_autosave.cancel_user_memory_tasks", new_callable=AsyncMock) as cancel,
         patch("app.voice_engine.get_voice_reply_manager", return_value=voice_manager),
     ):
         epoch = await chats.set_ltm_enabled(42, False)
@@ -62,7 +63,8 @@ async def test_dedicated_ltm_toggle_returns_trigger_managed_epoch():
     assert "RETURNING memory_epoch" in sql
     assert query.await_args.kwargs["conn"] is conn
     wait_for_leases.assert_awaited_once_with(42, before_epoch=8, ltm_only=True)
-    voice_manager.purge_user_jobs.assert_awaited_once_with(42, ltm_only=True)
+    voice_manager.purge_user_jobs.assert_awaited_once_with(42, ltm_only=True, before_epoch=8)
+    cancel.assert_awaited_once_with(42, before_epoch=8)
 
 
 @pytest.mark.asyncio
@@ -223,9 +225,9 @@ async def test_background_capture_passes_schedule_epoch_to_repository():
 
     submitted_factory = None
 
-    def capture_submit(user_id, factory, *, retry):
+    def capture_submit(user_id, factory, *, retry, expected_epoch):
         nonlocal submitted_factory
-        assert user_id == 42
+        assert (user_id, expected_epoch) == (42, 9)
         submitted_factory = factory
         return asyncio.create_task(asyncio.sleep(0))
 

@@ -22,6 +22,7 @@ import secrets
 import time
 import weakref
 from functools import wraps
+from typing import NamedTuple
 
 from quart import (
     Quart,
@@ -1514,36 +1515,26 @@ async def api_admin_dailycroc_reset_word():
 @quart_app.route("/api/admin/dailycroc/image", methods=["GET"])
 @require_auth
 async def api_admin_dailycroc_image():
-    """Proxy a Telegram file_id as raw image bytes for dashboard preview."""
+    """Return an authenticated, non-cacheable puzzle preview without upstream diagnostics."""
+    from quart import Response
+
+    from app.bot_instance import get_bot
+    from app.utils.tg_file import get_file_bytes
+
+    headers = {"Cache-Control": "private, no-store"}
     file_id = request.args.get("file_id", "")
     if not file_id:
-        return jsonify({"error": "missing file_id"}), 400
+        return jsonify({"error": "missing file_id"}), 400, headers
 
     try:
-        import io
-
-        from quart import Response
-
-        from app.bot_instance import get_bot
-        from app.utils.tg_file import get_file_bytes
-
         bot = get_bot()
         if bot is None:
-            return jsonify({"error": "bot_not_ready"}), 503
-
-        tg_file = await bot.get_file(file_id)
-        data = await get_file_bytes(bot, tg_file)
-        return Response(
-            io.BytesIO(data).read(),
-            status=200,
-            headers={
-                "Content-Type": "image/jpeg",
-                "Cache-Control": "public, max-age=3600",
-            },
-        )
-    except Exception as exc:
-        logging.error("Admin image proxy failed file_id=%s: %s", file_id, exc, exc_info=True)
-        return jsonify({"error": "proxy_error", "detail": str(exc)}), 502
+            return jsonify({"error": "bot_not_ready"}), 503, headers
+        data = await get_file_bytes(bot, await bot.get_file(file_id))
+        return Response(data, mimetype="image/jpeg", headers=headers)
+    except Exception:
+        logging.warning("Daily Crocodile preview unavailable")
+        return jsonify({"error": "proxy_error"}), 502, headers
 
 
 @quart_app.route("/api/admin/game-cover/<game_id>", methods=["GET"])
@@ -1788,7 +1779,7 @@ async def api_admin_daily2048_generate_default():
 @require_auth
 async def api_admin_daily_mode():
     data = await request.get_json()
-    if not data:
+    if not isinstance(data, dict) or not data:
         return jsonify({"error": "invalid json"}), 400
     mode = str(data.get("mode") or "").strip().lower()
     if mode not in {
@@ -1829,6 +1820,8 @@ def _serialize_trivia_conflict(exc):
 
 
 def _serialize_daily_trivia_puzzle(puzzle):
+    from app.repos.daily_trivia import editor_question_payload
+
     if not puzzle:
         return None
     main_count = len(puzzle.questions)
@@ -1844,48 +1837,8 @@ def _serialize_daily_trivia_puzzle(puzzle):
             "super": {"count": super_count, "required": 3, "ready": super_count == 3},
             "publishable": main_count == 5 and super_count == 3,
         },
-        "questions": [
-            {
-                "id": q.id,
-                "topic": q.topic,
-                "question": q.question,
-                "options": q.options,
-                "correct_index": q.correct_index,
-                "explanation": q.explanation,
-                "identity": (
-                    {
-                        "subject": q.identity.subject,
-                        "relation": q.identity.relation,
-                        "answer": q.identity.answer,
-                        "identity_hash": q.identity.identity_hash,
-                    }
-                    if q.identity
-                    else None
-                ),
-            }
-            for q in puzzle.questions
-        ],
-        "super_questions": [
-            {
-                "id": q.id,
-                "topic": q.topic,
-                "question": q.question,
-                "options": q.options,
-                "correct_index": q.correct_index,
-                "explanation": q.explanation,
-                "identity": (
-                    {
-                        "subject": q.identity.subject,
-                        "relation": q.identity.relation,
-                        "answer": q.identity.answer,
-                        "identity_hash": q.identity.identity_hash,
-                    }
-                    if q.identity
-                    else None
-                ),
-            }
-            for q in puzzle.super_questions
-        ],
+        "questions": [editor_question_payload(q) for q in puzzle.questions],
+        "super_questions": [editor_question_payload(q) for q in puzzle.super_questions],
     }
 
 
@@ -2385,27 +2338,115 @@ async def api_admin_broadcast_errors():
         return jsonify(error="journal_unavailable", available=False), 503
 
 
+class _OfferSource(NamedTuple):
+    table: str
+    alias: str
+    active: str
+    delivery: str
+    emoji: str
+    projection: str
+
+
+_DAILY_OFFER_SQL = """COALESCE(pref.is_subscribed, FALSE)     AS is_subscribed,
+                       pref.discovery_last_sent_at,
+                       pref.discovery_snoozed_until,
+                       pref.last_sent_puzzle_date"""
+_HOROSCOPE_OFFER_SQL = """COALESCE(hs.is_active, FALSE)       AS is_subscribed,
+                       hs.discovery_last_sent_at,
+                       hs.sign,
+                       hs.last_today_sent"""
+_TAROT_OFFER_SQL = """COALESCE(ts.is_subscribed, FALSE)    AS is_subscribed,
+                       ts.discovery_last_sent_at,
+                       ts.last_sent_date"""
+_OFFER_SOURCES = {
+    "daily_challenge": _OfferSource(
+        "public.crocodile_daily_preferences", "pref", "is_subscribed", "last_sent_puzzle_date", "🎮", _DAILY_OFFER_SQL
+    ),
+    "horoscope": _OfferSource(
+        "horoscope_subscriptions", "hs", "is_active", "last_today_sent", "⭐", _HOROSCOPE_OFFER_SQL
+    ),
+    "tarot": _OfferSource(
+        "public.tarot_daily_subscriptions", "ts", "is_subscribed", "last_sent_date", "🔮", _TAROT_OFFER_SQL
+    ),
+}
+
+
+def _offer_iso(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+async def _offer_history_rows(
+    channel: str, status: str, never_sent: bool, user_id: int | None, limit: int, offset: int
+) -> list[dict]:
+    now = datetime.datetime.now(datetime.UTC)
+    rows: list[dict] = []
+    for name, source in _OFFER_SOURCES.items():
+        if channel not in ("all", name):
+            continue
+        alias = source.alias
+        active = f"COALESCE({alias}.{source.active}, FALSE)"
+        params = () if user_id is None else (user_id,)
+        where = ["u.user_id = $1"] if params else []
+        if never_sent:
+            where.append(f"{alias}.discovery_last_sent_at IS NULL")
+        if status in ("subscribed", "not_subscribed"):
+            where.append(f"{active} = {'TRUE' if status == 'subscribed' else 'FALSE'}")
+        elif status == "snoozed" and name == "daily_challenge":
+            where.append(f"{alias}.discovery_snoozed_until > NOW()")
+        conditions = "WHERE " + " AND ".join(where) if where else ""
+        limit_arg = len(params) + 1
+        page = await database.db_query(
+            f"""
+                SELECT u.user_id,
+                       u.display_name,
+                       {source.projection}
+                FROM public.users u
+                LEFT JOIN {source.table} {alias} ON {alias}.user_id = u.user_id
+                {conditions}
+                ORDER BY u.user_id
+                LIMIT ${limit_arg} OFFSET ${limit_arg + 1}
+                """,
+            (*params, limit, offset),
+        )
+        prior_channels = {row["user_id"] for row in rows}
+        for row in page:
+            if row["user_id"] in prior_channels:
+                continue
+            snoozed = row.get("discovery_snoozed_until")
+            rows.append(
+                {
+                    "user_id": row["user_id"],
+                    "display_name": row.get("display_name"),
+                    "channel": name,
+                    "channel_emoji": source.emoji,
+                    "is_subscribed": bool(row.get("is_subscribed")),
+                    "offer_sent_at": _offer_iso(row.get("discovery_last_sent_at")),
+                    "snoozed_until": _offer_iso(snoozed),
+                    "snoozed_active": bool(snoozed and snoozed > now),
+                    "last_delivery": _offer_iso(row.get(source.delivery)),
+                }
+            )
+    return rows
+
+
 @quart_app.route("/api/admin/broadcast/offer-history", methods=["GET"])
 @require_auth
 async def api_admin_broadcast_offer_history():
-    """Unified offer history across all broadcast channels.
+    """Return the first eligible channel for each user, after paging each channel separately.
 
-    Returns all reachable users with their offer/subscription state per channel.
-    Supports filtering by channel, subscription status, and "never offered" flag.
-
-    Query params:
-      channel     – "daily_challenge" | "horoscope" | "tarot" | "all" (default)
-      status      – "subscribed" | "not_subscribed" | "snoozed" | "" (all)
-      never_sent  – "1" → only users who never received any offer
-      user_id     – exact user_id filter
-      limit       – 1..200 (default 50)
-      offset      – pagination offset (default 0)
+    Channel: daily_challenge, horoscope, tarot or all. Status: subscribed, not_subscribed or snoozed.
+    Optional filters: exact user_id, never_sent=1. Limit: 1–200 (default 50); offset starts at 0.
     """
-
     channel = request.args.get("channel", "all").strip()
     status_filter = request.args.get("status", "").strip()
     never_sent = request.args.get("never_sent", "").strip() == "1"
     user_id_raw = request.args.get("user_id", "").strip()
+    try:
+        user_id = int(user_id_raw) if user_id_raw else None
+    except ValueError:
+        return jsonify(error="invalid_user_id"), 400
+    if user_id is not None and not -(2**63) <= user_id < 2**63:
+        return jsonify(error="invalid_user_id"), 400
     try:
         limit = max(1, min(200, int(request.args.get("limit", 50))))
         offset = max(0, int(request.args.get("offset", 0)))
@@ -2413,188 +2454,7 @@ async def api_admin_broadcast_offer_history():
         limit, offset = 50, 0
 
     try:
-        now = datetime.datetime.now(datetime.UTC)
-        rows_out: list[dict] = []
-
-        if channel in ("daily_challenge", "all"):
-            where: list[str] = []
-            params: list = []
-            idx = 1
-
-            if user_id_raw:
-                try:
-                    where.append(f"u.user_id = ${idx}")
-                    params.append(int(user_id_raw))
-                    idx += 1
-                except ValueError:
-                    pass
-
-            if never_sent:
-                where.append("pref.discovery_last_sent_at IS NULL")
-
-            if status_filter == "subscribed":
-                where.append("COALESCE(pref.is_subscribed, FALSE) = TRUE")
-            elif status_filter == "not_subscribed":
-                where.append("COALESCE(pref.is_subscribed, FALSE) = FALSE")
-            elif status_filter == "snoozed":
-                where.append("pref.discovery_snoozed_until > NOW()")
-
-            where_sql = ("WHERE " + " AND ".join(where)) if where else ""
-            params.extend([limit, offset])
-
-            croc_rows = await database.db_query(
-                f"""
-                SELECT u.user_id,
-                       u.display_name,
-                       COALESCE(pref.is_subscribed, FALSE)     AS is_subscribed,
-                       pref.discovery_last_sent_at,
-                       pref.discovery_snoozed_until,
-                       pref.last_sent_puzzle_date
-                FROM public.users u
-                LEFT JOIN public.crocodile_daily_preferences pref ON pref.user_id = u.user_id
-                {where_sql}
-                ORDER BY u.user_id
-                LIMIT ${idx} OFFSET ${idx + 1}
-                """,
-                tuple(params),
-            )
-            for r in croc_rows:
-                snoozed = r.get("discovery_snoozed_until")
-                rows_out.append(
-                    {
-                        "user_id": r["user_id"],
-                        "display_name": r.get("display_name"),
-                        "channel": "daily_challenge",
-                        "channel_emoji": "🎮",
-                        "is_subscribed": bool(r.get("is_subscribed")),
-                        "offer_sent_at": r["discovery_last_sent_at"].isoformat()
-                        if r.get("discovery_last_sent_at")
-                        else None,
-                        "snoozed_until": snoozed.isoformat() if snoozed else None,
-                        "snoozed_active": bool(snoozed and snoozed > now),
-                        "last_delivery": r["last_sent_puzzle_date"].isoformat()
-                        if r.get("last_sent_puzzle_date")
-                        else None,
-                    }
-                )
-
-        if channel in ("horoscope", "all"):
-            where_h: list[str] = []
-            params_h: list = []
-            idx_h = 1
-
-            if user_id_raw:
-                try:
-                    where_h.append(f"u.user_id = ${idx_h}")
-                    params_h.append(int(user_id_raw))
-                    idx_h += 1
-                except ValueError:
-                    pass
-
-            if never_sent:
-                where_h.append("hs.discovery_last_sent_at IS NULL")
-
-            if status_filter == "subscribed":
-                where_h.append("COALESCE(hs.is_active, FALSE) = TRUE")
-            elif status_filter == "not_subscribed":
-                where_h.append("COALESCE(hs.is_active, FALSE) = FALSE")
-
-            where_h_sql = ("WHERE " + " AND ".join(where_h)) if where_h else ""
-            params_h.extend([limit, offset])
-
-            horo_rows = await database.db_query(
-                f"""
-                SELECT u.user_id,
-                       u.display_name,
-                       COALESCE(hs.is_active, FALSE)       AS is_subscribed,
-                       hs.discovery_last_sent_at,
-                       hs.sign,
-                       hs.last_today_sent
-                FROM public.users u
-                LEFT JOIN horoscope_subscriptions hs ON hs.user_id = u.user_id
-                {where_h_sql}
-                ORDER BY u.user_id
-                LIMIT ${idx_h} OFFSET ${idx_h + 1}
-                """,
-                tuple(params_h),
-            )
-            existing_ids = {r["user_id"] for r in rows_out}
-            for r in horo_rows:
-                uid = r["user_id"]
-                entry = {
-                    "user_id": uid,
-                    "display_name": r.get("display_name"),
-                    "channel": "horoscope",
-                    "channel_emoji": "⭐",
-                    "is_subscribed": bool(r.get("is_subscribed")),
-                    "offer_sent_at": r["discovery_last_sent_at"].isoformat()
-                    if r.get("discovery_last_sent_at")
-                    else None,
-                    "snoozed_until": None,
-                    "snoozed_active": False,
-                    "last_delivery": r["last_today_sent"].isoformat() if r.get("last_today_sent") else None,
-                }
-                if uid not in existing_ids:
-                    rows_out.append(entry)
-
-        if channel in ("tarot", "all"):
-            where_t: list[str] = []
-            params_t: list = []
-            idx_t = 1
-
-            if user_id_raw:
-                try:
-                    where_t.append(f"u.user_id = ${idx_t}")
-                    params_t.append(int(user_id_raw))
-                    idx_t += 1
-                except ValueError:
-                    pass
-
-            if never_sent:
-                where_t.append("ts.discovery_last_sent_at IS NULL")
-
-            if status_filter == "subscribed":
-                where_t.append("COALESCE(ts.is_subscribed, FALSE) = TRUE")
-            elif status_filter == "not_subscribed":
-                where_t.append("COALESCE(ts.is_subscribed, FALSE) = FALSE")
-
-            where_t_sql = ("WHERE " + " AND ".join(where_t)) if where_t else ""
-            params_t.extend([limit, offset])
-
-            tarot_rows = await database.db_query(
-                f"""
-                SELECT u.user_id,
-                       u.display_name,
-                       COALESCE(ts.is_subscribed, FALSE)    AS is_subscribed,
-                       ts.discovery_last_sent_at,
-                       ts.last_sent_date
-                FROM public.users u
-                LEFT JOIN public.tarot_daily_subscriptions ts ON ts.user_id = u.user_id
-                {where_t_sql}
-                ORDER BY u.user_id
-                LIMIT ${idx_t} OFFSET ${idx_t + 1}
-                """,
-                tuple(params_t),
-            )
-            existing_ids_2 = {r["user_id"] for r in rows_out}
-            for r in tarot_rows:
-                uid = r["user_id"]
-                entry = {
-                    "user_id": uid,
-                    "display_name": r.get("display_name"),
-                    "channel": "tarot",
-                    "channel_emoji": "🔮",
-                    "is_subscribed": bool(r.get("is_subscribed")),
-                    "offer_sent_at": r["discovery_last_sent_at"].isoformat()
-                    if r.get("discovery_last_sent_at")
-                    else None,
-                    "snoozed_until": None,
-                    "snoozed_active": False,
-                    "last_delivery": r["last_sent_date"].isoformat() if r.get("last_sent_date") else None,
-                }
-                if uid not in existing_ids_2:
-                    rows_out.append(entry)
-
+        rows_out = await _offer_history_rows(channel, status_filter, never_sent, user_id, limit, offset)
         return jsonify({"total": len(rows_out), "rows": rows_out})
     except Exception as exc:
         logging.error("Broadcast offer-history error: %s", exc, exc_info=True)

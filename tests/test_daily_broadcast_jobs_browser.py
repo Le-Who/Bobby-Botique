@@ -180,9 +180,11 @@ async def test_reload_batches_poll_together_pause_offline_hidden_and_keep_retry_
         r"""
     page.setDefaultTimeout(2500);
     const parentOp='44444444-4444-4444-8444-444444444444',childOp='55555555-5555-4555-8555-555555555555';
-    let reads=0,posts=0;
+    const quiet = await require('./admin_daily_poll_clock.cjs')(page, '/api/admin/broadcast/jobs');
+    let reads=0,posts=0,sent=0;
     const parent={...payload.batch,operation_id:parentOp,state:'finished',pending:0,failed:1,retryable_failed:1};
-    const child={...payload.batch,batch_id:payload.child_id,parent_batch_id:payload.batch_id,operation_id:childOp};
+    const child={...payload.batch,batch_id:payload.child_id,parent_batch_id:payload.batch_id,operation_id:childOp,total:5};
+    const childShows=n=>page.locator('[data-batch-operation="'+childOp+'"] p').filter({hasText:'Отправлено: '+n+' ·'}).waitFor({state:'attached'});
     await page.addInitScript(({parentOp,childOp,batchId,childId})=>{
       sessionStorage.setItem('admin-broadcast-batches-v1',JSON.stringify({operations:[{operation_id:parentOp,batch_id:batchId},{operation_id:childOp,batch_id:childId}],filters:{channel:'tarot'}}));
       window.__hidden=false;window.__offline=false;
@@ -193,26 +195,30 @@ async def test_reload_batches_poll_together_pause_offline_hidden_and_keep_retry_
       const url=new URL(route.request().url());
       if(route.request().method()==='POST'){posts++;return route.fulfill({status:500,json:{}});}
       if(url.pathname==='/api/admin/broadcast/jobs'){
-        reads++;const ids=url.searchParams.get('operations').split(',');assert.ok(ids.length<=10);
-        return route.fulfill({json:{items:ids.map(operation_id=>({operation_id,available:true,batch:operation_id===parentOp?parent:child}))}});
+        reads++;const ids=url.searchParams.get('operations').split(',');
+        assert.deepEqual([...ids].sort(),(reads===1?[parentOp,childOp]:[childOp]).sort());
+        return route.fulfill({json:{items:ids.map(operation_id=>({operation_id,available:true,batch:operation_id===parentOp?parent:{...child,state:sent?'running':'queued',sent,pending:5-sent}}))}});
       }
       return route.fulfill({json:{channels:[],rows:[],events:[]}});
     });
     await page.goto('http://natal.test/admin_daily#broadcast');
-    await page.waitForFunction(()=>document.getElementById('broadcast-jobs-list').textContent.includes('Ошибки: 1'));
+    await page.clock.runFor(1);await childShows(0);
+    assert.match(await page.locator('[data-batch-operation="'+parentOp+'"]').textContent(),/Ошибки: 1/);
+    assert.equal(reads,1);
     assert.equal(await page.locator('[data-batch-operation="'+parentOp+'"] [data-broadcast-retry]').isDisabled(),true,'An existing child fences a second parent retry after reload');
     assert.equal(await page.locator('#broadcast-journal-channel').inputValue(),'tarot');
     assert.equal(posts,0,'Restoring operation IDs only reads status');
+    sent=1;await page.clock.runFor(2150);await childShows(1);assert.equal(reads,2);
     await page.evaluate(()=>{window.__hidden=true;document.dispatchEvent(new Event('visibilitychange'));});
-    const paused=reads;await page.waitForTimeout(2150);assert.equal(reads,paused);
-    await page.evaluate(()=>{window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));});
-    await page.waitForTimeout(80);assert.ok(reads>paused);
+    const paused=reads;await quiet(2150);assert.equal(reads,paused);
+    sent=2;await page.evaluate(()=>{window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));});
+    await page.clock.runFor(1);await childShows(2);assert.equal(reads,paused+1);
     await page.evaluate(()=>{window.__offline=true;dispatchEvent(new Event('offline'));});
-    const offlineReads=reads;await page.waitForTimeout(2150);assert.equal(reads,offlineReads);
-    await page.evaluate(()=>{window.__offline=false;dispatchEvent(new Event('online'));});
-    await page.waitForTimeout(80);assert.ok(reads>offlineReads);
+    const offlineReads=reads;await quiet(2150);assert.equal(reads,offlineReads);
+    sent=3;await page.evaluate(()=>{window.__offline=false;dispatchEvent(new Event('online'));});
+    await page.clock.runFor(1);await childShows(3);assert.equal(reads,offlineReads+1);
     await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
-    const left=reads;await page.waitForTimeout(2150);assert.equal(reads,left);
+    const left=reads;await quiet(2150);assert.equal(reads,left);
     assert.equal(posts,0);
 """,
     )
@@ -355,5 +361,99 @@ async def test_late_admission_after_pagehide_preserves_operation_without_startin
     await held.fulfill({status:202,json:{batch:payload.batch,admission:{state:'accepted'}}});
     await page.waitForTimeout(150);assert.equal(reads,before,'A late POST response cannot restart status reads after pagehide');
     assert.equal(posts,1);assert.ok(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('admin-broadcast-batches-v1')).operations.length===1));
+""",
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_offer_filter_explains_invalid_user_id_and_recovers_without_mutation():
+    _run_browser_regression(
+        await _payload(),
+        r"""
+    const writes = [];
+    await page.route('**/api/**', route => {
+      const req = route.request(), url = new URL(req.url());
+      if (req.method() !== 'GET') writes.push(req.method());
+      if (!url.pathname.endsWith('/offer-history')) return route.fulfill({json:{}});
+      if (url.searchParams.get('user_id') === 'oops') return route.fulfill({status:400,json:{error:'invalid_user_id'}});
+      return route.fulfill({json:{total:1,rows:[{user_id:77,channel:'tarot',channel_emoji:'T',display_name:'Synthetic'}]}});
+    });
+    await page.goto('http://natal.test/admin_daily#broadcast');
+    const field = page.locator('#offer-filter-uid'), search = page.locator('#btn-load-offers');
+    await field.fill('oops');
+    await search.click();
+    await page.waitForSelector('#offer-tbody .error-state-msg');
+    assert.match(await page.locator('#offer-tbody').textContent(), /Введите числовой ID пользователя/);
+    assert.equal(await page.locator('#offer-tbody .offer-row-chk').count(), 0);
+    await field.fill('77');
+    await search.click();
+    await page.waitForSelector('#offer-tbody .offer-row-chk');
+    assert.equal(await page.locator('#offer-tbody .offer-row-chk').getAttribute('value'), '77');
+    assert.deepEqual(writes, []);
+""",
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_latest_offer_search_owns_table_after_out_of_order_responses():
+    _run_browser_regression(
+        await _payload(),
+        r"""
+    page.setDefaultTimeout(3000);
+    await page.addInitScript(() => {
+      const listen = EventTarget.prototype.addEventListener;
+      window.doneSearches = [];
+      EventTarget.prototype.addEventListener = function(type, fn, opts) {
+        if (type !== 'click' || this.id !== 'btn-load-offers') return listen.call(this, type, fn, opts);
+        return listen.call(this, type, function(event) {
+          const filter = document.getElementById('offer-filter-uid').value;
+          const run = fn.call(this, event);
+          return Promise.resolve(run).finally(() => window.doneSearches.push(filter));
+        }, opts);
+      };
+    });
+    const queued = [], writes = [];
+    await page.route('**/api/**', route => {
+      const req = route.request(), url = new URL(req.url());
+      if (req.method() !== 'GET') { writes.push(req.method()); return route.abort('blockedbyclient'); }
+      if (url.pathname.endsWith('/offer-history') && queued.length) {
+        const [expected, resolve] = queued.shift();
+        assert.equal(url.searchParams.get('user_id'), expected);
+        resolve(route); return;
+      }
+      return route.fulfill({json:{rows:[],total:0,channels:[],days:[]}});
+    });
+    await page.goto('http://natal.test/admin_daily#broadcast');
+    const field = page.locator('#offer-filter-uid'), tbody = page.locator('#offer-tbody');
+    async function start(id) {
+      const pending = new Promise(resolve => queued.push([id, resolve]));
+      await field.fill(id); await page.locator('#btn-load-offers').click();
+      return pending;
+    }
+    async function finish(route, id) {
+      if (id === 'lost') await route.abort('failed');
+      else if (id === 'oops') await route.fulfill({status:400,json:{error:'invalid_user_id'}});
+      else await route.fulfill({json:{rows:[{user_id:Number(id),channel:'tarot',display_name:id}],total:1}});
+      await page.waitForFunction(value => window.doneSearches.includes(value), id);
+    }
+    async function view() {
+      return [await tbody.innerText(), await page.locator('#offer-count-label').innerText(),
+        await page.locator('#offer-prev').isDisabled(), await page.locator('#offer-next').isDisabled()];
+    }
+    for (const [older, latest] of [['95','oops'],['oops','77'],['95','77'],['lost','77']]) {
+      await page.evaluate(() => { window.doneSearches = []; });
+      const first = await start(older), last = await start(latest);
+      await finish(last, latest);
+      const result = await view();
+      if (latest === 'oops') assert.match(result[0], /Введите числовой ID/);
+      else assert.equal(await tbody.locator('.offer-row-chk').getAttribute('value'), latest);
+      await finish(first, older);
+      assert.equal(await field.inputValue(), latest);
+      assert.deepEqual(await view(), result);
+      assert.deepEqual(await page.evaluate(() => window.doneSearches), [latest, older]);
+    }
+    assert.deepEqual(writes, []);
 """,
     )

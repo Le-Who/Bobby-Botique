@@ -6,8 +6,11 @@ Conversation commands: see cmd_conversations.py
 
 import logging
 import os
+import re
+from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
+from telegram.constants import MessageLimit
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -29,11 +32,21 @@ from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
-from app.repos.chats import get_user_chat, update_user_chat
+from app.repos.chat_reset import reset_active_topic
+from app.repos.chats import (
+    append_chat_exchange,
+    get_chat_settings,
+    get_thinking_settings,
+    get_user_chat,
+    read_telegram_prompt,
+    toggle_search_preference,
+    write_telegram_prompt,
+)
 from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
 from app.utils.json_compat import json
+from app.utils.text_format import fits_telegram_html
 
 register_controlled_text(
     "trivia.explain",
@@ -83,14 +96,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        chat_state = await get_user_chat(user_id)
-        inline_history = [
-            {"role": "user", "parts": [ctx["q"]]},
-            {"role": "model", "parts": [ctx["a"]]},
-        ]
-        chat_state.history = chat_state.history[-20:] + inline_history
-        chat_state._original_length = 0
-        await update_user_chat(user_id, chat_state)
+        if not await append_chat_exchange(user_id, ctx["q"], ctx["a"]):
+            await update.message.reply_text("Не удалось добавить контекст. Попробуй открыть ссылку повторно.")
+            return
 
         tone_hint = ""
         if ctx.get("tone") == "formal":
@@ -170,13 +178,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        chat_state = await get_user_chat(user_id)
-        chat_state.history = chat_state.history[-20:] + [
-            {"role": "user", "parts": [ai_prompt]},
-            {"role": "model", "parts": [ai_response]},
-        ]
-        chat_state._original_length = 0
-        await update_user_chat(user_id, chat_state)
+        await append_chat_exchange(user_id, ai_prompt, ai_response)
 
         await thinking_msg.delete()
         header = f"🧠 <b>{_html.escape(q.question)}</b>\n<i>Правильный ответ: {_html.escape(correct_answer)}</i>\n\n"
@@ -196,7 +198,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await start_subscribe_horoscope(update, context)
         return
 
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
     await leave_tarot_for_chat(user_id, update.message)
     formatted_text, parse_mode, reply_markup = await menus.get_start_menu_content(chat_state, user_id=user_id)
 
@@ -229,26 +231,43 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     logging.info("Help command completed successfully for user %s", user_id)
 
 
+_PROMPT_CHARS_NORMALIZED_BY_TELEGRAM = re.compile(
+    r"[\x00-\x09\x0b-\x1f\u030a\u0333\u033f\u2028-\u202e]|[\u200e\u200f]{2}"
+)
+
+
 @authorized_only
 async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-
     if not context.args:
-        current_prompt = chat_state.system_prompt
-        prompt_display = f"`{current_prompt}`" if current_prompt else "_(не задана, используется стандартная)_"
-
+        confirmed, current_prompt = await read_telegram_prompt(user_id)
+        if not confirmed:
+            await update.message.reply_text("Не удалось загрузить текущую инструкцию. Попробуйте ещё раз.")
+            return
         help_text = (
-            f"⚙️ **Текущая системная инструкция:**\n{prompt_display}\n\n"
-            "📝 **Как изменить:**\n"
-            "`/setprompt Вы - опытный программист Python...`\n\n"
-            "🧹 **Как сбросить:**\n"
-            "`/setprompt clear`"
+            "📝 <b>Как изменить:</b>\n<code>/setprompt Вы - опытный программист Python...</code>\n\n"
+            "🧹 <b>Как сбросить:</b>\n<code>/setprompt clear</code>"
         )
-        formatted_text, parse_mode = TelegramFormatter.format_text(help_text)
-        await update.message.reply_text(formatted_text, parse_mode=parse_mode)
+        prompt = current_prompt or ""
+        if len(prompt) <= MessageLimit.MAX_TEXT_LENGTH and not _PROMPT_CHARS_NORMALIZED_BY_TELEGRAM.search(prompt):
+            display = f"<code>{escape(prompt)}</code>" if prompt else "<i>(не задана, используется стандартная)</i>"
+            preview = f"⚙️ <b>Текущая системная инструкция:</b>\n{display}\n\n{help_text}"
+            if fits_telegram_html(preview, len(preview)):
+                await update.message.reply_text(preview, parse_mode="HTML")
+                return
+        if update.message.chat.type == "private" and update.message.chat_id == user_id:
+            await update.message.reply_document(
+                document=prompt.encode("utf-8"),
+                filename="system_prompt.txt",
+                caption=f"📄 Текущая системная инструкция в файле.\n\n{help_text}",
+                parse_mode="HTML",
+            )
+        else:
+            await update.message.reply_text(
+                "Отправьте /setprompt в личном чате с ботом, чтобы получить инструкцию целиком."
+            )
         return
 
     if _is_user_busy(user_id):
@@ -259,10 +278,10 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     clear = command_arg in ("clear", "reset") and len(context.args) == 1
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        chat_state.system_prompt = None if clear else prompt
-        if not await update_user_chat(user_id, chat_state):
-            await update.message.reply_text("❌ Не удалось сохранить инструкцию. Попробуйте снова.")
+        if not await write_telegram_prompt(user_id, None if clear else prompt):
+            await update.message.reply_text(
+                "Не удалось подтвердить изменение. Откройте /setprompt, чтобы проверить инструкцию."
+            )
             return
     if clear:
         await update.message.reply_text("✅ Системная инструкция сброшена. Использую стандартное поведение.")
@@ -278,9 +297,7 @@ async def roles_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-
-    text, _, reply_markup = await menus.get_roles_menu_content(user_id, chat_state)
+    text, _, reply_markup = await menus.get_roles_menu_content(user_id)
     await update.message.reply_text(text, reply_markup=reply_markup)
 
 
@@ -295,12 +312,16 @@ async def new_chat_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        chat_state.history = []
-        chat_state.token_count = 0
-        chat_state.system_prompt = None
-        if not await update_user_chat(user_id, chat_state):
-            await update.message.reply_text("❌ Не удалось начать новый чат. Попробуйте снова.")
+        saved = await reset_active_topic(user_id, research="keep")
+        if not saved:
+            await update.message.reply_text(
+                t(
+                    "chat.reset_unconfirmed",
+                    language_from_telegram(getattr(update.effective_user, "language_code", None)),
+                )
+                if saved is None
+                else "❌ Не удалось начать новый чат. Попробуйте снова."
+            )
             return
         from app.state import clear_retry_request
 
@@ -340,7 +361,7 @@ async def model_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
 
     formatted_text, parse_mode, reply_markup = menus.get_model_menu_content(chat_state, context)
 
@@ -355,9 +376,11 @@ async def research_mode_command(update: Update, context: ContextTypes.DEFAULT_TY
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-    chat_state.search_enabled = not chat_state.search_enabled
-    await update_user_chat(user_id, chat_state)
+    chat_state = await toggle_search_preference(user_id)
+    if chat_state is None:
+        lang = language_from_telegram(getattr(update.effective_user, "language_code", None))
+        await update.message.reply_text(t("search.unconfirmed", lang))
+        return
     status_text = "ВКЛЮЧЕН" if chat_state.search_enabled else "ВЫКЛЮЧЕН"
 
     formatted_text, parse_mode = TelegramFormatter.format_text(f"🌐 Постоянный режим исследования *{status_text}*.")
@@ -560,7 +583,7 @@ async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_thinking_settings(user_id)
 
     if menus.openai_reasoning_readonly(chat_state):
         text = (
@@ -607,7 +630,10 @@ async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     from app.repos.chats import update_thinking_level
 
-    await update_thinking_level(user_id, level)
+    if not await update_thinking_level(user_id, level, observed=chat_state):
+        lang = language_from_telegram(getattr(update.effective_user, "language_code", None))
+        await update.message.reply_text(t("thinking.save_unconfirmed", lang))
+        return
     chat_state.thinking_level = level
 
     label = _THINKING_LABELS.get(level, level or _THINKING_LABELS[None])
@@ -628,7 +654,7 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_chat_settings(user_id)
 
     model = menus.effective_chat_model(chat_state) or "(по умолчанию)"
     thinking = _thinking_display(chat_state)

@@ -212,7 +212,11 @@ const BroadcastModule = (() => {
     countEl.textContent = `${n} выбрано`;
   }
 
+  let currentOfferRead;
+
   async function loadOfferHistory(offset = 0) {
+    const read = Symbol();
+    currentOfferRead = read;
     offerOffset = offset;
     const channel = document.getElementById('offer-filter-channel').value;
     const status  = document.getElementById('offer-filter-status').value;
@@ -232,8 +236,12 @@ const BroadcastModule = (() => {
 
     try {
       const res = await fetch('/api/admin/broadcast/offer-history?' + params, { headers: getHeaders });
+      if (res.status === 400 && (await res.json().catch(() => null))?.error === 'invalid_user_id') {
+        throw new Error('Введите числовой ID пользователя.');
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (read !== currentOfferRead) return;
       if (data.error) throw new Error(data.error);
       const rows = data.rows || [];
       document.getElementById('offer-count-label').textContent = `Всего: ${data.total}`;
@@ -299,6 +307,7 @@ const BroadcastModule = (() => {
       document.getElementById('offer-prev').disabled = offset <= 0;
       document.getElementById('offer-next').disabled = rows.length < OFFER_LIMIT;
     } catch (e) {
+      if (read !== currentOfferRead) return;
       tbody.innerHTML = `<tr><td colspan="8" class="error-state"><div class="error-state-icon">🚨</div><div class="error-state-msg">${escapeHtml(e.message)}</div></td></tr>`;
     }
   }

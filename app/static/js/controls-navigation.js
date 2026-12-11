@@ -11,6 +11,9 @@
   const toolbar = context.closest('.view-toolbar');
   const images = document.getElementById('images');
   let contextFrame = 0;
+  let tabKey = false;
+  let tabField = null;
+  let documentScrolling = false;
   const filters = [
     ['process-search', 'process'],
     ['process-group', 'group'],
@@ -43,7 +46,25 @@
     queueImageContext();
   }
 
+  function cancelTabFocus() {
+    tabKey = false;
+    tabField = null;
+  }
+
+  function settleTabFocus() {
+    const field = tabField;
+    if (!field || field !== document.activeElement) return;
+    const rect = field.getBoundingClientRect();
+    if (rect.top < toolbar.getBoundingClientRect().bottom || rect.bottom > innerHeight) {
+      field.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (tabField === field && !documentScrolling) tabField = null;
+    }));
+  }
+
   function showSection({ focus = false, alignImageTarget = false } = {}) {
+    cancelTabFocus();
     const selected = location.hash.slice(1);
     const imageTarget = imageLinks.some(link => link.hash === `#${selected}`) ? document.getElementById(selected) : null;
     const id = imageTarget ? 'images' : sections.some(section => section.id === selected) ? selected : 'processes';
@@ -113,7 +134,29 @@
   new MutationObserver(() => { visibleRevision.textContent = revision.textContent; }).observe(revision, { childList: true, characterData: true, subtree: true });
   new ResizeObserver(queueImageContext).observe(images);
   new ResizeObserver(syncStickyOffset).observe(toolbar);
-  window.addEventListener('scroll', queueImageContext, { passive: true });
+  document.addEventListener('keydown', event => {
+    cancelTabFocus();
+    tabKey = event.key === 'Tab' && !event.defaultPrevented && !images.hidden;
+  });
+  document.addEventListener('keyup', event => {
+    if (event.key === 'Tab') tabKey = false;
+  });
+  document.addEventListener('focusin', event => {
+    tabField = tabKey && images.contains(event.target) ? event.target : null;
+    tabKey = false;
+    settleTabFocus();
+  });
+  window.addEventListener('scroll', () => {
+    documentScrolling = true;
+    queueImageContext();
+  }, { passive: true });
+  document.addEventListener('scrollend', () => {
+    documentScrolling = false;
+    settleTabFocus();
+  });
+  for (const type of ['wheel', 'pointerdown', 'resize']) {
+    window.addEventListener(type, cancelTabFocus, { capture: true, passive: true });
+  }
   window.addEventListener('resize', syncStickyOffset);
   document.addEventListener('controls:snapshot', () => {
     if (imageLinks.some(link => link.hash === location.hash)) showSection({ alignImageTarget: true });

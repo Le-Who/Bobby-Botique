@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import UTC, datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -10,6 +9,8 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from app.config import settings
+from app.games import daily_entry_keyboard as entry
+from app.games import daily_telegram_delivery as delivery
 from app.games.daily_telegram_delivery import is_unreachable_chat_error, retire_unreachable_daily_recipient
 from app.games.daily_trivia import ensure_prepared_puzzles, prepare_daily_puzzle
 from app.repos import crocodile_daily as daily_delivery_repo
@@ -20,38 +21,16 @@ from app.utils.decorators import safe_handler
 logger = logging.getLogger(__name__)
 
 
-def _webapp_base() -> str:
-    base = getattr(settings, "WEBAPP_BASE_URL", "").strip().rstrip("/")
-    if base:
-        return base
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
-    return webhook_url.split("/webhook")[0].rstrip("/")
-
-
 def daily_trivia_game_url() -> str:
-    base = _webapp_base()
-    return f"{base}/webapp/dailytrivia" if base else ""
+    return entry.game_url(getattr(settings, "WEBAPP_BASE_URL", ""), "/webapp/dailytrivia")
 
 
 def daily_trivia_play_button(label: str = "🧠 Начать Викторину") -> InlineKeyboardButton:
-    from app.bot_instance import get_bot
-
-    miniapp_short = getattr(settings, "MINIAPP_SHORT_NAME", "").strip()
-    bot = get_bot()
-    bot_username = getattr(bot, "username", "") if bot else ""
-    if miniapp_short and bot_username:
-        url = f"https://t.me/{bot_username}/{miniapp_short}?startapp=dailytrivia"
-    else:
-        url = daily_trivia_game_url() or "https://t.me"
-    return InlineKeyboardButton(label, url=url)
+    return entry.play_button(label, getattr(settings, "MINIAPP_SHORT_NAME", ""), "dailytrivia", daily_trivia_game_url)
 
 
 def daily_trivia_keyboard(*, include_subscribe: bool = False) -> InlineKeyboardMarkup:
-    rows = [[daily_trivia_play_button()]]
-    rows.append([InlineKeyboardButton("Выбрать другую игру", callback_data="dailycroc:choose")])
-    if include_subscribe:
-        rows.append([InlineKeyboardButton("Получать каждый день", callback_data="dailycroc:subscribe:trivia")])
-    return InlineKeyboardMarkup(rows)
+    return entry.keyboard(daily_trivia_play_button(), "trivia", include_subscribe=include_subscribe)
 
 
 def _entry_caption(puzzle_date) -> str:
@@ -249,28 +228,7 @@ async def check_daily_trivia_jobs(context: ContextTypes.DEFAULT_TYPE, *, admin_m
         logger.info("daily trivia delivery disabled by daily delivery switch")
         return
 
-    due_delivery = await daily_delivery_repo.get_due_deliveries(
-        puzzle_date=today, now=now, game_mode="trivia", default_game_mode=admin_mode
-    )
-    from app.broadcast_jobs import enqueue_scheduled
-
-    if due_delivery:
-        await enqueue_scheduled(
-            channel="daily_challenge",
-            user_ids=[int(item["user_id"]) for item in due_delivery],
-            effective_date=today,
-            variant="trivia",
-            mode="delivery",
-        )
-    discovery = await daily_delivery_repo.get_discovery_candidates(now=now) if admin_mode == "trivia" else []
-    if discovery:
-        await enqueue_scheduled(
-            channel="daily_challenge",
-            user_ids=[int(item["user_id"]) for item in discovery],
-            effective_date=today,
-            variant="trivia",
-            mode="offer",
-        )
+    await delivery.enqueue_daily_audiences(game="trivia", default_game=admin_mode, today=today, now=now)
 
 
 async def trivia_monthly_champions_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

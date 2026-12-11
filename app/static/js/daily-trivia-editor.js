@@ -38,6 +38,12 @@ function createDailyTriviaDrafts() {
     state.mainDirty = !same(state.draftMain, state.baseMain);
     state.superDirty = !same(state.draftSuper, state.baseSuper);
   }
+  function editRow(state, row) {
+    const key = row.superGame ? 'Super' : 'Main', dirty = row.superGame ? 'superDirty' : 'mainDirty';
+    const value = row.read(), draft = state['draft' + key], base = state['base' + key];
+    const next = draft.slice(); next[row.i] = value; state['draft' + key] = next;
+    state[dirty] = !same(value, base[row.i]) || state[dirty] && !same(state['draft' + key], base);
+  }
   function saved(date, section, submitted, puzzle) {
     const state = entries.get(date);
     if (!state) return receive(puzzle);
@@ -52,7 +58,7 @@ function createDailyTriviaDrafts() {
     state.mainDirty = !same(state.draftMain, nextMain); state.superDirty = !same(state.draftSuper, nextSuper);
     return state;
   }
-  return {get:date => entries.get(date), receive, replace, edit, saved, clone,
+  return {get:date => entries.get(date), receive, replace, edit, editRow, saved, clone,
     hasDirty:()=>[...entries.values()].some(state=>state.mainDirty || state.superDirty)};
 }
 
@@ -66,24 +72,33 @@ const TriviaModule = (() => {
   const drafts = createDailyTriviaDrafts();
   let editorFocus = null;
 
-  function captureDraft() {
-    if (selectedDate && drafts.get(selectedDate)) drafts.edit(selectedDate, getFormQuestions(), getFormSuperQuestions());
-    return drafts.get(selectedDate);
+  let questionRows = [], knownFields = new WeakSet();
+  function captureDraft(control) {
+    const state = drafts.get(selectedDate);
+    if (!state) return state;
+    if (control && knownFields.has(control)) {
+      for (const row of questionRows) if (row.changed()) drafts.editRow(state, row);
+    }
+    else {
+      questionRows = []; knownFields = new WeakSet();
+      drafts.edit(selectedDate, readForm(false), readForm(true));
+    }
+    return state;
   }
 
-  function rememberFocus(element) {
-    if (!element?.matches('input,textarea')) return;
-    editorFocus = {className:element.className, index:element.dataset.idx, name:element.name, value:element.value,
-      start:element.selectionStart, end:element.selectionEnd};
+  function questionFocus(element) {
+    if (!element?.matches('input,textarea') || !element.closest('#trivia-editor-questions,#trivia-editor-super-questions')) return null;
+    const selector = element.dataset.idx !== undefined
+      ? `.${CSS.escape(element.className)}[data-idx="${CSS.escape(element.dataset.idx)}"]`
+      : `input[name="${CSS.escape(element.name)}"][value="${CSS.escape(element.value)}"]`;
+    return {selector, start:element.selectionStart, end:element.selectionEnd, direction:element.selectionDirection};
   }
 
-  function restoreFocus() {
-    if (!editorFocus) return;
-    const selector = editorFocus.index !== undefined
-      ? `.${CSS.escape(editorFocus.className)}[data-idx="${CSS.escape(editorFocus.index)}"]`
-      : `input[name="${CSS.escape(editorFocus.name)}"][value="${CSS.escape(editorFocus.value)}"]`;
-    const element = document.querySelector(selector);
-    if (element) {element.focus(); if (editorFocus.start !== null) element.setSelectionRange(editorFocus.start, editorFocus.end);}
+  function restoreFocus(focus = editorFocus) {
+    const element = focus && document.querySelector(focus.selector);
+    if (!element) return;
+    element.focus();
+    if (focus.start !== null && element.selectionStart !== null) element.setSelectionRange(focus.start, focus.end, focus.direction);
   }
 
   function renderDraftStatus(state) {
@@ -95,9 +110,11 @@ const TriviaModule = (() => {
   }
 
   function renderDraft(state) {
+    const focus = questionFocus(document.activeElement);
+    questionRows = []; knownFields = new WeakSet();
     renderEditorQuestions(state.draftMain, state.draftSuper);
     renderDraftStatus(state);
-    restoreFocus();
+    restoreFocus(focus);
   }
 
   function saved(date, section, submitted, puzzle) {
@@ -286,42 +303,41 @@ const TriviaModule = (() => {
     document.querySelectorAll('#trivia-puzzles-list .s2048-puzzle').forEach(el=>el.classList.remove('active'));
   }
 
-  function renderEditorQuestions(questions, superQuestions) {
-    const container = document.getElementById('trivia-editor-questions');
-    const qList = [];
-    for (let i = 0; i < 5; i++) {
-      qList.push(questions[i] || {
-        id: i + 1,
-        topic: 'Общие знания',
-        question: '',
-        options: ['', '', '', ''],
-        correct_index: 0,
-        explanation: ''
-      });
-    }
+  const mainCards = {
+    count:5, prefix:'t-q-', title:'Вопрос', defaultTopic:'Общие знания',
+    border:'var(--border)', background:'var(--bg-surface)', accent:'var(--accent)',
+    topicHint:'Тема (напр. Наука)', subjectHint:'Напр. Пенициллин', relationHint:'Напр. первооткрыватель'
+  };
+  const superCards = {
+    count:3, prefix:'t-sq-', title:'⚡ Супервопрос', defaultTopic:'Сложная тема',
+    border:'rgba(255,128,191,0.3)', background:'rgba(255,0,128,0.04)', accent:'#ff80bf',
+    topicHint:'Тема', subjectHint:'Конкретная сущность', relationHint:'Конкретное отношение'
+  };
 
-    container.innerHTML = qList.map((q, i) => {
+  function questionCards(questions, view) {
+    return Array.from({length:view.count}, (_, i) => {
+      const q = questions[i] || {topic:view.defaultTopic, correct_index:0};
       const opts = q.options || ['', '', '', ''];
       while (opts.length < 4) opts.push('');
       return `
-        <div style="border:1px solid var(--border); border-radius:8px; padding:10px; background:var(--bg-surface);">
-          <div style="font-weight:700; font-size:0.8rem; color:var(--accent); margin-bottom:8px;">Вопрос #${i + 1}</div>
+        <div style="border:1px solid ${view.border}; border-radius:8px; padding:10px; background:${view.background};">
+          <div style="font-weight:700; font-size:0.8rem; color:${view.accent}; margin-bottom:8px;">${view.title} #${i + 1}</div>
           <div class="field" style="margin-bottom:6px;">
             <label>Тема</label>
-            <input type="text" class="t-q-topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="Тема (напр. Наука)">
+            <input type="text" class="${view.prefix}topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="${view.topicHint}">
           </div>
           <div class="field" style="margin-bottom:6px;">
             <label>Текст вопроса</label>
-            <textarea class="t-q-text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
+            <textarea class="${view.prefix}text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
             <div class="field">
               <label>Сущность факта</label>
-              <input type="text" class="t-q-subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="Напр. Пенициллин">
+              <input type="text" class="${view.prefix}subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="${view.subjectHint}">
             </div>
             <div class="field">
               <label>Что спрашиваем</label>
-              <input type="text" class="t-q-relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="Напр. первооткрыватель">
+              <input type="text" class="${view.prefix}relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="${view.relationHint}">
             </div>
           </div>
           <div class="field" style="margin-bottom:6px;">
@@ -329,125 +345,57 @@ const TriviaModule = (() => {
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${opts.slice(0, 4).map((opt, optIdx) => `
                 <div style="display:flex; align-items:center; gap:6px;">
-                  <input type="radio" name="t-q-correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
-                  <input type="text" class="t-q-opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
+                  <input type="radio" name="${view.prefix}correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
+                  <input type="text" class="${view.prefix}opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
                 </div>
               `).join('')}
             </div>
           </div>
           <div class="field">
             <label>Познавательное объяснение</label>
-            <textarea class="t-q-exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
+            <textarea class="${view.prefix}exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
           </div>
         </div>
       `;
     }).join('');
+  }
 
+  function renderEditorQuestions(questions, superQuestions) {
+    document.getElementById('trivia-editor-questions').innerHTML = questionCards(questions, mainCards);
     const superSection = document.getElementById('trivia-super-questions-section');
-    const superContainer = document.getElementById('trivia-editor-super-questions');
     if (superQuestions && superQuestions.length > 0) {
       superSection.style.display = 'block';
-      const sqList = [];
-      for (let i = 0; i < 3; i++) {
-        sqList.push(superQuestions[i] || {
-          id: i + 1, topic: 'Сложная тема', question: '', options: ['', '', '', ''], correct_index: 0, explanation: ''
-        });
-      }
-      superContainer.innerHTML = sqList.map((q, i) => {
-        const opts = q.options || ['', '', '', ''];
-        while (opts.length < 4) opts.push('');
-        return `
-          <div style="border:1px solid rgba(255,128,191,0.3); border-radius:8px; padding:10px; background:rgba(255,0,128,0.04);">
-            <div style="font-weight:700; font-size:0.8rem; color:#ff80bf; margin-bottom:8px;">⚡ Супервопрос #${i + 1}</div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Тема</label>
-              <input type="text" class="t-sq-topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="Тема">
-            </div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Текст вопроса</label>
-              <textarea class="t-sq-text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-              <div class="field">
-                <label>Сущность факта</label>
-                <input type="text" class="t-sq-subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="Конкретная сущность">
-              </div>
-              <div class="field">
-                <label>Что спрашиваем</label>
-                <input type="text" class="t-sq-relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="Конкретное отношение">
-              </div>
-            </div>
-            <div class="field" style="margin-bottom:6px;">
-              <label>Варианты ответа (отметьте точкой верный):</label>
-              <div style="display:flex; flex-direction:column; gap:4px;">
-                ${opts.slice(0, 4).map((opt, optIdx) => `
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <input type="radio" name="t-sq-correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
-                    <input type="text" class="t-sq-opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-            <div class="field">
-              <label>Познавательное объяснение</label>
-              <textarea class="t-sq-exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
-            </div>
-          </div>
-        `;
-      }).join('');
+      document.getElementById('trivia-editor-super-questions').innerHTML = questionCards(superQuestions, superCards);
     } else {
       superSection.style.display = 'none';
     }
   }
 
-
-  function getFormQuestions() {
-    const container = document.getElementById('trivia-editor-questions');
-    const questions = [];
-    for (let i = 0; i < 5; i++) {
-      const topic = container.querySelector(`.t-q-topic[data-idx="${i}"]`)?.value || 'Общие знания';
-      const question = container.querySelector(`.t-q-text[data-idx="${i}"]`)?.value || '';
-      const opt0 = container.querySelector(`.t-q-opt-0[data-idx="${i}"]`)?.value || '';
-      const opt1 = container.querySelector(`.t-q-opt-1[data-idx="${i}"]`)?.value || '';
-      const opt2 = container.querySelector(`.t-q-opt-2[data-idx="${i}"]`)?.value || '';
-      const opt3 = container.querySelector(`.t-q-opt-3[data-idx="${i}"]`)?.value || '';
-      const correctRadio = container.querySelector(`input[name="t-q-correct-${i}"]:checked`);
-      const correct_index = correctRadio ? parseInt(correctRadio.value) : 0;
-      const explanation = container.querySelector(`.t-q-exp[data-idx="${i}"]`)?.value || '';
-      const subject = container.querySelector(`.t-q-subject[data-idx="${i}"]`)?.value || question;
-      const relation = container.querySelector(`.t-q-relation[data-idx="${i}"]`)?.value || 'правильный ответ';
-
-      questions.push({
-        id: i + 1,
-        topic,
-        question,
-        options: [opt0, opt1, opt2, opt3],
-        correct_index,
-        explanation,
-        identity: { subject, relation, answer: [opt0, opt1, opt2, opt3][correct_index] || '' }
-      });
-    }
-    return questions;
-  }
-
-  function getFormSuperQuestions() {
-    const container = document.getElementById('trivia-editor-super-questions');
-    const questions = [];
-    for (let i = 0; i < 3; i++) {
-      const topic = container.querySelector(`.t-sq-topic[data-idx="${i}"]`)?.value || 'Общие знания';
-      const question = container.querySelector(`.t-sq-text[data-idx="${i}"]`)?.value || '';
-      const opt0 = container.querySelector(`.t-sq-opt-0[data-idx="${i}"]`)?.value || '';
-      const opt1 = container.querySelector(`.t-sq-opt-1[data-idx="${i}"]`)?.value || '';
-      const opt2 = container.querySelector(`.t-sq-opt-2[data-idx="${i}"]`)?.value || '';
-      const opt3 = container.querySelector(`.t-sq-opt-3[data-idx="${i}"]`)?.value || '';
-      const correctRadio = container.querySelector(`input[name="t-sq-correct-${i}"]:checked`);
-      const correct_index = correctRadio ? parseInt(correctRadio.value) : 0;
-      const explanation = container.querySelector(`.t-sq-exp[data-idx="${i}"]`)?.value || '';
-      const subject = container.querySelector(`.t-sq-subject[data-idx="${i}"]`)?.value || question;
-      const relation = container.querySelector(`.t-sq-relation[data-idx="${i}"]`)?.value || 'правильный ответ';
-      questions.push({ id: i + 1, topic, question, options: [opt0, opt1, opt2, opt3], correct_index, explanation, identity: { subject, relation, answer: [opt0, opt1, opt2, opt3][correct_index] || '' } });
-    }
-    return questions;
+  function readForm(superGame) {
+    const prefix = superGame ? 't-sq-' : 't-q-';
+    const container = document.getElementById(superGame ? 'trivia-editor-super-questions' : 'trivia-editor-questions');
+    return Array.from({length:superGame ? 3 : 5}, (_, i) => {
+      const controls = container.querySelectorAll(`[data-idx="${i}"],input[name="${prefix}correct-${i}"]`);
+      const fields = {}, radios = [], value = field => fields[field]?.value || '';
+      const raw = el => el.type === 'radio' && !el.checked ? null : el.value, observed = Array.from(controls, raw);
+      const row = {i, superGame, changed() {
+        let dirty = false;
+        controls.forEach((el, j) => { const v = raw(el); if (v !== observed[j]) { observed[j] = v; dirty = true; } });
+        return dirty;
+      }, read() {
+        const checked = radios.find(el => el.checked), correct_index = checked ? parseInt(checked.value) : 0;
+        const question = value('text'), options = Array.from({length:4}, (_, j) => value('opt-' + j));
+        return {id:i+1, topic:value('topic') || 'Общие знания', question, options, correct_index, explanation:value('exp'),
+          identity:{subject:value('subject') || question, relation:value('relation') || 'правильный ответ', answer:options[correct_index] || ''}};
+      }};
+      for (const el of controls) {
+        if (el.name === prefix + 'correct-' + i) radios.push(el);
+        else for (const cls of el.classList) if (cls.startsWith(prefix)) fields[cls.slice(prefix.length)] ??= el;
+        knownFields.add(el);
+      }
+      questionRows.push(row);
+      return row.read();
+    });
   }
 
   async function currentServerPuzzle(date) {
@@ -644,9 +592,9 @@ const TriviaModule = (() => {
     loadPuzzles();
 
     const pane = document.getElementById('trivia-editor-pane');
-    pane.addEventListener('focusin', event => rememberFocus(event.target));
-    pane.addEventListener('input', event => {rememberFocus(event.target); const state = captureDraft(); if (state) renderDraftStatus(state);});
-    pane.addEventListener('change', () => {const state = captureDraft(); if (state) renderDraftStatus(state);});
+    pane.addEventListener('focusout', event => {editorFocus = questionFocus(event.target) || editorFocus;});
+    pane.addEventListener('input', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
+    pane.addEventListener('change', event => {const state = captureDraft(event.target); if (state) renderDraftStatus(state);});
     document.getElementById('trivia-refresh-list').addEventListener('click', () => loadPuzzles());
     document.getElementById('trivia-editor-reload').addEventListener('click', () => loadPuzzles({discard:true}));
     document.getElementById('trivia-editor-continue').addEventListener('click', () => {document.getElementById('trivia-editor-conflict').hidden=true;restoreFocus();});

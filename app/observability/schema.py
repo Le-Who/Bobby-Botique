@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import traceback
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -109,6 +110,21 @@ def serialize_exception(
         if len(error.exceptions) > len(members):
             result["exceptions_truncated"] = len(error.exceptions) - len(members)
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class ExceptionEvidence:
+    """A structural snapshot detached from request objects, frame locals and messages."""
+
+    snapshot: dict[str, JsonValue]
+
+    @classmethod
+    def capture(cls, error: BaseException | ExceptionEvidence) -> ExceptionEvidence:
+        return cls(serialize_exception(error)) if isinstance(error, BaseException) else error
+
+    @property
+    def kind(self) -> str:
+        return str(self.snapshot["type"])
 
 
 def exception_from_log_value(value: object) -> BaseException | None:

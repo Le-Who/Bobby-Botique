@@ -1659,9 +1659,12 @@ async def wb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         from app.games.word_bank import clear_generated_category
 
-        await clear_generated_category(cat_name)
-
-        text = f"✅ Кэш сгенерированных слов для <b>{cat_name}</b> очищен!"
+        confirmed = await clear_generated_category(cat_name)
+        text = (
+            f"✅ Текущий набор сгенерированных слов очищен: <b>{cat_name}</b>."
+            if confirmed
+            else f"⚠️ Не удалось подтвердить очистку: <b>{cat_name}</b>."
+        )
         kb = InlineKeyboardMarkup(
             [
                 [

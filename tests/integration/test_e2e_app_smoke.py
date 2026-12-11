@@ -1,15 +1,10 @@
-import pytest
-
-pytestmark = pytest.mark.integration
 """Tests integration between Agent processor and the Application Stack."""
 
-import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import telegram
 
-from app.database import db_manager
 from app.handlers.agent import process_long_request
 from app.response_delivery.outcomes import CompleteDelivery
 from app.response_delivery.renderer import (
@@ -19,23 +14,6 @@ from app.response_delivery.renderer import (
 )
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture
-def mock_db_manager(db_conn):
-    """Patches db_manager to yield the test transactional connection (Integration boundary)."""
-
-    @contextlib.asynccontextmanager
-    async def mock_acquire():
-        yield db_conn
-
-    with (
-        patch.object(db_manager, "pool", create=True) as mock_pool,
-        patch.object(db_manager, "_is_pool_closed", return_value=False),
-    ):
-        mock_pool.acquire = mock_acquire
-        mock_pool.close = AsyncMock()
-        yield mock_pool
 
 
 @pytest.fixture
@@ -72,18 +50,23 @@ def mock_external_network():
         }
 
 
+@pytest.mark.parametrize("revoked_at_delivery", [False, True], ids=["authorized", "revoked-during-reply"])
 @pytest.mark.asyncio
-async def test_integration_full_message_flow(db_conn, mock_db_manager, mock_external_network):
-    """
-    Risk Covered: Disconnects between Telegram Dispatcher, Agent logic, and Database.
-    Level: Integration.
-    Tests the process_long_request flow using real DB queries but mocked external AI networks.
-    """
+async def test_integration_full_message_flow(db_conn, mock_external_network, revoked_at_delivery):
+    """A completed private turn persists the user's text and the reply only while still authorized."""
     user_id = 9100100
     chat_id = 9100100
     user_text = "Привет, бот!"
 
-    await db_conn.execute("INSERT INTO users (user_id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+    await db_conn.execute("INSERT INTO users (user_id, is_authorized) VALUES ($1, 1)", user_id)
+    stream = mock_external_network["delivery"].stream
+    if revoked_at_delivery:
+
+        async def revoke_and_complete(*args, **kwargs):
+            assert await db_conn.execute("UPDATE users SET is_authorized=0 WHERE user_id=$1", user_id) == "UPDATE 1"
+            return stream.return_value
+
+        stream.side_effect = revoke_and_complete
 
     mock_update = MagicMock(spec=telegram.Update)
     mock_message = MagicMock(spec=telegram.Message)
@@ -106,7 +89,9 @@ async def test_integration_full_message_flow(db_conn, mock_db_manager, mock_exte
 
     mock_thinking_msg = MagicMock()
     mock_thinking_msg.edit_text = AsyncMock()
-    mock_thinking_msg.id = 123
+    mock_thinking_msg.id = mock_thinking_msg.message_id = 123
+    mock_thinking_msg.chat = mock_chat
+    mock_thinking_msg.chat_id = mock_chat.id
     mock_message.reply_text = AsyncMock(return_value=mock_thinking_msg)
 
     mock_update.message = mock_message
@@ -132,9 +117,6 @@ async def test_integration_full_message_flow(db_conn, mock_db_manager, mock_exte
         "SELECT role, content FROM active_chat_messages WHERE user_id = $1 ORDER BY id ASC",
         user_id,
     )
-    assert rows, "Integration: Messages should be stored in active_chat_messages"
-
-    contents = [row["content"] for row in rows]
-
-    assert any("Привет, бот!" in c for c in contents), f"User msg not persisted: {contents}"
-    assert any("Integration answer from bot" in c for c in contents), f"AI msg not persisted: {contents}"
+    stream.assert_awaited_once()
+    expected = [] if revoked_at_delivery else [("user", user_text), ("model", "Integration answer from bot")]
+    assert [tuple(row) for row in rows] == expected

@@ -988,6 +988,23 @@ async def test_admin_daily_mode_api_switches_to_2048() -> None:
     set_mock.assert_awaited_once_with(repo.DAILY_GAME_MODE_SETTING_KEY, "2048")
 
 
+@pytest.mark.asyncio
+async def test_admin_daily_game_mode_requires_an_object_before_writing() -> None:
+    secret = "offline-daily-game-admin"
+    with (
+        patch("app.web._get_admin_secret", return_value=secret),
+        patch("app.web.set_global_setting", new_callable=AsyncMock) as save,
+    ):
+        client = quart_app.test_client()
+        for body in (["2048"], "2048", 2048, True, [], {}):
+            response = await client.post("/api/admin/daily-mode", json=body, headers={"X-Auth-Token": secret})
+            assert response.status_code == 400
+            assert await response.get_json() == {"error": "invalid json"}
+        anonymous = await client.post("/api/admin/daily-mode", json=["2048"])
+    assert anonymous.status_code == 401
+    save.assert_not_awaited()
+
+
 def test_daily2048_template_uses_pointer_swipes_optimistic_moves_and_visible_timer() -> None:
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
 

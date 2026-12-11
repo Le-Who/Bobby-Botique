@@ -1033,6 +1033,9 @@ async function submitNatal(event) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
+      if (response.status === 409 && result.error === 'account_unavailable') {
+        throw new Error('Анкета не отправлена. Проверьте аккаунт и нажмите «Создать разбор» ещё раз.');
+      }
       throw new Error(result.detail || result.error || 'Не удалось отправить анкету.');
     }
     showAcceptedState();

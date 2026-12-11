@@ -8,6 +8,7 @@ import pytest
 from quart import Quart
 
 from app import state, web_miniapp
+from app.repos.chats import OrdinaryPreferencesRow
 from app.runtime_settings.store import SettingsSnapshot
 
 
@@ -23,25 +24,42 @@ async def settings_web(monkeypatch):
         system_prompt="Original", history=[{"role": "user", "content": "Original"}], token_count=5, memory_epoch=7
     )
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+
+    def current_row(owner):
+        return OrdinaryPreferencesRow(
+            owner, chat.memory_epoch, getattr(chat, "model", ""), getattr(chat, "thinking_level", None), False
+        )
+
+    monkeypatch.setattr("app.repos.chats.get_ordinary_preferences_row", AsyncMock(side_effect=current_row))
     write = AsyncMock(return_value=False)
-    monkeypatch.setattr("app.repos.chats.update_user_chat", write)
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", write)
+    monkeypatch.setattr("app.repos.chat_reset.reset_active_topic", write)
     app = Quart(__name__)
     app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
     return SimpleNamespace(client=app.test_client(), headers={"Authorization": "tma synthetic"}, chat=chat, write=write)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["settings", "reset"])
-async def test_rejected_durable_write_never_reports_success(settings_web, action):
+@pytest.mark.parametrize(
+    ("action", "receipt", "status", "error"),
+    [
+        ("settings", False, 409, "state_changed"),
+        ("reset", False, 409, "state_changed"),
+        ("reset", None, 500, "internal_error"),
+    ],
+)
+async def test_rejected_durable_write_never_reports_success(settings_web, action, receipt, status, error):
     web = settings_web
+    web.write.return_value = receipt
     if action == "settings":
         response = await web.client.patch(
             "/webapp/api/settings", headers=web.headers, json={"system_prompt": "New prompt"}
         )
     else:
         response = await web.client.post("/webapp/api/context/reset", headers=web.headers)
-    assert response.status_code == 409
-    assert (await response.get_json())["error"] == "state_changed"
+        web.write.assert_awaited_once_with(777, research="keep", keep_prompt=True)
+    assert response.status_code == status
+    assert await response.get_json() == {"error": error}
 
 
 @pytest.mark.asyncio
@@ -61,7 +79,8 @@ async def test_settings_write_waits_for_admitted_history_and_preserves_it(settin
         lock.release()
         response = await request
         assert response.status_code == 200
-        assert web.write.await_args.args[1].history[-1]["content"] == "Latest admitted answer"
+        assert web.write.await_args.args[1] == {"system_prompt": "New prompt"}
+        assert web.chat.history[-1]["content"] == "Latest admitted answer"
     finally:
         if lock.locked():
             lock.release()

@@ -116,6 +116,21 @@ def _clear_word_bank_caches():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_credential_redactor():
+    """Tests select independent fake credentials; keep the session's initial protected set intact."""
+    from app.observability import redaction
+
+    with redaction._SECRET_LOCK:
+        known, order = redaction._KNOWN_SECRETS, redaction._SECRET_ORDER
+        redaction._KNOWN_SECRETS, redaction._SECRET_ORDER = known.copy(), order.copy()
+    try:
+        yield
+    finally:
+        with redaction._SECRET_LOCK:
+            redaction._KNOWN_SECRETS, redaction._SECRET_ORDER = known, order
+
+
+@pytest.fixture(autouse=True)
 def _clear_global_caches():
     """Clear all global caches to prevent state leakage between tests.
 

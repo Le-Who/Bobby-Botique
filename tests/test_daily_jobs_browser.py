@@ -185,11 +185,13 @@ async def test_restored_job_uses_batched_reads_pauses_hidden_offline_and_never_r
         r"""
     page.setDefaultTimeout(2500);
     const operation='restored-operation-0001';
-    let reads=0,writes=0,state='running';
+    const quiet = await require('./admin_daily_poll_clock.cjs')(page, '/api/admin/daily/jobs');
+    let reads=0,writes=0,state='running',completed=2;
+    const progress=number=>page.locator('#daily-jobs-list progress[value="'+number+'"]').waitFor({state:'attached'});
     await page.addInitScript(({operation})=>sessionStorage.setItem('admin-daily-jobs-v1',JSON.stringify([{operationId:operation,jobId:'restored-job',kind:'croc.prepare_day',date:'2026-10-28'}])),{operation});
     await page.route('**/api/**',route=>{
       const url=new URL(route.request().url());
-      const job={...payload.job_defaults,revision:state==='running'?1:2,task_id:'restored-job',kind:'croc.prepare_day',state,result_summary:{date:'2026-10-28',generated:2,completed:2,total:8}};
+      const job={...payload.job_defaults,revision:state==='running'?1:2,task_id:'restored-job',kind:'croc.prepare_day',state,result_summary:{date:'2026-10-28',generated:completed,completed,total:8}};
       if(url.pathname==='/api/admin/daily/jobs'&&route.request().method()==='GET'){
         reads++;assert.equal(url.searchParams.get('operations'),operation);
         return route.fulfill({json:{items:[{operation_id:operation,available:true,job}]}});
@@ -199,26 +201,25 @@ async def test_restored_job_uses_batched_reads_pauses_hidden_offline_and_never_r
       return route.fulfill({json:{days:[],puzzles:[]}});
     });
     await page.goto('http://natal.test/admin_daily#jobs');
-    await page.waitForFunction(()=>document.getElementById('daily-jobs-list').textContent.includes('running'));
-    assert.equal(await page.locator('#daily-jobs-list progress').getAttribute('value'),'2');
-    assert.equal(writes,0);
+    await progress(2);
+    assert.match(await page.locator('#daily-jobs-list strong').textContent(),/running/);
+    assert.equal(reads,1);assert.equal(writes,0);
+    completed=3;await page.clock.runFor(2900);await progress(3);assert.equal(reads,2);
+    await page.reload();await progress(3);assert.equal(reads,3);
     await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));});
     const hiddenReads=reads;
-    await page.waitForTimeout(2900);
-    assert.equal(reads,hiddenReads);
+    await quiet(2900);assert.equal(reads,hiddenReads);
     await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'));});
-    await page.waitForTimeout(2100);
-    assert.equal(reads,hiddenReads);
+    await quiet(2100);assert.equal(reads,hiddenReads);
+    completed=4;
     await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>true});dispatchEvent(new Event('online'));});
-    while(reads===hiddenReads)await new Promise(resolve=>setTimeout(resolve,5));
-    await page.waitForTimeout(50);
+    await progress(4);assert.equal(reads,hiddenReads+1);
     const beforeClose=reads;
     await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
-    await page.waitForTimeout(3000);
-    assert.equal(reads,beforeClose);
+    await quiet(3000);assert.equal(reads,beforeClose);
     state='succeeded';
     await page.reload();
-    await page.waitForFunction(()=>document.getElementById('daily-jobs-list').textContent.includes('succeeded'));
+    await page.locator('#daily-jobs-list strong').filter({hasText:'succeeded'}).waitFor({state:'attached'});
     assert.equal(writes,0,'Reload/status recovery may never replay the admission POST');
 """,
     )

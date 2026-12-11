@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,10 +34,9 @@ async def test_2048_rejected_active_progress_write_is_a_conflict(monkeypatch):
 
     @asynccontextmanager
     async def transaction(_conn=None):
-        yield object()
+        yield SimpleNamespace(fetchrow=AsyncMock(return_value={"status": "ready"}))
 
     monkeypatch.setattr(tiles, "_transaction", transaction)
-    monkeypatch.setattr(tiles, "_locked_puzzle", AsyncMock(return_value=tiles.Daily2048Puzzle(DAY, board, "tile", 256)))
     write = AsyncMock(side_effect=[[], [asdict(current)]])
     monkeypatch.setattr(tiles.db, "db_query", write)
     with pytest.raises(RuntimeError, match="progress_conflict"):

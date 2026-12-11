@@ -1,9 +1,16 @@
 import html
 import re
+from xml.etree import ElementTree
 
 import pytest
 
-from app.utils.text_format import format_text, sanitize_html_tags, split_text_safe
+from app.utils.text_format import (
+    format_text,
+    markdown_to_html,
+    sanitize_html_tags,
+    split_text_safe,
+    telegram_html_excerpt,
+)
 
 
 @pytest.fixture
@@ -160,6 +167,32 @@ def test_split_text_safe_hard_split():
     assert len(chunks[0]) == 20
     assert len(chunks[1]) == 20
     assert len(chunks[2]) == 10
+
+
+def test_italic_substitutions_only_scan_text_that_contains_their_delimiter(monkeypatch):
+    from app.utils import text_format
+
+    visited = set()
+
+    class CheckedPattern:
+        def __init__(self, pattern, delimiter):
+            self.pattern = pattern
+            self.delimiter = delimiter
+
+        def sub(self, replacement, text):
+            assert self.delimiter in text
+            visited.add(self.delimiter)
+            return self.pattern.sub(replacement, text)
+
+    for name, delimiter in (("_ITALIC_UNDER_RE", "__"), ("_ITALIC_STAR_RE", "*"), ("_ITALIC_SINGLE_UNDER_RE", "_")):
+        monkeypatch.setattr(text_format, name, CheckedPattern(getattr(text_format, name), delimiter))
+
+    assert markdown_to_html("## Заголовок & карта") == "\n<b>Заголовок &amp; карта</b>"
+    assert markdown_to_html("**Сильно**") == "<b>Сильно</b>"
+    assert not visited
+    assert markdown_to_html("__два__ *три* _один_") == "<i>два</i> <i>три</i> <i>один</i>"
+    assert markdown_to_html("__init__") == "__init__"
+    assert visited == {"__", "*", "_"}
 
 
 def test_format_text_basic():
@@ -456,3 +489,60 @@ class TestMarkdownToHtmlHorizontalRules:
         """Dashes that are part of text should not become HR."""
         result, _ = format_text("some--text")
         assert "━━━" not in result
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "chunks"),
+    [
+        ("abc def gh ijk", 7, ["abc ", "def gh ", "ijk"]),
+        ("абв\u2003🙂\u0085да\u00a0конец", 7, ["абв\u2003🙂\u0085", "да\u00a0", "конец"]),
+        ("\n\u001c🙂", 1, ["\n", "\u001c", "🙂"]),
+        ("abc def", 7, ["abc def"]),
+        ("а" * 2048 + "\u202f" + "b" * 5000, 8192, ["а" * 2048 + "\u202f", "b" * 4096, "b" * 904]),
+    ],
+)
+def test_plain_split_preserves_exact_unicode_breaks(text, limit, chunks):
+    assert split_text_safe(text, max_length=limit) == chunks
+
+
+def test_excerpt_keeps_all_reader_links_when_source_exceeds_visible_budget():
+    urls = [f"https://example.invalid/reader?часть={i}&имя={'глава' * 10}" for i in range(65)]
+    body = "\n".join(f"[Статья {i}]({url})" for i, url in enumerate(urls))
+    markup = "<b>Источники</b>\n\n" + markdown_to_html(body)
+    assert 4096 < len(markup.encode()) < 32_768
+    assert telegram_html_excerpt(markup, visible_limit=4011, overflow_prefix=4008) == markup
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_excerpt_distinguishes_whole_html_utf8_budget_from_visible_limit(extra):
+    prefix = '<b>Заголовок</b>\n\n<a href="https://example.invalid/'
+    suffix = '">🧪 ссылка &amp; текст</a>'
+    room = 32_768 - len((prefix + suffix).encode())
+    markup = prefix + "я" * (room // 2) + "x" * (room % 2 + extra) + suffix
+    assert len(markup.encode()) == 32_768 + extra
+    result = telegram_html_excerpt(markup, visible_limit=4000, overflow_prefix=3997)
+    root = ElementTree.fromstring(f"<root>{result}</root>")
+    assert len(result.encode()) <= 32_768
+    assert "".join(root.itertext()) == "Заголовок\n\n🧪 ссылка & текст"
+    assert (root.find("a") is not None) == (extra == 0)
+
+
+def test_excerpt_preserves_existing_many_span_wire_without_hiding_text():
+    markup = "<b>📑 Подробнее</b>\n\n" + " ".join(f"<b>{i}</b>" for i in range(105))
+    result = telegram_html_excerpt(markup, visible_limit=4013, overflow_prefix=4010)
+    root = ElementTree.fromstring(f"<root>{result}</root>")
+    assert result == markup
+    assert [tag.text for tag in root.iter("b")] == ["📑 Подробнее", *(str(i) for i in range(105))]
+    assert "".join(root.itertext()) == "📑 Подробнее\n\n" + " ".join(map(str, range(105)))
+
+
+@pytest.mark.parametrize("count", [55, 99, 100])
+def test_excerpt_keeps_both_html_tags_of_each_fenced_language_block(count):
+    codes = [f"print({i})" for i in range(count)]
+    markdown = "\n".join(f"```python\n{code}\n```" for code in codes)
+    card = "<b>📑 Подробнее</b>\n\n" + markdown_to_html(markdown)
+    root = ElementTree.fromstring(
+        f"<root>{telegram_html_excerpt(card, visible_limit=4013, overflow_prefix=4010)}</root>"
+    )
+    assert "".join(root.itertext()) == "📑 Подробнее\n\n" + "\n".join(codes)
+    assert [(s.get("class"), s.text) for s in root.findall("pre/code")] == [("language-python", code) for code in codes]

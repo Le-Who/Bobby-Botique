@@ -387,32 +387,34 @@ async def test_pollinations_response_url_uses_bounded_downloader(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_pollinations_direct_get_fallback_uses_bounded_downloader(monkeypatch) -> None:
+@pytest.mark.parametrize(("mime", "expected"), [("image/webp", [b"rendered"]), ("text/html", [])])
+async def test_pollinations_downloads_only_returned_asset_without_generation_credentials(monkeypatch, mime, expected):
     from app.providers import pollinations
     from app.repos import provider_keys
+    from app.utils import media_download
 
-    downloader = AsyncMock(return_value=b"bounded-direct-image")
-    monkeypatch.setattr(pollinations, "download_media", downloader)
-    monkeypatch.setattr(provider_keys, "get_provider_key", AsyncMock(return_value="runtime-key"))
+    asset = "https://fixture.example/result.webp"
+    requests = []
 
-    result = await pollinations.PollinationsProvider()._try_get(
-        prompt="private prompt",
-        model="flux",
-        width=512,
-        height=512,
-        seed=1,
-        enhance=False,
-        negative_prompt="",
-        timeout=5,
+    def respond(request):
+        requests.append((request.method, str(request.url), request.headers.get("Authorization")))
+        if request.method == "POST":
+            return httpx.Response(200, json={"data": [{"url": asset}]})
+        return httpx.Response(200, content=b"rendered", headers={"Content-Type": mime})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        pollinations.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
     )
-
-    assert result.success is True
-    assert result.images == [b"bounded-direct-image"]
-    downloader.assert_awaited_once()
-    assert downloader.await_args.kwargs["max_bytes"] == pollinations.MAX_IMAGE_DOWNLOAD_BYTES
-    assert "runtime-key" not in downloader.await_args.args[0]
-    assert downloader.await_args.kwargs["client"].headers["Authorization"] == "Bearer runtime-key"
-    assert downloader.await_args.kwargs["max_redirects"] == 0
+    monkeypatch.setattr(media_download, "_resolve_host", AsyncMock(return_value=["93.184.216.34"]))
+    monkeypatch.setattr(provider_keys, "get_provider_key", AsyncMock(return_value="fixture-key"))
+    result = await pollinations.PollinationsProvider().generate("fixture prompt", model="flux")
+    assert result.images == expected
+    assert result.success is bool(expected)
+    assert requests == [
+        ("POST", f"{pollinations.POLLINATIONS_BASE_URL}/v1/images/generations", "Bearer fixture-key"),
+        ("GET", asset, None),
+    ]
 
 
 @pytest.mark.asyncio

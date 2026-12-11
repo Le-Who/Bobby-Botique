@@ -11,6 +11,7 @@ import pytest
 
 from app.circuit_breaker import CircuitBreaker
 from app.errors import ErrorCode, extract_error_code
+from app.observability.schema import fingerprint
 from app.providers import (
     AIResponse,
     BaseAIProvider,
@@ -82,7 +83,7 @@ async def test_gemini_cancelled_sdk_attempt_has_one_honest_terminal(stalled_gemi
     assert terminal.outcome == "cancelled"
     assert terminal.levelno == logging.INFO
     assert terminal.attempt_id == started.attempt_id
-    assert terminal.key_suffix == started.key_suffix == "CANC"
+    assert terminal.key_suffix is started.key_suffix is None
     assert terminal.key_fingerprint == started.key_fingerprint
     assert terminal.duration_ms >= 0
 
@@ -338,7 +339,8 @@ class TestProviders:
             assert response.token_count == 15
             assert response.success is True
             assert response.provider == "gemini"
-            assert mock_api_logger.log_request.call_args.kwargs["api_key"] == "AIza123456789"
+            assert "api_key" not in mock_api_logger.log_request.call_args.kwargs
+            assert mock_api_logger.log_request.call_args.kwargs["key_reference"] == fingerprint(b"AIza123456789")
             assert "key_prefix" not in mock_api_logger.log_request.call_args.kwargs
             assert "key_prefix" not in mock_api_logger.log_response.call_args.kwargs
 
@@ -468,10 +470,13 @@ class TestProviders:
             def raise_for_status(self):
                 return None
 
-            async def aiter_lines(self):
-                yield 'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}'
-                yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'
-                yield "data: [DONE]"
+            async def aiter_bytes(self):
+                yield ('data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}' + "\n").encode()
+                yield (
+                    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'
+                    + "\n"
+                ).encode()
+                yield ("data: [DONE]" + "\n").encode()
 
         request = GenerationRequest(
             models=("openai/gpt-4o",),
@@ -522,7 +527,7 @@ class TestProviders:
             provider="openrouter",
             requested_model="openai/gpt-4o",
             actual_model="openai/gpt-4o",
-            api_key="test-key-9876",
+            key_reference=fingerprint(b"test-key-9876"),
             validation_code="empty_messages",
         )
         client.stream.assert_not_called()

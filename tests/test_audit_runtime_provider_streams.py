@@ -43,9 +43,9 @@ class _HttpStream:
     def raise_for_status(self):
         self.response.raise_for_status()
 
-    async def aiter_lines(self):
+    async def aiter_bytes(self):
         for frame in self.frames:
-            yield "data: " + json.dumps(frame)
+            yield ("data: " + json.dumps(frame) + "\n").encode()
 
 
 async def test_closing_opencode_chat_iterator_closes_its_http_response_immediately(monkeypatch):

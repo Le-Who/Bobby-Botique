@@ -13,6 +13,7 @@ pytestmark = pytest.mark.asyncio
 
 def message(text="", *, voice=None, photo=(), forwarded=False):
     return SimpleNamespace(
+        chat_id=11,
         text=text,
         caption=None,
         voice=voice,
@@ -47,10 +48,10 @@ async def test_cancelled_owner_removes_only_its_slot_and_awaits_timer(slots):
         await next_turn()
         if owner.done():
             await owner
-        slot = debounce._debounce_slots[11]
+        slot = debounce._debounce_slots[11, 11, None]
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
-        assert 11 not in debounce._debounce_slots
+        assert (11, 11, None) not in debounce._debounce_slots
         assert slot.timer_task.done()
         assert slot.timer_task.cancelled()
     finally:
@@ -73,7 +74,7 @@ async def test_trailing_restart_flushes_text_forward_and_photo_once(slots, monke
     first = asyncio.create_task(debounce.debounce_message(11, message("question")))
     try:
         assert await asyncio.wait_for(timer_waits.get(), 1) == 60
-        slot = debounce._debounce_slots[11]
+        slot = debounce._debounce_slots[11, 11, None]
         old_timer = slot.timer_task
         assert await debounce.debounce_message(11, message("forward", forwarded=True)) is None
         assert await asyncio.wait_for(timer_waits.get(), 1) == 120
@@ -91,7 +92,7 @@ async def test_trailing_restart_flushes_text_forward_and_photo_once(slots, monke
         assert result.forwarded_photo_messages == [forwarded_photo]
         assert result.has_mixed
         assert old_timer.done() and timer.done()
-        assert not debounce.has_open_slot(11)
+        assert not debounce._debounce_slots
         assert not await debounce.inject_forwarded_photo(11, message("late", forwarded=True))
     finally:
         first.cancel()
@@ -112,17 +113,17 @@ async def test_old_stt_owner_does_not_remove_replacement_burst(slots, monkeypatc
     replacement = None
     try:
         await stt_started.wait()
-        old_slot = debounce._debounce_slots[11]
+        old_slot = debounce._debounce_slots[11, 11, None]
         old_slot.ready_event.set()
         await next_turn()
         replacement = asyncio.create_task(debounce.debounce_message(11, message("second burst")))
         await next_turn()
-        new_slot = debounce._debounce_slots[11]
+        new_slot = debounce._debounce_slots[11, 11, None]
         assert new_slot is not old_slot
         release_stt.set()
         result = await old
         assert [entry.text for entry in result.entries] == ["transcript"]
-        assert debounce._debounce_slots[11] is new_slot
+        assert debounce._debounce_slots[11, 11, None] is new_slot
         assert await debounce.debounce_message(11, message("absorbed")) is None
         new_slot.ready_event.set()
         result = await replacement
@@ -154,7 +155,7 @@ async def test_cancel_during_stt_wait_finishes_owned_transcription(slots, monkey
     owner = asyncio.create_task(debounce.debounce_message(11, message(voice=object(), forwarded=True)))
     try:
         await stt_started.wait()
-        slot = debounce._debounce_slots[11]
+        slot = debounce._debounce_slots[11, 11, None]
         slot.ready_event.set()
         await next_turn()
         owner.cancel()
@@ -190,7 +191,7 @@ async def test_repeated_owner_cancel_keeps_stt_cleanup_owned(slots, monkeypatch,
     owner = asyncio.create_task(debounce.debounce_message(11, message(voice=object(), forwarded=True)))
     try:
         await asyncio.wait_for(started.wait(), 1)
-        slot = debounce._debounce_slots[11]
+        slot = debounce._debounce_slots[11, 11, None]
         if flush_slot:
             slot.ready_event.set()
             await next_turn()
@@ -236,7 +237,7 @@ async def test_stt_grace_stub_returns_once_and_late_transcript_finishes(slots, m
     owner = asyncio.create_task(debounce.debounce_message(11, message(voice=object(), forwarded=True)))
     try:
         await started.wait()
-        slot = debounce._debounce_slots[11]
+        slot = debounce._debounce_slots[11, 11, None]
         slot.ready_event.set()
         result = await owner
         assert [entry.text for entry in result.entries] == ["[Голосовое сообщение — расшифровка обрабатывается]"]

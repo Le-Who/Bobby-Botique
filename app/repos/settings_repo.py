@@ -9,6 +9,7 @@ Self-healing: if the table is missing (migrations haven't run yet), the first
 access lazily creates it so the feature never blocks bot startup.
 """
 
+import asyncio
 import logging
 
 import asyncpg
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 _cache: TTLCache = TTLCache(maxsize=64, ttl=30)
 
 _table_verified: bool = False
+LIVE_AUDIO_ENABLED_KEY = "live_audio_enabled"
 
 
 async def _ensure_table() -> None:
@@ -61,6 +63,23 @@ async def _ensure_table() -> None:
     except Exception as exc:
         logger.warning("settings_repo: failed to bootstrap global_settings: %s", exc)
         raise
+
+
+async def read_live_audio_switch() -> bool:
+    """Read only the service-wide Live gate, fresh and fail-closed on database errors."""
+    pool = db.db_manager.pool
+    if pool is None:
+        return False
+    try:
+        async with asyncio.timeout(5), pool.acquire() as conn, conn.transaction(readonly=True):
+            await conn.execute("SELECT set_config('app.is_admin', 'true', true)")
+            value = await conn.fetchval(
+                "SELECT value_data FROM public.global_settings WHERE key_name = $1", LIVE_AUDIO_ENABLED_KEY
+            )
+    except (TimeoutError, OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
+        logger.warning("Live audio switch unavailable (%s)", type(exc).__name__)
+        return False
+    return isinstance(value, str) and value.strip().lower() in {"on", "true", "yes", "1", "enabled"}
 
 
 async def get_global_setting(key: str, default: str = "") -> str:

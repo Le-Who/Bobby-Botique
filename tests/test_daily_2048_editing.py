@@ -313,8 +313,8 @@ async def test_player_sql_uses_shared_puzzle_lock_without_played_lookup(monkeypa
             self.played_queries = 0
 
         async def fetchrow(self, sql, *args):
-            if "SELECT * FROM public.daily_2048_puzzles" in sql:
-                self.locks.append(sql.split(" WHERE ")[1])
+            if "FROM public.daily_2048_puzzles" in sql:
+                self.locks.append(sql)
             return await super().fetchrow(sql, *args)
 
         async def fetchval(self, sql, *args):
@@ -351,7 +351,8 @@ async def test_player_sql_uses_shared_puzzle_lock_without_played_lookup(monkeypa
             finished=False,
         )
     assert result.user_id == 777
-    assert transport.locks == ["puzzle_date = $1 FOR SHARE"]
+    projection = "*" if operation == "start" else "status"
+    assert transport.locks == [f"SELECT {projection} FROM public.daily_2048_puzzles WHERE puzzle_date = $1 FOR SHARE"]
     assert transport.played_queries == 0
 
 

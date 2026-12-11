@@ -100,7 +100,9 @@ async def test_natal_submission_also_checks_bot_authorization():
 
 
 @pytest.mark.asyncio
-async def test_settings_ltm_toggle_uses_dedicated_consent_write():
+@pytest.mark.parametrize("enabled", [False, True], ids=["opt-out", "opt-in"])
+async def test_settings_ltm_toggle_uses_dedicated_consent_write(enabled):
+    """The adapter delegates cleanup; the repository owns the exact consent-generation cutoff."""
     from app.web_miniapp import api_update_settings
 
     core = api_update_settings.__wrapped__.__wrapped__
@@ -108,7 +110,7 @@ async def test_settings_ltm_toggle_uses_dedicated_consent_write():
         system_prompt=None,
         model="test-model",
         thinking_level=None,
-        ltm_enabled=True,
+        ltm_enabled=not enabled,
         memory_epoch=5,
         search_enabled=False,
         temperature=None,
@@ -119,23 +121,29 @@ async def test_settings_ltm_toggle_uses_dedicated_consent_write():
     async with quart_app.test_request_context(
         "/webapp/api/settings",
         method="PATCH",
-        json={"ltm_enabled": False},
+        json={"ltm_enabled": enabled},
     ):
         with (
             patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", new_callable=AsyncMock) as update_chat,
+            patch("app.repos.chats.update_ordinary_preferences", new_callable=AsyncMock) as update_chat,
             patch("app.repos.chats.set_ltm_enabled", new_callable=AsyncMock, return_value=6) as set_ltm,
             patch(
                 "app.repos.memory_autosave.cancel_user_memory_tasks",
                 new_callable=AsyncMock,
             ) as cancel_tasks,
+            patch("app.repos.memory_consent.wait_for_private_data_leases", new_callable=AsyncMock) as wait_leases,
+            patch("app.voice_engine.get_voice_reply_manager") as voice_manager,
         ):
             response = await core(user_id=42)
 
     assert (await response.get_json()) == {"ok": True}
-    set_ltm.assert_awaited_once_with(42, False)
-    cancel_tasks.assert_awaited_once_with(42)
-    update_chat.assert_not_awaited()
+    set_ltm.assert_called_once_with(42, enabled)
+    set_ltm.assert_awaited_once_with(42, enabled)
+    cancel_tasks.assert_not_called()
+    wait_leases.assert_not_called()
+    voice_manager.assert_not_called()
+    update_chat.assert_not_called()
+    assert chat_state.ltm_enabled is enabled
     assert chat_state.memory_epoch == 6
 
 
@@ -153,7 +161,7 @@ async def test_settings_ltm_toggle_rejects_non_boolean_json():
     ):
         with (
             patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", new_callable=AsyncMock) as update_chat,
+            patch("app.repos.chats.update_ordinary_preferences", new_callable=AsyncMock) as update_chat,
             patch("app.repos.chats.set_ltm_enabled", new_callable=AsyncMock) as set_ltm,
         ):
             response, status = await core(user_id=42)
@@ -293,7 +301,7 @@ async def test_graph_api_fails_closed_before_graph_reads_without_durable_consent
             "get",
             "/webapp/api/miniapp/trivia/today",
             None,
-            "app.repos.daily_trivia.get_result_if_exists",
+            "app.repos.daily_trivia.get_player_results",
         ),
         (
             "post",

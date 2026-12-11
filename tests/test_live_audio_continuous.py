@@ -74,7 +74,7 @@ async def test_speech_during_a_reply_waits_for_provider_idle_instead_of_being_di
     with (
         patch("app.web_miniapp._resolve_live_transport", AsyncMock(return_value=(client, model, object(), None, None))),
         patch("app.games.crocodile_flags.is_live_audio_enabled", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=None)),
+        patch("app.repos.chats.get_live_session_settings", AsyncMock(return_value=None)),
         patch("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock()),
     ):
         task = asyncio.create_task(_handle_live_session(socket, 777, {}, "", transport_mode="standard"))
@@ -190,7 +190,7 @@ async def test_automatic_audio_receives_two_turns_and_same_event_session_metadat
             AsyncMock(return_value=(client, "gemini-3.8-live", object(), None, None)),
         ),
         patch("app.games.crocodile_flags.is_live_audio_enabled", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=None)),
+        patch("app.repos.chats.get_live_session_settings", AsyncMock(return_value=None)),
         patch("app.runtime_settings.lifecycle.refresh_runtime_settings", AsyncMock()),
     ):
         task = asyncio.create_task(_handle_live_session(socket, 777, {}, "", transport_mode="standard"))
@@ -248,15 +248,24 @@ async def test_rasalgethi_is_first_and_can_be_saved_without_changing_tts(monkeyp
     state = ChatState(history=[], model="synthetic", token_count=0, search_enabled=False, system_prompt=None)
     with (
         patch("app.repos.users.is_authorized", AsyncMock(return_value=True)),
-        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=state)),
-        patch("app.repos.chats.update_user_chat", AsyncMock()),
+        patch("app.repos.chats.get_chat_settings", AsyncMock(return_value=state)) as projected,
+        patch("app.repos.chats.get_user_chat", AsyncMock(return_value=state)) as full_chat,
+        patch(
+            "app.repos.chats.update_live_preferences",
+            AsyncMock(return_value=SimpleNamespace(live_voice_name="Rasalgethi")),
+        ) as save,
     ):
         client = quart_app.test_client()
-        result = await (await client.get("/webapp/api/live-settings", headers=headers)).get_json()
-        assert result["voices"][0]["id"] == "Rasalgethi"
+        response = await client.get("/webapp/api/live-settings", headers=headers)
+        assert response.status_code == 200
+        assert (await response.get_json())["voices"][0]["id"] == "Rasalgethi"
+        projected.assert_awaited_once_with(777, live_only=True)
+        full_chat.assert_not_awaited()
         response = await client.patch(
             "/webapp/api/live-settings", headers=headers, json={"live_voice_name": "Rasalgethi"}
         )
         assert response.status_code == 200
-        assert state.live_voice_name == "Rasalgethi"
+        assert (await response.get_json())["live_settings"]["live_voice_name"] == "Rasalgethi"
         assert state.voice_id is None
+        full_chat.assert_not_awaited()
+        save.assert_awaited_once_with(777, {"live_voice_name": "Rasalgethi"})

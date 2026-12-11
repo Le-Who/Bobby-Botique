@@ -344,3 +344,7 @@ get_history = _store.get_history
 restore_revision = _store.restore_revision
 update_values = _store.update_values
 get_state = _store.get_state
+
+
+def is_published_snapshot(snapshot: SettingsSnapshot) -> bool:
+    return snapshot is _store._snapshot

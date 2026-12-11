@@ -172,3 +172,28 @@ async def test_cancelled_socket_finishes_committed_move_cache_before_retry(monke
         assert replay["board"] == [[0, 0, 0, 2], [0, 0, 0, 0], [0, 0, 0, 0], [2, 0, 0, 0]]
     finally:
         finish_stamp.set()
+
+
+@pytest.mark.asyncio
+async def test_daily_2048_recovers_after_unstamped_invalid_json(move_store):
+    async with quart_app.test_client().websocket(move_store.path) as socket:
+        initial = json.loads(await socket.receive())
+        await socket.send("{")
+        assert json.loads(await socket.receive()) == {"event": "error", "message": "Invalid JSON"}
+        assert move_store.read().moves == 0
+        await socket.send(json.dumps({"type": "move", "direction": "right", "pending_id": "wire-test"}))
+        result = json.loads(await socket.receive())
+        assert result["pending_id"] == "wire-test" and result["seq"] > initial["seq"]
+        assert result["moves"] == move_store.read().moves == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_2048_socket_closes_without_admitting_a_move(monkeypatch, move_store):
+    from quart.wrappers import Websocket
+
+    from tests.asgi_websocket import websocket_close_event
+
+    monkeypatch.setattr(Websocket, "receive", AsyncMock(side_effect=TimeoutError))
+    closed = await websocket_close_event(quart_app, move_store.path)
+    assert (closed["code"], closed["reason"]) == (1000, "Idle timeout")
+    assert move_store.read().moves == 0

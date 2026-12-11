@@ -25,7 +25,7 @@ def speech(monkeypatch):
     get_chat = AsyncMock(return_value=chat)
     enqueue = AsyncMock(return_value=SimpleNamespace(queued=True, deduped=False, reason_code=None))
     generate = AsyncMock()
-    monkeypatch.setattr("app.repos.chats.get_user_chat", get_chat)
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", get_chat)
     monkeypatch.setattr("app.voice_engine.fire_voice_reply", enqueue)
     monkeypatch.setattr(agent, "process_long_request", generate)
     return SimpleNamespace(enqueue=enqueue, generate=generate, get_chat=get_chat)

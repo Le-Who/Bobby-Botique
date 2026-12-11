@@ -27,7 +27,7 @@
     for(const record of [...jobs.values()].reverse()) {
       const job=record.snapshot, row=node('li');
       const summary=job?.result_summary || {};
-      row.append(node('strong',`${record.date} · ${record.kind}: ${job?.state || 'результат приёма неизвестен'}`));
+      row.append(node('strong',`${record.date} · ${record.kind}: ${job?.state ? (record.error ? job.state+' (последнее подтверждённое состояние)' : job.state) : 'результат приёма неизвестен'}`));
       row.append(node('p',`ID: ${record.jobId || record.operationId}`));
       row.append(node('p',`Создано: ${summary.generated ?? 0}; пропущено: ${summary.skipped ?? 0}; ошибок: ${summary.failed ?? 0}; осталось: ${summary.remaining ?? '—'}.`));
       if(summary.total) {
@@ -73,7 +73,7 @@
       await accept(record,job);
     } catch(error) {
       if(error.code !== 'aborted') {
-        record.error=error.status === 404 ? 'Задание пока не найдено или срок хранения истёк. Приём не подтверждён; автоматический повтор не выполняется.' : error.message;
+        record.error=error.data?.error === 'status_reconciling' ? 'Очередь уточняет состояние задания.' : error.status === 404 ? 'Задание пока не найдено или срок хранения истёк. Приём не подтверждён; автоматический повтор не выполняется.' : error.message;
         render();
       }
     } finally {inFlight.delete(record.operationId);}
@@ -92,7 +92,7 @@
             const record=jobs.get(item.operation_id);
             if(!record) continue;
             if(item.job) await accept(record,item.job);
-            else record.error=item.available ? 'Приём пока не подтверждён или срок хранения истёк.' : 'Хранилище заданий недоступно.';
+            else record.error=item.available ? 'Приём пока не подтверждён или срок хранения истёк.' : 'Состояние задания пока не подтверждено.';
           }
           render();
         }

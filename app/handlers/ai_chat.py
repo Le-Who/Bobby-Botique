@@ -10,16 +10,21 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram.error import TelegramError
 
 from app.config import is_gemini_chat_model_id, settings
 from app.database import ChatState
+from app.errors import DatabaseError
 from app.handlers.ai_core import _resolve_ai_request
+from app.handlers.chat_audience import shared_audience
 from app.handlers.chat_logic import classify_resolution
 from app.i18n import detect_language, t
 from app.observability.events import emit
 from app.prompt_registry import get_registry
-from app.repos.chats import ensure_chat_generation, update_user_chat
+from app.repos.chat_turns import save_chat_turn
+from app.repos.chats import SharedTurnState, ensure_chat_generation, get_shared_turn_state
 from app.runtime_settings.lifecycle import runtime_settings_scope
 from app.utils.chat_actions import send_chat_action
 from app.utils.formatting import TelegramFormatter
@@ -234,7 +239,7 @@ def _store_memory_in_background(
 
         from app.repos.memory_autosave import submit_memory_task
 
-        submit_memory_task(user_id, _bg_store, retry=3)
+        submit_memory_task(user_id, _bg_store, expected_epoch=expected_epoch, retry=3)
     except Exception:
         pass
 
@@ -252,7 +257,19 @@ async def _handle_regular_chat(
     capture_text_memory: bool = True,
     user_parts: list | None = None,
     retry_request=None,
+    continuation=None,
 ):
+    scope = shared_audience(placeholder_message, user_id)
+    private_turn = scope is None
+    if isinstance(chat_state, SharedTurnState):
+        if scope is None or (chat_state.participant_id, chat_state.audience) != (user_id, scope):
+            await _retire_placeholder_notice(placeholder_message)
+            await placeholder_message.edit_text(t("error.generic", detect_language(user_message)))
+            return
+    elif scope is not None:
+        chat_state = await get_shared_turn_state(user_id, scope)
+    if not private_turn:
+        capture_text_memory = False
     if bool(getattr(chat_state, "private_data_blocked", False)):
         await _retire_placeholder_notice(placeholder_message)
         await placeholder_message.edit_text(t("error.generic", detect_language(user_message)))
@@ -325,8 +342,8 @@ async def _handle_regular_chat(
 
     from app.handlers.retry_requests import begin_request, request_is_current, retry_history
 
-    logical_request = begin_request(user_id, "chat", user_message, chat_state, retry=retry_request)
-    if retry_request is None:
+    logical_request = begin_request(user_id, "chat", user_message, chat_state, retry=retry_request or continuation)
+    if retry_request is None and continuation is None:
         logical_request.capture_text_memory = capture_text_memory
         logical_request.is_forward_batch = is_forward_batch
         logical_request.reply_with_voice = reply_with_voice
@@ -433,9 +450,7 @@ async def _handle_regular_chat(
             break
 
     history_before_request = list(chat_state.history)
-    assembly_history = (
-        retry_history(logical_request, chat_state.history) if retry_request is not None else chat_state.history
-    )
+    assembly_history = retry_history(logical_request, chat_state) if retry_request is not None else chat_state.history
     assembled = assembler.assemble(
         history=assembly_history,
         user_message=user_message,
@@ -447,14 +462,9 @@ async def _handle_regular_chat(
 
     provider_history = assembled.history
     chat_state.history = [
-        {**message, "parts": list(message.get("parts", []))} for message in assembled.retained_history
+        *assembled.retained_history,
+        {"role": "user", "parts": _canonical_user_parts(user_message, user_parts)},
     ]
-    chat_state.history.append(
-        {
-            "role": "user",
-            "parts": _canonical_user_parts(user_message, user_parts),
-        }
-    )
     chat_state.context_summary = assembled.summary
 
     _memories_injected = 0
@@ -538,12 +548,11 @@ async def _handle_regular_chat(
         from app.metrics import role_conv_metrics
         from app.prompt_registry import estimate_tokens_cyrillic
 
-        tokens_saved = sum(estimate_tokens_cyrillic(assembler._extract_text(msg)) for msg in assembled.dropped_messages)
         summary_len = estimate_tokens_cyrillic(assembled.summary) if assembled.summary else 0
         tier = "llm" if assembled.llm_summarization_scheduled else "local"
         await role_conv_metrics.record_summarization(
             reason=f"{tier}: dropped {assembled.messages_dropped} msgs",
-            tokens_saved=tokens_saved,
+            tokens_saved=assembled.dropped_tokens,
             summary_length=summary_len,
         )
 
@@ -708,7 +717,7 @@ async def _handle_regular_chat(
                 if retry_request is not None:
                     chat_state.history = history_before_request
                     chat_state.context_summary = existing_summary
-                else:
+                elif private_turn:
                     logical_request.history_start = len(chat_state.history) - 1
             raise
         await _complete_regular_chat_response(
@@ -733,7 +742,9 @@ async def _handle_regular_chat(
             placeholder_message=placeholder_message,
             lang=lang,
             logical_request=logical_request,
+            input_length=len(assembly_history),
             replace_retry_history=retry_request is not None,
+            private_turn=private_turn,
         )
     finally:
         await provider_lease.aclose()
@@ -765,7 +776,9 @@ async def _complete_regular_chat_response(
     placeholder_message: Message,
     lang: str,
     logical_request=None,
+    input_length: int,
     replace_retry_history: bool = False,
+    private_turn: bool = True,
 ) -> None:
     """Finish private response side effects before the request lease closes."""
     from app.context.summarizer import schedule_llm_summarization
@@ -797,6 +810,11 @@ async def _complete_regular_chat_response(
         from app.handlers.retry_requests import bind_response
 
         bind_response(logical_request, outcome)
+        if not private_turn:
+            logical_request.record_shared_partial(
+                response_text if isinstance(outcome, PartialDelivery) and logical_request.replayable else None,
+                restart=replace_retry_history,
+            )
     if isinstance(outcome, PartialDelivery):
         mark_operation_failed()
     if response_text:
@@ -807,9 +825,17 @@ async def _complete_regular_chat_response(
 
     if not response_text:
         mark_operation_failed()
-        chat_state.history = history_before_request
-        chat_state.context_summary = existing_summary
-        await update_user_chat(user_id, chat_state, expected_epoch=request_epoch)
+        if private_turn:
+            chat_state.history = history_before_request
+            chat_state.context_summary = existing_summary
+            await save_chat_turn(
+                user_id,
+                chat_state,
+                expected_epoch=request_epoch,
+                previous_summary=existing_summary,
+                input_length=len(history_before_request),
+                complete=False,
+            )
         if user_message_id:
             await set_error_reaction(bot, chat_id, user_message_id)
         return
@@ -820,16 +846,17 @@ async def _complete_regular_chat_response(
         else:
             await set_done_reaction(bot, chat_id, user_message_id)
 
-    try:
-        from app.repos.memory import bind_retrieved_edges_to_response
+    if private_turn:
+        try:
+            from app.repos.memory import bind_retrieved_edges_to_response
 
-        bind_retrieved_edges_to_response(
-            user_id,
-            outcome.receipt.final_message.message_id,
-            edge_ids=retrieved_edge_ids,
-        )
-    except Exception as attribution_error:
-        logging.debug("Could not bind memory provenance: %s", attribution_error)
+            bind_retrieved_edges_to_response(
+                user_id,
+                outcome.receipt.final_message.message_id,
+                edge_ids=retrieved_edge_ids,
+            )
+        except Exception as attribution_error:
+            logging.debug("Could not bind memory provenance: %s", attribution_error)
 
     if reply_with_voice or outcome.voice_requested:
         from app.voice_engine import fire_voice_reply
@@ -849,69 +876,87 @@ async def _complete_regular_chat_response(
             require_ltm=memory_context_used,
         )
 
-    usage = terminal.usage if isinstance(terminal, StreamCompleted) else None
-    if usage is not None and usage.total is not None:
-        new_token_count = usage.total
-    else:
-        from app.prompt_registry import estimate_tokens_cyrillic
+    if private_turn:
+        usage = terminal.usage if isinstance(terminal, StreamCompleted) else None
+        if usage is not None and usage.total is not None:
+            new_token_count = usage.total
+        else:
+            from app.prompt_registry import estimate_tokens_cyrillic
 
-        new_token_count = estimate_tokens_cyrillic(response_text)
+            new_token_count = estimate_tokens_cyrillic(response_text)
 
-    if not still_owned():
-        return
+        if not still_owned():
+            return
 
-    chat_state.history.append({"role": "model", "parts": [response_text]})
-    if logical_request is not None:
-        logical_request.history_start = len(chat_state.history) - 2
-    chat_state.token_count = new_token_count
-    await update_user_chat(
-        user_id,
-        chat_state,
-        rewrite_history=assembled.was_truncated or replace_retry_history,
-        expected_epoch=request_epoch,
-    )
-
-    if pending_llm_summary is not None:
-        dropped_messages, expected_local_summary = pending_llm_summary
-        summary_epoch = request_epoch
-
-        async def _store_llm_summary(summary: str) -> None:
-            from app.repos.chats import replace_context_summary
-
-            persisted = await replace_context_summary(
+        chat_state.history.append({"role": "model", "parts": [response_text]})
+        if logical_request is not None:
+            logical_request.history_start = len(chat_state.history) - 2
+        chat_state.token_count = new_token_count
+        try:
+            saved = await save_chat_turn(
                 user_id,
-                expected_summary=expected_local_summary,
-                new_summary=summary,
+                chat_state,
+                expected_epoch=request_epoch,
+                previous_summary=existing_summary,
+                input_length=input_length,
+                dropped=assembled.messages_dropped,
+            )
+        except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+            mark_operation_failed()
+            emit("chat.history_save_unconfirmed", level="warning", error_type=type(exc).__name__)
+            return
+        if saved in ("stale", "stale_retry"):
+            mark_operation_failed()
+            if logical_request is not None:
+                logical_request.replayable = False
+            if saved == "stale_retry":
+                with suppress(TelegramError):
+                    await placeholder_message.reply_text(t("error.retry_history_changed", lang))
+            return
+        if logical_request is not None:
+            logical_request.saved_tail_id = getattr(chat_state, "_history_tail_id", None)
+
+        if pending_llm_summary is not None and saved == "saved":
+            dropped_messages, expected_local_summary = pending_llm_summary
+            summary_epoch = request_epoch
+
+            async def _store_llm_summary(summary: str) -> None:
+                from app.repos.chats import replace_context_summary
+
+                persisted = await replace_context_summary(
+                    user_id,
+                    expected_summary=expected_local_summary,
+                    new_summary=summary,
+                    expected_epoch=summary_epoch,
+                )
+                if persisted:
+                    logging.info("LLM summary persisted for user %s", user_id)
+                else:
+                    logging.info("Discarded stale LLM summary for user %s", user_id)
+
+            schedule_llm_summarization(
+                user_id=user_id,
+                dropped_messages=dropped_messages,
+                existing_summary=existing_summary,
+                callback=_store_llm_summary,
                 expected_epoch=summary_epoch,
             )
-            if persisted:
-                logging.info("LLM summary persisted for user %s", user_id)
-            else:
-                logging.info("Discarded stale LLM summary for user %s", user_id)
 
-        schedule_llm_summarization(
-            user_id=user_id,
-            dropped_messages=dropped_messages,
-            existing_summary=existing_summary,
-            callback=_store_llm_summary,
-            expected_epoch=summary_epoch,
-        )
+        from app.repos.memory_consent import capture_epoch
 
-    from app.repos.memory_consent import capture_epoch
-
-    memory_epoch = capture_epoch(chat_state)
-    if (
-        capture_text_memory
-        and memory_epoch is not None
-        and (logical_request is None or not logical_request.memory_scheduled)
-    ):
-        if logical_request is not None:
-            logical_request.memory_scheduled = True
-        _store_memory_in_background(
-            user_id,
-            user_message,
-            expected_epoch=memory_epoch,
-        )
+        memory_epoch = capture_epoch(chat_state)
+        if (
+            capture_text_memory
+            and memory_epoch is not None
+            and (logical_request is None or not logical_request.memory_scheduled)
+        ):
+            if logical_request is not None:
+                logical_request.memory_scheduled = True
+            _store_memory_in_background(
+                user_id,
+                user_message,
+                expected_epoch=memory_epoch,
+            )
 
     try:
         from app.model_selector import select_model

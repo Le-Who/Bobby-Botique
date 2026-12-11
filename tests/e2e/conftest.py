@@ -1,19 +1,27 @@
 """
 E2E test conftest — database fixtures for end-to-end tests.
 
-DB fixtures are shared from tests/integration/conftest.py via explicit import
+DB fixtures are shared via explicit imports
 (NOT via pytest_plugins, which would make autouse fixtures global).
 """
 
-import contextlib
 import os
 
 import pytest
 from dotenv import dotenv_values
 
-from tests.database_fixtures import transactional_connection
+from tests.database_fixtures import (
+    TEST_USER_ID,
+    bind_transactional_pool,
+    db_conn,
+    db_conn_with_key,
+    db_conn_with_user,
+    test_user_id,
+)
 from tests.database_safety import database_identity as _database_identity
 from tests.database_safety import database_target_is_forbidden as _database_target_is_forbidden
+
+__all__ = ["db_conn", "db_conn_with_user", "db_conn_with_key", "test_user_id"]
 
 _ENV_PATH = os.path.join(os.path.dirname(__file__), "..", "..", ".env")
 _FILE_ENV = dotenv_values(_ENV_PATH)
@@ -22,9 +30,7 @@ _PRODUCTION_DATABASE_URL = os.getenv("GEMAIBOT_TEST_ORIGINAL_DATABASE_URL") or _
 
 
 if _database_target_is_forbidden(TEST_DATABASE_URL, _PRODUCTION_DATABASE_URL):
-    raise RuntimeError("TEST_DATABASE_URL resolves to the production database target")
-
-TEST_USER_ID = 999999
+    raise RuntimeError("Unsafe database target: use an explicit disposable test database with a distinct name")
 
 
 @pytest.fixture(scope="session")
@@ -36,58 +42,5 @@ def test_db_url():
 
 
 @pytest.fixture
-def test_user_id():
-    return TEST_USER_ID
-
-
-@pytest.fixture
-async def db_conn(test_db_url):
-    """Transactional DB connection that auto-rollbacks after each test."""
-    async with transactional_connection(test_db_url) as conn:
-        yield conn
-
-
-@pytest.fixture
 def force_test_db_conn(db_conn, monkeypatch):
-    """Redirect db_manager to the transactional test connection.
-
-    Not autouse=True — e2e tests opt in explicitly to avoid the global
-    session contamination that pytest_plugins caused previously.
-    """
-    from app.database import db_manager
-
-    class TransactionalPool:
-        _closed = False
-
-        @contextlib.asynccontextmanager
-        async def acquire(self):
-            yield db_conn
-
-        async def close(self):
-            pass
-
-    monkeypatch.setattr(db_manager, "pool", TransactionalPool())
-
-
-@pytest.fixture
-async def db_conn_with_user(db_conn):
-    await db_conn.execute(
-        "INSERT INTO users (user_id, is_authorized) VALUES ($1, $2)",
-        TEST_USER_ID,
-        1,
-    )
-    return db_conn
-
-
-@pytest.fixture
-async def db_conn_with_key(db_conn_with_user):
-    import hashlib
-
-    test_key = "test-gemini-key-12345"
-    key_hash = hashlib.sha256(test_key.encode("utf-8")).hexdigest()
-    await db_conn_with_user.execute(
-        "INSERT INTO api_keys (api_key, key_hash) VALUES ($1, $2)",
-        test_key,
-        key_hash,
-    )
-    return db_conn_with_user, key_hash
+    bind_transactional_pool(db_conn, monkeypatch)

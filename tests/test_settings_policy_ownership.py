@@ -85,8 +85,7 @@ async def test_reasoning_policy_uses_the_same_request_model_patch(settings_web, 
             lock.release()
         await asyncio.gather(request, return_exceptions=True)
     assert response.status_code == 200
-    assert web.write.await_args.args[1].model == "gemini-3.1-flash-lite"
-    assert web.write.await_args.args[1].thinking_level == "high"
+    assert web.write.await_args.args[1] == {"model": "gemini-3.1-flash-lite", "thinking_level": "high"}
 
 
 @pytest.mark.asyncio
@@ -122,7 +121,6 @@ async def test_settings_patch_preserves_newer_consent_while_waiting_for_lock(set
             lock.release()
         await asyncio.gather(request, return_exceptions=True)
     assert response.status_code == 200
-    saved = web.write.await_args.args[1]
-    assert saved.memory_epoch == 9
-    assert saved.ltm_enabled is False
-    assert saved.system_prompt == "New prompt"
+    origin, changed = web.write.await_args.args
+    assert origin.epoch == 9 and web.chat.ltm_enabled is False
+    assert changed == {"system_prompt": "New prompt"}

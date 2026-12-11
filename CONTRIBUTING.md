@@ -58,9 +58,10 @@ feedback, select the project's virtual environment and its ty executable.
 
 `pytest.ini` defaults to `-n auto --dist=loadgroup --basetemp=.pytest_tmp --timeout=30`.
 The commands above clear `addopts` to run serially without reusing that fixed
-temporary directory and retain the per-test timeout explicitly. Browser cases
-run in the dedicated Chromium suite below; non-browser helpers in the same
-modules remain in the unit/E2E suite. Do not use
+temporary directory and retain the per-test timeout explicitly. Browser-only
+cases run in the Chromium suite below. Cases marked both `browser` and
+`integration` run in the integration suite with Chromium and PostgreSQL.
+Unmarked helpers in those modules remain in the unit/E2E suite. Do not use
 `-m unit` as a synonym for all non-integration tests: marker coverage differs.
 
 Runtime warnings and unraisable exceptions fail tests. Fix the owning task or
@@ -110,7 +111,7 @@ repository root:
 ```bash
 npm --prefix tests/browser ci --ignore-scripts
 node tests/browser/node_modules/playwright/cli.js install --with-deps chromium
-GEMAIBOT_REQUIRE_BROWSER_TESTS=1 uv run --locked pytest tests/ -m browser -n 0 --override-ini="addopts=" --timeout=30
+GEMAIBOT_REQUIRE_BROWSER_TESTS=1 uv run --locked pytest tests/ -m "browser and not integration" -n 0 --override-ini="addopts=" --timeout=30
 ```
 
 In PowerShell, set `$env:GEMAIBOT_REQUIRE_BROWSER_TESTS = "1"` before the pytest
@@ -119,7 +120,11 @@ installation applies to Linux. Missing Node.js or the package is an optional ski
 in a minimal local checkout. The dedicated CI browser job sets the required flag
 and uses the official Playwright image, pinned by version and digest, with Chromium
 and system dependencies already installed. Its version must match the locked npm
-package. The job fails if the prerequisites or checks are missing.
+package. The integration job installs the same locked Playwright headless shell
+and runs the mixed cases once as part of `-m integration`. To run only those
+cases locally, prepare the [disposable database](#database-and-integration-safety)
+first, keep the required-browser flag set, and select `-m "browser and integration"`.
+Without the database those cases are skipped, not verified.
 
 ## Documentation checks
 
@@ -159,9 +164,18 @@ also need isolated Redis. CI uses PostgreSQL 17 and Redis 7 service containers.
 uv run --locked pytest tests/ -m integration -n 0 --override-ini="addopts=" --timeout=30
 ```
 
-Set `TEST_DATABASE_URL` only to that test database. Production-target guards compare
-host, port and database, not just credentials. `GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL`
-is a narrowly checked CI/loopback exception, not a local bypass switch.
+Use an explicitly disposable `TEST_DATABASE_URL`: a single TCP `postgresql://`
+or `postgres://` URL with a DNS name, IPv4 or bracketed IPv6, optional port, and
+a nonempty database name (UTF-8 percent-encoding is supported). Only the optional
+`sslmode` query setting is accepted. The implicit port is `PGPORT`, or 5432.
+Socket, multi-host, service-file and query-selected targets are not supported.
+
+If a production URL is configured, give the test database a **different database
+name**. Different credentials, host aliases and ports alone do not prove cluster
+isolation. An unrecognized configured URL prevents tests from opening a connection.
+The only same-name exception requires the *same* literal host (`localhost`,
+`127.0.0.1`, or `[::1]`), port and database path spelling in both URLs, with
+both `GITHUB_ACTIONS` and `GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL` set to `true`.
 Tests may run destructive DDL/DML; transactional fixtures do not protect every
 test path. Do not report skipped integration tests as passed.
 

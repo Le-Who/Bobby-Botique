@@ -98,7 +98,8 @@ async def test_request_rejects_busy_user_then_accepts_after_cleanup(monkeypatch,
     events = []
     uid = request_boundary.user_id
 
-    async def process(placeholder, update, context, *, text_override, reply_with_voice):
+    async def process(placeholder, update, context, *, text_override, reply_with_voice, forwarded_photos):
+        assert forwarded_photos is None, "ordinary text must not inherit another request’s forwarded media"
         assert state.get_user_lock(uid).locked()
         assert reply_with_voice is False
         events.append(("start", text_override))
@@ -200,7 +201,7 @@ async def test_new_chat_callback_rejects_busy_user_before_read_or_write(monkeypa
     get_chat = AsyncMock(return_value=make_chat_state())
     update_chat = AsyncMock()
     monkeypatch.setattr("app.handlers.cb_navigation.get_user_chat", get_chat)
-    monkeypatch.setattr("app.handlers.cb_navigation.update_user_chat", update_chat)
+    monkeypatch.setattr("app.handlers.cb_navigation.reset_active_topic", update_chat)
     update = make_telegram_update("callback", user_id=uid)
     update.callback_query = SimpleNamespace(
         from_user=SimpleNamespace(id=uid),

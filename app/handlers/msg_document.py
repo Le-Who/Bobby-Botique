@@ -7,13 +7,14 @@ mode interaction, and document-context Q&A.
 import logging
 from time import monotonic
 
+import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from app.document_processor import document_processor, process_uploaded_document
 from app.i18n import t
 from app.metrics import metrics_collector
-from app.repos.chats import get_user_chat
+from app.repos.chats import get_ordinary_preferences_row
 from app.utils.formatting import TelegramFormatter
 
 _DUPLICATE_UPLOAD_KEY = "document_duplicate_upload"
@@ -75,60 +76,58 @@ async def handle_document_mode_interaction(update: Update, context: ContextTypes
     return False
 
 
+def _open_documents_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]])
+
+
 async def handle_document_question(update: Update, context: ContextTypes.DEFAULT_TYPE, document_id: int) -> None:
     """Process a user's question about a specific document."""
     user = update.effective_user
     message = update.message
     if user is None or message is None:
         return
+    from app.handlers.ai_document import _reply_once
+    from app.state import clear_document_state, get_user_state
+
     user_id = user.id
+    selection = get_user_state(user_id)
     user_message = message.text
 
     try:
-        from app.document_processor import get_document_by_id, get_document_content
+        from app.documents.repository import get_document_by_id, has_document_content
 
-        document = await get_document_by_id(document_id, user_id)
-        if not document:
-            await message.reply_text(
-                t("doc.not_found"),
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-                ),
-            )
-            from app.state import clear_document_state
-
-            clear_document_state(user_id)
+        try:
+            document = await get_document_by_id(document_id, user_id, raise_on_error=True)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError) as exc:
+            logging.warning("Selected document lookup failed: %s", type(exc).__name__)
+            await _reply_once(message, t("doc.lookup_unavailable"), reply_markup=_open_documents_keyboard())
             return
-
-        document_content = await get_document_content(document_id, user_id)
-        if not document_content:
-            await message.reply_text(
-                t("doc.content_unavailable"),
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-                ),
-            )
+        if document is None:
+            await _reply_once(message, t("doc.not_found"), reply_markup=_open_documents_keyboard())
+            if selection.selected_document_id == document_id:
+                clear_document_state(user_id, if_current=selection)
+            return
+        if not await has_document_content(document_id, user_id):
+            await _reply_once(message, t("doc.content_unavailable"), reply_markup=_open_documents_keyboard())
             return
 
         from app.handlers.agent import _handle_document_question
 
-        chat_state = await get_user_chat(user_id)
+        prefs = await get_ordinary_preferences_row(user_id)
+        if prefs is None:
+            return
         await _handle_document_question(
             message,
             user_id,
             user_message or "",
-            chat_state,
+            expected_epoch=prefs.epoch,
+            thinking_level=None if prefs.legacy else prefs.thinking_level,
             document_id=document_id,
         )
 
     except Exception as e:
         logging.error("Error handling document question: %s", e, exc_info=True)
-        await message.reply_text(
-            t("doc.error_question"),
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(t("doc.to_documents"), callback_data="open_documents")]]
-            ),
-        )
+        await _reply_once(message, t("doc.error_question"), reply_markup=_open_documents_keyboard())
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -157,6 +156,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text(t("doc.unsupported_format", ext=file_ext))
         return
 
+    from app.repos.memory_consent import resolve_current_epoch
+
+    private = update.effective_chat is not None and update.effective_chat.type == "private"
+    _memory_epoch = await resolve_current_epoch(user_id, require_ltm=True) if private else None
     processing_msg = await message.reply_text(t("doc.processing"))
 
     try:
@@ -285,10 +288,6 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         set_document_mode(user_id, True)
 
         doc_content = result.get("content", "")
-        chat_state = await get_user_chat(user_id)
-        from app.repos.memory_consent import capture_epoch
-
-        _memory_epoch = capture_epoch(chat_state)
         if doc_content and len(doc_content) > 100 and _memory_epoch is not None:
             from app.repos.memory_autosave import submit_memory_task
 
@@ -308,7 +307,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
                 return _store()
 
-            submit_memory_task(user_id, _bg_doc_ltm, retry=2)
+            submit_memory_task(user_id, _bg_doc_ltm, expected_epoch=_memory_epoch, retry=2)
 
     except Exception as e:
         logging.error("Error processing document for user %s: %s", user_id, e, exc_info=True)

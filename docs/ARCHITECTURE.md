@@ -11,6 +11,10 @@ bounded unfinished-update admission, versioned job ownership, Daily revision
 guards and shared dashboard source snapshots. This describes implementation,
 not a claim that a particular VPS or provider has been tested today.
 
+## Conversation prompt budgeting
+
+The context assembler estimates the UTF-8 token cost of each text part the typed request factory would send. Captions count if the factory sends them as text. Images remain binary: this is a **text** estimate, not the provider's billed multimodal token count. The minimum retained turn count and the current request can exceed a small configured budget; conversation history is not silently erased to meet it. Local and background summaries use a narrower text-only allowlist: references, opaque attachments, and unknown structured captions do not become narrative material.
+
 ## Runtime and request ownership
 
 Python 3.14 runs PTB and Quart/Hypercorn in one async application lifecycle.

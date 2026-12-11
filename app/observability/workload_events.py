@@ -8,8 +8,8 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, field
 
 from app.observability.events import emit, record_exception
-from app.observability.redaction import provider_key_fields
-from app.observability.schema import JsonValue
+from app.observability.redaction import provider_key_fields, provider_key_reference_fields
+from app.observability.schema import ExceptionEvidence, Fingerprint, JsonValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,11 +84,13 @@ class WorkloadAttempt:
             **fields,
         )
 
-    def fail(self, error: BaseException, *, reason_code: str = "exception", **fields: JsonValue) -> str:
+    def fail(
+        self, error: BaseException | ExceptionEvidence, *, reason_code: str = "exception", **fields: JsonValue
+    ) -> str:
         evidence = {**self.fields(), "reason_code": reason_code, **fields}
         error_id = record_exception(
             "workload.attempt_failed",
-            error,
+            ExceptionEvidence.capture(error),
             operation=f"{self.workload}.request",
             fields=evidence,
         )
@@ -107,12 +109,17 @@ def start_workload_attempt(
     workload: str,
     provider: str,
     model: str | None,
-    api_key: str | None,
+    api_key: str | None = None,
     key_hash: str | None = None,
+    key_reference: Fingerprint | None = None,
     origin: str | None = None,
     **fields: JsonValue,
 ) -> WorkloadAttempt:
-    identity = provider_key_fields(provider, api_key, key_hash=key_hash)
+    identity = (
+        provider_key_reference_fields(key_reference)
+        if key_reference is not None
+        else provider_key_fields(provider, api_key, key_hash=key_hash)
+    )
     attempt = WorkloadAttempt(
         attempt_id=uuid.uuid4().hex,
         started_ns=time.monotonic_ns(),
@@ -139,8 +146,9 @@ async def observe_workload_call[T](
     workload: str,
     provider: str,
     model: str | None,
-    api_key: str | None,
+    api_key: str | None = None,
     key_hash: str | None = None,
+    key_reference: Fingerprint | None = None,
     origin: str | None = None,
     **fields: JsonValue,
 ) -> T:
@@ -153,6 +161,7 @@ async def observe_workload_call[T](
         model=model,
         api_key=api_key,
         key_hash=key_hash,
+        key_reference=key_reference,
         origin=origin,
         **fields,
     )
@@ -163,7 +172,7 @@ async def observe_workload_call[T](
         attempt.finish(outcome="cancelled", level="warning", reason_code="cancelled")
         raise
     except Exception as error:
-        attempt.fail(error, reason_code="exception")
+        attempt.fail(ExceptionEvidence.capture(error), reason_code="exception")
         raise
     attempt.finish(outcome="succeeded")
     return result

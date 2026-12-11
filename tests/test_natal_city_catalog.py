@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from app.natal import city_catalog
@@ -112,6 +114,66 @@ def test_search_cities_falls_back_to_substring_scan_when_prefix_index_has_too_fe
     results = catalog.search("ork", limit=5)
 
     assert [city.geoname_id for city in results] == ["new-york"]
+
+
+@pytest.mark.parametrize("country", [None, "ua", "CA"])
+def test_city_search_top_k_substrings_is_independent_of_candidate_bucket_and_limit(country):
+    """Only Norway rows have the O-initial alias; equal-population city names and IDs still break ties."""
+    rows = [
+        CityRecord(
+            geoname_id=str(i),
+            name=("York" if i % 2 else "Norway") + str(i // 3),
+            country_code="UA" if i % 3 else "CA",
+            admin1_code="",
+            latitude=50,
+            longitude=30,
+            timezone="UTC",
+            population=(i // 4) * 10,
+            alternatenames=() if i % 2 else ("Ohio",),
+        )
+        for i in range(60)
+    ]
+    rows.extend(CityRecord(str(i), "Orwell", cc, "", 50, 30, "UTC", 1) for i, cc in [(60, "CA"), (61, "UA")])
+    catalog = CityCatalog(rows)
+    eligible = [row for row in rows if country is None or row.country_code == country.upper()]
+    expected = sorted(
+        eligible, key=lambda row: (not row.name.startswith("Or"), -row.population, row.name, row.geoname_id)
+    )
+    for limit in (0, 1, 8, 16, 100):
+        assert catalog.search("or", limit, country_code=country) == expected[: max(1, limit)]
+
+
+def test_city_indexes_reuse_one_normalized_row_per_city():
+    cities = [
+        CityRecord("a", "Norway", "DE", "", 1, 2, "UTC", 5, alternatenames=("Norwegen", "Morwegia", "York")),
+        CityRecord("b", "Helsinki", "FI", "", 1, 2, "UTC", 5),
+    ]
+    catalog = CityCatalog(cities)
+    canonical_rows = {id(row) for row in catalog._search_rows}
+    assert {id(row) for group in catalog._city_prefix_index.values() for row in group} == canonical_rows
+    assert {id(row) for group in catalog._city_country_rows.values() for row in group} == canonical_rows
+    assert {cc: [row[0] for row in group] for cc, group in catalog._city_country_rows.items()} == {
+        "DE": cities[:1],
+        "FI": cities[1:],
+    }
+
+
+def test_search_uses_the_same_canonical_duplicate_as_find_by_id(tmp_path):
+    path = tmp_path / "duplicate-overrides.json"
+    location = {"country_code": "DE", "latitude": 1, "longitude": 2, "timezone": "Europe/Berlin"}
+    rows = [
+        {**location, "name": "Norse", "geoname_id": "distinct", "population": 5, "alternatenames": ["Oslo"]},
+        {**location, "name": "York", "geoname_id": "duplicate", "population": 10, "alternatenames": ["Priorborough"]},
+        {**location, "name": "York", "geoname_id": "duplicate", "population": 10, "latitude": 2},
+    ]
+    path.write_text(json.dumps({"cities": rows}), encoding="utf-8")
+    catalog = CityCatalog(load_city_overrides(path))
+
+    canonical = catalog.find_by_id("duplicate")
+    assert canonical is not None and canonical.latitude == 2
+    assert catalog.search("or", 1, "DE") == [canonical]
+    assert catalog.search("or", 8, "DE") == [canonical, catalog.find_by_id("distinct")]
+    assert not catalog.search("Priorborough", country_code="DE")
 
 
 def test_find_city_by_id_returns_packaged_record():
@@ -331,3 +393,64 @@ def test_search_cities_covers_release_smoke_set(query: str, timezone_prefix: str
 
     assert results, query
     assert results[0].timezone.startswith(timezone_prefix)
+
+
+def _timezone_city(index, latitude, longitude):
+    return CityRecord(str(index), str(index), "", "", latitude, longitude, f"zone-{index}", 1)
+
+
+def _exhaustive_zone(cities, latitude, longitude):
+    nearest = min(
+        cities,
+        key=lambda city: city_catalog._distance_key(latitude, longitude, city.latitude, city.longitude),
+        default=None,
+    )
+    return nearest.timezone if nearest is not None else None
+
+
+@pytest.mark.parametrize(
+    ("points", "query"),
+    [
+        ([], (0, 0)),
+        ([(60, 4), (-1, 7), (1, 7)], (0, 7)),
+        ([(60, 4), (1, 7), (-1, 7)], (0, 7)),
+        ([(38, 5), (0, 0), (0, 0)], (0, 0)),
+        ([(89.99, -179.99), (89.99, 179.99), (89.8, -12)], (90, -180)),
+        ([(-89, -180), (-89, 0), (-89, 180)], (-90, 180)),
+        ([(0, -179), (0, 170)], (0, 179.99)),
+        ([(1, 2), (3, 4)], (float("nan"), 2)),
+        ([(1, 2), (3, 4)], (2, float("inf"))),
+        ([(float("nan"), 1), (2, 2), (2, 3)], (2, 2)),
+        ([(1, 1), (2, float("nan")), (2, 3)], (2, 2)),
+    ],
+)
+def test_nearest_timezone_preserves_metric_order_and_legacy_fallback(points, query):
+    cities = [_timezone_city(index, *point) for index, point in enumerate(points)]
+    assert CityCatalog(cities).nearest_timezone(*query) == _exhaustive_zone(cities, *query)
+
+
+def test_nearest_timezone_matches_exhaustive_lookup_on_seeded_catalog():
+    import random
+
+    rng = random.Random(19315)
+    cities = [_timezone_city(index, rng.uniform(-90, 90), rng.uniform(-180, 180)) for index in range(240)]
+    catalog = CityCatalog(cities)
+    for _ in range(250):
+        point = rng.uniform(-90, 90), rng.uniform(-180, 180)
+        assert catalog.nearest_timezone(*point) == _exhaustive_zone(cities, *point)
+
+
+def test_nearest_timezone_skips_cities_outside_the_winning_latitude_band(monkeypatch):
+    cities = [_timezone_city(index, index - 90, 0) for index in range(181)]
+    catalog = CityCatalog(cities)
+    calls = 0
+    actual = city_catalog._distance_key
+
+    def count(*args):
+        nonlocal calls
+        calls += 1
+        return actual(*args)
+
+    monkeypatch.setattr(city_catalog, "_distance_key", count)
+    assert catalog.nearest_timezone(0.11, 0) == "zone-90"
+    assert calls < 10

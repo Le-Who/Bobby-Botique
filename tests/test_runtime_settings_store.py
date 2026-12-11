@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,29 +19,46 @@ class Database:
         self.race = False
         self.reads = 0
         self.writes = 0
-        self.admin = False
+        self.scope = ContextVar("runtime_test_transaction", default=None)
+        self.live_switch = "on"
+        self.live_error = None
+        self.live_reads = 0
 
     @asynccontextmanager
     async def acquire(self):
         yield self
 
     @asynccontextmanager
-    async def transaction(self):
-        yield self
-        self.admin = False
+    async def transaction(self, *, readonly=False):
+        token = self.scope.set((readonly, False))
+        try:
+            yield self
+        finally:
+            self.scope.reset(token)
 
     async def execute(self, sql, *params):
-        assert "set_config('app.is_admin'" in sql
-        self.admin = True
+        assert self.scope.get() is not None
+        assert sql == "SELECT set_config('app.is_admin', 'true', true)" and not params
+        self.scope.set((self.scope.get()[0], True))
+
+    async def fetchval(self, sql, *params):
+        assert self.scope.get() == (True, True)
+        assert " ".join(sql.split()) == "SELECT value_data FROM public.global_settings WHERE key_name = $1"
+        assert params == ("live_audio_enabled",)
+        self.live_reads += 1
+        if self.live_error:
+            raise self.live_error
+        return self.live_switch
 
     async def fetch(self, sql, *params):
-        assert self.admin
+        assert self.scope.get() is not None and self.scope.get()[1]
         assert "CREATE" not in sql and "ALTER" not in sql
         if self.error:
             raise self.error
         if sql.lstrip().startswith("SELECT"):
             self.reads += 1
             return [{"value_data": self.raw}] if self.raw is not None else []
+        assert not self.scope.get()[0]
         self.writes += 1
         assert "RETURNING" in sql
         if self.race:
@@ -308,24 +326,24 @@ class TransactionDatabase(Database):
         self.exit_release = asyncio.Event()
 
     @asynccontextmanager
-    async def transaction(self):
-        self.pending = self.raw
-        self.dirty = False
-        try:
-            yield self
-            if self.dirty:
-                if self.persist_before_fault:
-                    self.raw = self.pending
-                if self.block_exit:
-                    self.exit_entered.set()
-                    await self.exit_release.wait()
-                if self.exit_fault is not None:
-                    raise self.exit_fault
-                self.raw = self.pending
-        finally:
-            self.pending = None
+    async def transaction(self, *, readonly=False):
+        async with super().transaction(readonly=readonly):
+            self.pending = self.raw
             self.dirty = False
-            self.admin = False
+            try:
+                yield self
+                if self.dirty:
+                    if self.persist_before_fault:
+                        self.raw = self.pending
+                    if self.block_exit:
+                        self.exit_entered.set()
+                        await self.exit_release.wait()
+                    if self.exit_fault is not None:
+                        raise self.exit_fault
+                    self.raw = self.pending
+            finally:
+                self.pending = None
+                self.dirty = False
 
     async def fetch(self, sql, *params):
         if sql.lstrip().startswith("SELECT"):

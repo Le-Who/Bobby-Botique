@@ -41,7 +41,9 @@ from app.errors import (
     user_friendly_error,
 )
 from app.observability.provider_events import observe_provider_stream
+from app.observability.redaction import provider_key_reference_fields, register_provider_credential, sanitize_event
 from app.observability.request_metrics import observe_generation, record_race_outcome
+from app.observability.schema import Fingerprint
 from app.providers.base import AIResponse, is_freetheai_model, is_openai_model, is_opencode_model
 from app.providers.openrouter import _has_multimodal_content
 from app.providers.stream_tasks import drain_provider_tasks
@@ -75,7 +77,11 @@ def _legacy_health_failure(response_text: str, provider_error: AIResponse | None
     retry_after = extract_retry_after_seconds(source or response_text)
     diagnostic = user_friendly_error(source) if source else response_text
     options = {"retry_after_seconds": retry_after} if source and retry_after is not None else {}
-    return category, diagnostic[:200], options
+    return category, _safe_health_diagnostic(diagnostic), options
+
+
+def _safe_health_diagnostic(value: str) -> str:
+    return str(sanitize_event({"diagnostic": value})["diagnostic"])[:200]
 
 
 class _ReservePhase(Enum):
@@ -139,29 +145,33 @@ def _runtime_gemini_models() -> list[str]:
     return [model for model in _dedupe_models(normalized) if is_gemini_chat_model_id(model)]
 
 
-def _get_opencode_gemini_fallback() -> dict[str, str]:
-    """Build the Opencode → Gemini fallback map from current (live) settings.
+_OPENCODE_FALLBACK_ROLES: dict[str, str | None] = {
+    "opencode-go/glm-5": "RESEARCH_MODEL",
+    "opencode-go/glm-5.1": "RESEARCH_MODEL",
+    "opencode-go/kimi-k2.5": "RESEARCH_MODEL",
+    "opencode-go/kimi-k2.6": "RESEARCH_MODEL",
+    "opencode-go/mimo-v2-pro": "DEFAULT_MODEL",
+    "opencode-go/mimo-v2-omni": None,
+    "opencode-go/mimo-v2.5-pro": "DEFAULT_MODEL",
+    "opencode-go/mimo-v2.5": "DEFAULT_MODEL",
+    "opencode-go/minimax-m2.5": "DEFAULT_MODEL",
+    "opencode-go/minimax-m2.7": "DEFAULT_MODEL",
+    "opencode-go/qwen3.5-plus": "QNA_MODEL",
+    "opencode-go/qwen3.6-plus": "RESEARCH_MODEL",
+    "opencode-go/deepseek-v4-pro": "RESEARCH_MODEL",
+    "opencode-go/deepseek-v4-flash": "DEFAULT_MODEL",
+    "opencode-go/big-pickle": "DEFAULT_MODEL",
+}
 
-    Covers all 14 Opencode Go models (opencode.ai/docs/go, 2026-05-01).
-    Vision-capable models fall back to the primary Gemini model for image support.
-    """
-    return {
-        "opencode-go/glm-5": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/glm-5.1": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/kimi-k2.5": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/kimi-k2.6": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2-pro": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2-omni": GEMINI_PRIMARY_MODEL,
-        "opencode-go/mimo-v2.5-pro": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/mimo-v2.5": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/minimax-m2.5": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/minimax-m2.7": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/qwen3.5-plus": _gemini_setting("QNA_MODEL", GEMINI_ECONOMY_MODEL),
-        "opencode-go/qwen3.6-plus": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/deepseek-v4-pro": _gemini_setting("RESEARCH_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/deepseek-v4-flash": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-        "opencode-go/big-pickle": _gemini_setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-    }
+
+def _opencode_gemini_fallback(model: str) -> str:
+    """Resolve only this model's live role; unknown models retain the unnormalized default."""
+    if model not in _OPENCODE_FALLBACK_ROLES:
+        return _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL)
+    role = _OPENCODE_FALLBACK_ROLES[model]
+    if role is None:
+        return GEMINI_PRIMARY_MODEL
+    return _gemini_setting(role, GEMINI_ECONOMY_MODEL if role == "QNA_MODEL" else GEMINI_PRIMARY_MODEL)
 
 
 def _dedupe_models(models: Iterable[str | None], *, exclude: str | None = None) -> list[str]:
@@ -223,7 +233,7 @@ def _provider_label(model_name: str | None, use_openrouter: bool | None) -> str:
 
 
 def _log_key_request(
-    api_key: str,
+    key_reference: Fingerprint,
     model_name: str | None,
     use_openrouter: bool | None,
     *,
@@ -231,7 +241,6 @@ def _log_key_request(
     max_attempts: int | None = None,
 ) -> None:
     from app.observability.events import emit
-    from app.observability.redaction import provider_key_fields
 
     provider = _provider_label(model_name, use_openrouter)
     emit(
@@ -241,18 +250,17 @@ def _log_key_request(
         requested_model=model_name,
         attempt_number=attempt,
         max_attempts=max_attempts,
-        **provider_key_fields(provider, api_key),
+        **provider_key_reference_fields(key_reference),
     )
 
 
 def _log_key_answered(
-    api_key: str,
+    key_reference: Fingerprint,
     model_name: str | None,
     use_openrouter: bool | None,
     token_count: int | None,
 ) -> None:
     from app.observability.events import emit
-    from app.observability.redaction import provider_key_fields
 
     provider = _provider_label(model_name, use_openrouter)
     emit(
@@ -261,7 +269,7 @@ def _log_key_answered(
         provider=provider,
         actual_model=model_name,
         token_count=token_count,
-        **provider_key_fields(provider, api_key),
+        **provider_key_reference_fields(key_reference),
     )
 
 
@@ -383,38 +391,23 @@ class ProviderRouter:
             )
 
             if not key_data:
-                if resolution == "all_exhausted":
-                    if is_opencode_model(preferred_model) and not _is_fallback:
-                        gemini_fallback = _get_opencode_gemini_fallback().get(
-                            preferred_model,
-                            _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-                        )
+                if resolution == "all_exhausted" and not _is_fallback:
+                    gemini_fallback = None
+                    if is_opencode_model(preferred_model):
+                        gemini_fallback = _opencode_gemini_fallback(preferred_model)
                         logging.warning(
                             "Opencode keys exhausted for %s, falling back to Gemini %s",
                             preferred_model,
                             gemini_fallback,
                         )
-                        return await self.get_response(
-                            gemini_fallback,
-                            history,
-                            system_instruction=system_instruction,
-                            user_id=user_id,
-                            chat_id=chat_id,
-                            use_openrouter=False,
-                            max_key_retries=max_key_retries,
-                            thinking_level=thinking_level,
-                            timeout=timeout,
-                            _is_fallback=True,
-                            on_model_used=on_model_used,
-                            preserve_transient_errors=preserve_transient_errors,
-                        )
-                    if is_freetheai_model(preferred_model) and not _is_fallback:
+                    elif is_freetheai_model(preferred_model):
                         logging.warning(
                             "FreeTheAI keys exhausted for %s, falling back to Gemini %s",
                             preferred_model,
                             _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
                         )
                         gemini_fallback = _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL)
+                    if gemini_fallback is not None:
                         return await self.get_response(
                             gemini_fallback,
                             history,
@@ -429,15 +422,6 @@ class ProviderRouter:
                             on_model_used=on_model_used,
                             preserve_transient_errors=preserve_transient_errors,
                         )
-                    if failure := recovery_failure():
-                        return failure, None
-                    return (
-                        tag_error(
-                            ErrorCode.KEYS_EXHAUSTED,
-                            "🚫 Выбранная модель сейчас недоступна. Попробуйте позже или выберите другую.",
-                        ),
-                        None,
-                    )
                 if resolution == "no_keys":
                     return (
                         tag_error(
@@ -486,8 +470,9 @@ class ProviderRouter:
                     model_used,
                 )
                 continue
+            reference = register_provider_credential(key_data["api_key"])
             _log_key_request(
-                key_data["api_key"],
+                reference,
                 model_used,
                 use_openrouter,
                 attempt=attempt + 1,
@@ -568,12 +553,11 @@ class ProviderRouter:
                     )
 
                 logging.warning(
-                    "Key %s… failed (category=%s, attempt %d/%d). Error: %s",
+                    "Key %s… failed (category=%s, attempt %d/%d).",
                     key_data["key_hash"][:8],
                     error_category,
                     attempt + 1,
                     max_key_retries,
-                    response_text[:100],
                 )
                 continue
 
@@ -587,7 +571,7 @@ class ProviderRouter:
                 except Exception as e:
                     logging.debug("Non-critical: record_success failed: %s", e)
 
-                _log_key_answered(key_data["api_key"], model_used, use_openrouter, token_count)
+                _log_key_answered(reference, model_used, use_openrouter, token_count)
                 if on_model_used is not None:
                     on_model_used(model_used)
 
@@ -739,8 +723,9 @@ class ProviderRouter:
                     excluded_keys.add(key_hash)
                     key_hash, api_key = replacement["key_hash"], replacement["api_key"]
 
+                reference = register_provider_credential(api_key)
                 _log_key_request(
-                    api_key,
+                    reference,
                     model_name,
                     False,
                     attempt=attempt,
@@ -806,7 +791,7 @@ class ProviderRouter:
                     await status_mgr.record_success(key_hash, model_name)
                 except Exception as exc:
                     logging.debug("Non-critical: planned request record_success failed: %s", exc)
-                _log_key_answered(api_key, model_name, False, token_count)
+                _log_key_answered(reference, model_name, False, token_count)
                 if on_model_used is not None:
                     on_model_used(model_name)
                 return parsed
@@ -1194,7 +1179,7 @@ class ProviderRouter:
                             key_hash,
                             model_name,
                             category,
-                            failure.diagnostic[:200],
+                            _safe_health_diagnostic(failure.diagnostic),
                         )
             except Exception as exc:
                 logging.warning("Failed to apply typed-stream key disposition: %s", exc)
@@ -1405,8 +1390,11 @@ class ProviderRouter:
                             provider=getattr(provider, "provider_name", _provider_label(race_model, None)),
                             requested_model=requested_model,
                             actual_model=race_model,
-                            api_key=key_data["api_key"],
-                            key_hash=key_data["key_hash"],
+                            key_reference=(
+                                None
+                                if key_data["key_hash"] == _VERTEX_KH
+                                else register_provider_credential(key_data["api_key"])
+                            ),
                             attempt_number=attempt_number,
                             max_attempts=attempt_limit,
                             race_id=provider_race_id,
@@ -1781,10 +1769,7 @@ class ProviderRouter:
             overall_had_transient |= model_had_transient
 
             if enable_model_fallback and is_opencode_model(preferred_model):
-                gemini_fallback = _get_opencode_gemini_fallback().get(
-                    preferred_model,
-                    _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-                )
+                gemini_fallback = _opencode_gemini_fallback(preferred_model)
                 if gemini_fallback not in attempted_models and gemini_fallback not in model_queue:
                     model_queue.append(gemini_fallback)
 
@@ -1885,10 +1870,7 @@ class ProviderRouter:
         }
 
         if is_opencode_model(failed_model):
-            gemini_fallback = _get_opencode_gemini_fallback().get(
-                failed_model,
-                _setting("DEFAULT_MODEL", GEMINI_PRIMARY_MODEL),
-            )
+            gemini_fallback = _opencode_gemini_fallback(failed_model)
             if gemini_fallback in _runtime_gemini_models():
                 return gemini_fallback
             return None
@@ -1976,7 +1958,8 @@ class ProviderRouter:
                 else:
                     continue
 
-            _log_key_request(key_data["api_key"], model_used, use_openrouter)
+            reference = register_provider_credential(key_data["api_key"])
+            _log_key_request(reference, model_used, use_openrouter)
             response_text, token_count = await use_case.get_ai_response(
                 key_data["api_key"],
                 history,
@@ -1998,15 +1981,15 @@ class ProviderRouter:
                     await status_mgr.record_success(key_data["key_hash"], model_used)
                 except Exception as e:
                     logging.debug("Non-critical: record_success failed: %s", e)
-                _log_key_answered(key_data["api_key"], model_used, use_openrouter, token_count)
+                _log_key_answered(reference, model_used, use_openrouter, token_count)
                 if on_model_used is not None:
                     on_model_used(model_used)
                 return response_text, token_count
 
             logging.warning(
-                "Model fallback %s also failed: %s",
+                "Model fallback %s also failed (reason=%s)",
                 fallback_model,
-                (response_text or "")[:100],
+                (extract_error_code(response_text or "") or ErrorCode.GENERIC).value,
             )
 
         return None

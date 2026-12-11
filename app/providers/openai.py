@@ -17,7 +17,8 @@ from app.errors import ErrorCode, tag_error
 from app.metrics import metrics_collector
 from app.observability.events import emit
 from app.observability.provider_events import record_provider_exception
-from app.observability.redaction import provider_key_fields
+from app.observability.redaction import provider_key_reference_fields, register_provider_credential
+from app.observability.schema import ExceptionEvidence
 from app.providers.base import AIResponse, BaseAIProvider, is_openai_model
 from app.providers.request_factory import generation_request_from_history
 from app.providers.stream_types import (
@@ -162,6 +163,10 @@ def _grounding(response: Response) -> tuple[GroundingReport, bool]:
 class OpenAIProvider(BaseAIProvider):
     provider_name = "openai"
 
+    def __init__(self, api_key: str):
+        super().__init__(api_key)
+        self._key_reference = register_provider_credential(self.api_key)
+
     async def stream(self, request: GenerationRequest, *, model_name: str):
         route = RouteUsed(ProviderKind.OPENAI, request.models[0], model_name, request.service_tier)
         visible = False
@@ -211,7 +216,7 @@ class OpenAIProvider(BaseAIProvider):
                 }
                 else "unclassified",
                 failure_phase=(FailurePhase.AFTER_TEXT if visible else FailurePhase.BEFORE_TEXT).value,
-                **provider_key_fields(self.provider_name, self.api_key),
+                **provider_key_reference_fields(self._key_reference),
             )
             return failed(code, "Responses API reported failure", key, retry)
 
@@ -338,10 +343,10 @@ class OpenAIProvider(BaseAIProvider):
             yield failed(ErrorCode.INVALID_RESPONSE, "Invalid or unsupported Responses payload/stream")
         except (APIConnectionError, httpx2.HTTPError) as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if visible else FailurePhase.BEFORE_TEXT).value,
             )
             failure = failed(

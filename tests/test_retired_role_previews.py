@@ -57,7 +57,7 @@ async def test_newchat_retires_persisted_preview_without_runtime_owner(monkeypat
     )
     chat = SimpleNamespace(history=[], token_count=0, system_prompt=None)
     monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
-    monkeypatch.setattr(commands, "update_user_chat", AsyncMock(return_value=True))
+    monkeypatch.setattr(commands, "reset_active_topic", AsyncMock(return_value=True))
     await commands.new_chat_command(update, SimpleNamespace(user_data={}))
     writer = AsyncMock(return_value=True)
     monkeypatch.setattr(cb_roles, "get_user_chat", AsyncMock(return_value=chat))

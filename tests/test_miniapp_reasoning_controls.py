@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from quart import Quart
 
+from app.repos.chats import OrdinaryPreferencesRow
 from tests.factories import make_valid_init_data
 
 LUNA = "openai-direct/gpt-6-luna"
@@ -36,13 +37,24 @@ def reasoning_web(monkeypatch):
         live_persona_id="friendly",
     )
     snapshot = [SettingsSnapshot(7, {})]
-    writes, consent = AsyncMock(), AsyncMock(return_value=2)
+
+    async def write(row, changed):
+        for key, value in changed.items():
+            setattr(state, key, value)
+        return True
+
+    def current_row(owner):
+        return OrdinaryPreferencesRow(owner, state.memory_epoch, state.model, state.thinking_level, False)
+
+    writes, consent = AsyncMock(side_effect=write), AsyncMock(return_value=2)
     monkeypatch.setattr(web.settings, "TELEGRAM_BOT_TOKEN", "miniapp-reasoning-test")
     monkeypatch.setattr(web.settings, "OPENAI_AVAILABLE_MODELS", [LUNA])
     monkeypatch.setattr(web.settings, "AVAILABLE_MODELS", [GEMINI])
     monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.update_user_chat", writes)
+    monkeypatch.setattr("app.repos.chats.get_chat_settings", AsyncMock(return_value=state))
+    monkeypatch.setattr("app.repos.chats.get_ordinary_preferences_row", AsyncMock(side_effect=current_row))
+    monkeypatch.setattr("app.repos.chats.update_ordinary_preferences", writes)
     monkeypatch.setattr("app.repos.chats.set_ltm_enabled", consent)
     monkeypatch.setattr("app.repos.roles.get_user_custom_roles", AsyncMock(return_value=[]))
     monkeypatch.setattr(lifecycle, "refresh_runtime_settings", AsyncMock())
@@ -76,7 +88,12 @@ def select_profile(web, provider, effort="none"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effort,source", [("none", "admin"), ("low", "admin"), (None, "model_default")])
-async def test_get_effective_openai_reasoning_uses_pinned_profile_not_saved_gemini(reasoning_web, effort, source):
+async def test_get_effective_openai_reasoning_uses_pinned_profile_not_saved_gemini(
+    reasoning_web, effort, source, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.repos.chats.get_user_chat", AsyncMock(side_effect=AssertionError("unexpected history read"))
+    )
     web = reasoning_web
     select_profile(web, "openai", effort)
     response = await web.client.get("/webapp/api/settings", headers=web.headers)
@@ -205,17 +222,20 @@ async def test_explicit_baseline_openai_plan_remains_readonly_despite_saved_gemi
 
 
 @pytest.mark.asyncio
-async def test_gemini_reasoning_controls_and_gemini_live_thinking_remain_separate(reasoning_web):
+async def test_gemini_reasoning_controls_and_gemini_live_thinking_remain_separate(reasoning_web, monkeypatch):
     web = reasoning_web
     select_profile(web, "gemini")
     response = await web.client.patch("/webapp/api/settings", headers=web.headers, json={"thinking_level": "medium"})
     assert response.status_code == 200 and web.state.thinking_level == "medium"
     select_profile(web, "openai")
+    save_live = AsyncMock(return_value=SimpleNamespace(live_thinking_level="high"))
+    monkeypatch.setattr("app.repos.chats.update_live_preferences", save_live)
     response = await web.client.patch(
         "/webapp/api/live-settings", headers=web.headers, json={"live_thinking_level": "high"}
     )
     assert response.status_code == 200
-    assert web.state.live_thinking_level == "high"
+    assert (await response.get_json())["live_settings"]["live_thinking_level"] == "high"
+    save_live.assert_awaited_once_with(777, {"live_thinking_level": "high"})
     assert web.state.thinking_level == "medium"
 
 
@@ -232,7 +252,7 @@ def test_cached_thinking_is_not_editable_until_fresh_server_policy_arrives():
     if not node:
         pytest.skip("Node unavailable")
     template = (Path(__file__).parents[1] / "app/templates/miniapp.html").read_text(encoding="utf-8")
-    load = template[template.index("async function loadSettings()") : template.index("function renderRoles(")]
+    load = template[template.index("async function loadSettings(") : template.index("function renderRoles(")]
     state = template[template.index("let settingsData =") : template.index("const MODEL_DISPLAY_NAMES =")]
     draft = template[template.index("function settingsDraft(") : template.index("async function saveSettings(")]
     script = (
@@ -241,11 +261,12 @@ const assert=require('node:assert/strict');
 const rendered=[];let release;
 const pendingSettings=new Promise(resolve=>release=resolve);
 const tg={CloudStorage:{getItem:(key,cb)=>cb(null,JSON.stringify({d:{settings:{thinking_level:'high'}},r:{},v:{}})),setItem:()=>{}}};
-const api=path=>path==='/settings'?pendingSettings:Promise.resolve({});
+const api=path=>path==='/settings'?pendingSettings:Promise.resolve({[path.slice(1)]:[]});
+const renderSettingsCatalog=(kind,data)=>assert.deepEqual(data[kind],[]);
 const document={getElementById:()=>({value:settingsData.system_prompt||'',checked:false})};
 const renderSettings=d=>{
  settingsData={...d.settings,thinking_editable:d.thinking_editable!==false,model_editable:d.model_editable!==false};
- rendered.push(d);renderedSettingsDraft=settingsDraft();
+ rendered.push(d);
 };
 const updateMainButton=()=>{};
 const showToast=message=>{throw Error(message)};

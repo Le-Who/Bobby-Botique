@@ -163,15 +163,34 @@ const { chromium } = require(data.playwright_module);
    assert.deepEqual(spills,[],`Controls overlap or spill at ${width} CSS px`);
    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),width);
   }
+  const checkFocus = async (key,width)=>{
+   await page.waitForFunction(()=>{
+    const focused = document.activeElement;
+    if (!focused.closest('#pollinations-settings')) return true;
+    const rect = focused.getBoundingClientRect();
+    const toolbar = document.querySelector('.view-toolbar').getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+    return rect.top>=toolbar.bottom-1 && focused.contains(hit);
+   },null,{timeout:800}).catch(async error=>{
+    const focused = await page.evaluate(()=>({
+     name:document.activeElement.getAttribute('aria-label')||document.activeElement.outerHTML.slice(0,120),
+     top:document.activeElement.getBoundingClientRect().top,
+     stickyBottom:document.querySelector('.view-toolbar').getBoundingClientRect().bottom,
+    }));
+    throw new Error(`${key} focus is occluded on ${width}px: ${JSON.stringify(focused)}`,{cause:error});
+   });
+  };
   const context = page.locator('#view-context');
+
   for (const [width,height] of [[1533,725],[1022,483],[390,844]]) {
    await page.setViewportSize({width,height});
    await page.evaluate(()=>scrollTo({top:0,behavior:'instant'}));
    for (const [heading,group] of [['Команда /draw','/draw'],['Режимы Telegram inline','Telegram inline']]) {
     const title = card.getByRole('heading',{name:heading,exact:true});
     const distance = await title.evaluate(node=>{
-     const toolbar = document.querySelector('.view-toolbar').getBoundingClientRect();
-     return node.getBoundingClientRect().top-toolbar.bottom+65;
+     const toolbar = document.querySelector('.view-toolbar');
+     const pinnedBottom = (parseFloat(getComputedStyle(toolbar).top) || 0) + toolbar.getBoundingClientRect().height;
+     return node.getBoundingClientRect().top-pinnedBottom;
     });
     await page.mouse.move(width*.75,height*.65);
     await page.mouse.wheel(0,distance);
@@ -185,24 +204,74 @@ const { chromium } = require(data.playwright_module);
    for (const [key,steps] of [['Tab',17],['Shift+Tab',20]]) {
     for (let step=0;step<steps;step++) {
      await page.keyboard.press(key);
-     await page.waitForFunction(()=>{
-      const focused = document.activeElement;
-      if (!focused.closest('#pollinations-settings')) return true;
-      const rect = focused.getBoundingClientRect();
-      const toolbar = document.querySelector('.view-toolbar').getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
-      return rect.top>=toolbar.bottom-1 && focused.contains(hit);
-     },null,{timeout:800}).catch(async error=>{
-      const focused = await page.evaluate(()=>({
-       name:document.activeElement.getAttribute('aria-label')||document.activeElement.outerHTML.slice(0,120),
-       top:document.activeElement.getBoundingClientRect().top,
-       stickyBottom:document.querySelector('.view-toolbar').getBoundingClientRect().bottom,
-      }));
-      throw new Error(`${key} focus is occluded on ${width}px: ${JSON.stringify(focused)}`,{cause:error});
-     });
+     await checkFocus(key,width);
     }
    }
   }
+  await page.setViewportSize({width:1533,height:725});
+  const reserveField=smartReserves.getByLabel('Модель 2',{exact:true});
+  const reserveNext=smartReserves.getByLabel('Выбрать модель Pollinations Inline · Детальная сцена 2',{exact:true});
+  const meme=card.getByLabel('Inline · Мем с текстом',{exact:true});
+  const memeNext=card.getByRole('button',{name:/^Резервы · .* · Inline · Мем с текстом$/});
+  const settledScrollY=()=>page.evaluate(()=>new Promise(resolve=>{
+   let last=scrollY, still=0;
+   function sample() {
+    const y=scrollY;
+    still=y===last ? still+1 : 0;
+    last=y;
+    if (still<3) requestAnimationFrame(sample);
+    else resolve(y);
+   }
+   requestAnimationFrame(sample);
+  }));
+  const beforePageUp=await memeNext.evaluate(node=>{
+   node.focus({preventScroll:true});
+   scrollBy({top:node.getBoundingClientRect().top-100,behavior:'instant'});
+   return scrollY;
+  });
+  await page.keyboard.press('PageUp');
+  await page.waitForFunction(y=>scrollY<y-1,beforePageUp);
+  const pageStep=beforePageUp-await settledScrollY();
+  const keyboardCases=[
+   [reserveField,reserveNext,null],[meme,memeNext,'PageDown'],[meme,memeNext,'PageUp'],
+   [meme,memeNext,'PageDown',false],
+  ];
+  for (const [target,next,scrollKey,waitForMotion=true] of keyboardCases) {
+   await next.evaluate(node=>node.focus({preventScroll:true}));
+   const initialY=await target.evaluate((field,[scrollKey,pageStep])=>{
+    const toolbar=document.querySelector('.view-toolbar');
+    const edge=parseFloat(getComputedStyle(toolbar).top)+toolbar.offsetHeight;
+    const rect=field.getBoundingClientRect();
+    const top=scrollKey==='PageDown' ? innerHeight-105 : scrollKey==='PageUp' ? innerHeight-pageStep-rect.height/4 : edge-30;
+    scrollBy({top:rect.top-top,behavior:'instant'});
+    return scrollY;
+   },[scrollKey,pageStep]);
+   if (scrollKey) {
+    await page.keyboard.press(scrollKey);
+    if (waitForMotion) {
+     await page.waitForFunction(([key,y])=>key==='PageDown' ? scrollY>y+1 : scrollY<y-1,[scrollKey,initialY]);
+    }
+   }
+   await page.keyboard.press('Shift+Tab');
+   await settledScrollY();
+   assert.equal(await target.evaluate(node=>document.activeElement===node),true);
+   await checkFocus('Shift+Tab',1533);
+  }
+  await reserveNext.evaluate(node=>node.focus({preventScroll:true}));
+  const visibleY=await reserveField.evaluate(field=>{
+   scrollBy({top:field.getBoundingClientRect().top-innerHeight/2,behavior:'instant'});
+   return scrollY;
+  });
+  await settledScrollY();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await reserveField.evaluate(field=>document.activeElement===field),true);
+  assert.equal(await settledScrollY(),visibleY);
+  const restoredY=await page.locator('#inline-covers').evaluate(section=>{
+   section.scrollIntoView({block:'start',behavior:'instant'});
+   return scrollY;
+  });
+  assert.notEqual(restoredY,visibleY);
+  assert.equal(await settledScrollY(),restoredY,'A settled Tab must not pull a later scroll back to the old field');
   inspectLayout = false;
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('button',{name:'Обновить данные'}).click();

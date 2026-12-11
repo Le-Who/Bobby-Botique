@@ -130,10 +130,50 @@ def test_ci_integration_job_uses_ephemeral_pgvector_database() -> None:
     assert 'GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL: "true"' in integration_job
     assert integration_job.count("python scripts/migrate.py") == 3
     assert "python scripts/migrate.py --check" in integration_job
-    assert "TEST_DATABASE_URL must be set" in integration_job
     assert 'REDIS_URL: "redis://localhost:6379/0"' in integration_job
     assert 'TEST_REDIS_URL: "redis://localhost:6379/15"' in integration_job
-    assert "TEST_REDIS_URL must be set" in integration_job
+
+
+def test_integration_owner_requires_its_database_and_locked_browser_before_testing() -> None:
+    job = _parsed_workflow()["jobs"]["test-integration"]
+    env = job["env"]
+    assert env["GEMAIBOT_REQUIRE_BROWSER_TESTS"] == "1"
+    steps = job["steps"]
+    node = next(step for step in steps if step.get("uses") == "actions/setup-node@v6")
+    assert node["with"]["node-version"] == "24"
+    assert node["with"]["cache-dependency-path"] == "tests/browser/package-lock.json"
+    install = next(step for step in steps if "playwright install" in step.get("run", ""))
+    assert install["working-directory"] == "tests/browser"
+    assert install["run"].splitlines() == [
+        "npm ci --ignore-scripts",
+        "./node_modules/.bin/playwright install --with-deps --only-shell chromium",
+    ]
+    guard = next(step for step in steps if step.get("name") == "Require isolated test services")
+    migrate = next(step for step in steps if step.get("name") == "Apply migrations")
+    run = next(step for step in steps if "uv run --locked pytest" in step.get("run", ""))
+    assert steps.index(node) < steps.index(install) < steps.index(run)
+    assert steps.index(guard) < steps.index(install) < steps.index(migrate) < steps.index(run)
+    assert all("if" not in step for step in (node, install, guard, migrate, run))
+    command = shlex.split(guard["run"])
+    assert command[:2] == ["python", "-c"]
+    for missing in (
+        None,
+        "DATABASE_URL",
+        "TEST_DATABASE_URL",
+        "TEST_REDIS_URL",
+        "GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL",
+        "GEMAIBOT_REQUIRE_BROWSER_TESTS",
+    ):
+        configured = {**os.environ, **env}
+        if missing:
+            configured[missing] = "false" if missing.startswith("GEMAIBOT_") else ""
+        result = subprocess.run(
+            [sys.executable, "-O", *command[1:]], env=configured, capture_output=True, text=True, check=False
+        )
+        if missing:
+            assert result.returncode != 0 and missing in result.stderr, (missing, result)
+        else:
+            assert result.returncode == 0, result.stderr
 
 
 def test_ci_requires_locked_browser_tests_with_chromium() -> None:
@@ -150,9 +190,8 @@ def test_ci_requires_locked_browser_tests_with_chromium() -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", image.rsplit("sha256:", 1)[1])
     assert "--ipc=host" in job["container"]["options"]
     assert not any("playwright install" in step.get("run", "") for step in job["steps"])
-    assert "uv run --locked pytest tests/ -m browser -n 0" in browser_job
+    assert 'uv run --locked pytest tests/ -m "browser and not integration" -n 0' in browser_job
     assert not re.search(r"tests/test_\w+\.py", browser_job)
-    assert "-m browser -n 0" in browser_job
     assert '--override-ini="addopts=" --timeout=30' in browser_job
     assert "continue-on-error" not in browser_job
 
@@ -229,11 +268,11 @@ def test_browser_job_discovers_new_nested_and_parametrized_browser_cases(tmp_pat
 
 
 def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_unit(tmp_path) -> None:
-    """Browser cases leave unit CI; integration and browser keep both markers."""
+    """Each required case must actually run once in the job that can execute it."""
     (tmp_path / "pytest.ini").write_text(Path("pytest.ini").read_text(encoding="utf-8"), encoding="utf-8")
     sources = {
         "tests/test_cases.py": (
-            "import pytest\n"
+            "import os, pytest\n"
             "def test_plain(): pass\n"
             "@pytest.mark.unit\n"
             "def test_unit(): pass\n"
@@ -243,7 +282,9 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
             "def test_browser(): pass\n"
             "@pytest.mark.integration\n"
             "@pytest.mark.browser\n"
-            "def test_browser_with_service(): pass\n"
+            "def test_browser_with_service():\n"
+            "    if not os.getenv('TEST_DATABASE_URL') or os.getenv('GEMAIBOT_REQUIRE_BROWSER_TESTS') != '1':\n"
+            "        pytest.skip('required capabilities unavailable')\n"
         ),
         "tests/integration/test_database.py": (
             "import pytest\npytestmark = pytest.mark.integration\ndef test_storage(): pass\n"
@@ -258,6 +299,10 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
             "    @pytest.mark.browser\n"
             "    @pytest.mark.parametrize('mode', ['first', 'second'])\n"
             "    def test_page(self, mode): pass\n"
+            "    @pytest.mark.integration\n"
+            "    @pytest.mark.browser\n"
+            "    @pytest.mark.parametrize('mode', ['first', 'second'])\n"
+            "    def test_new_mixed(self, mode): pass\n"
         ),
     }
     for relative_path, source in sources.items():
@@ -267,9 +312,11 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
     (tmp_path / "ci_partition_inventory.py").write_text(
         "import json, os\n"
         "from pathlib import Path\n"
-        "def pytest_collection_finish(session):\n"
-        "    Path(os.environ['GEMAIBOT_SELECTION_INVENTORY']).write_text(\n"
-        "        json.dumps([item.nodeid for item in session.items]), encoding='utf-8')\n",
+        "completed = []\n"
+        "def pytest_runtest_logreport(report):\n"
+        "    if report.when == 'call' and report.passed: completed.append(report.nodeid)\n"
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        "    Path(os.environ['GEMAIBOT_SELECTION_INVENTORY']).write_text(json.dumps(completed), encoding='utf-8')\n",
         encoding="utf-8",
     )
     expected = {
@@ -284,17 +331,18 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
             "tests/test_cases.py::test_browser_with_service",
             "tests/integration/test_database.py::test_storage",
             "tests/future/test_new_cases.py::TestNewFeature::test_service",
+            "tests/future/test_new_cases.py::TestNewFeature::test_new_mixed[first]",
+            "tests/future/test_new_cases.py::TestNewFeature::test_new_mixed[second]",
         },
         "test-browser": {
             "tests/test_cases.py::test_browser",
-            "tests/test_cases.py::test_browser_with_service",
             "tests/future/test_new_cases.py::TestNewFeature::test_page[first]",
             "tests/future/test_new_cases.py::TestNewFeature::test_page[second]",
         },
     }
     jobs = _parsed_workflow()["jobs"]
     for job_name, expected_nodeids in expected.items():
-        run = next(step["run"] for step in jobs[job_name]["steps"] if "uv run --locked pytest" in step.get("run", ""))
+        (run,) = [step["run"] for step in jobs[job_name]["steps"] if "uv run --locked pytest" in step.get("run", "")]
         command = shlex.split(run)
         assert command[:4] == ["uv", "run", "--locked", "pytest"]
         inventory = tmp_path / f"{job_name}.json"
@@ -307,7 +355,6 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
                 "--override-ini=addopts=",
                 "-n",
                 "0",
-                "--collect-only",
                 "-q",
                 "-p",
                 "ci_partition_inventory",
@@ -318,6 +365,9 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
             timeout=15,
             env={
                 **os.environ,
+                "TEST_DATABASE_URL": "",
+                "GEMAIBOT_REQUIRE_BROWSER_TESTS": "",
+                **jobs[job_name].get("env", {}),
                 "PYTHON_DOTENV_DISABLED": "1",
                 "GEMAIBOT_SELECTION_INVENTORY": str(inventory),
                 "PYTHONPATH": str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", ""),
@@ -325,7 +375,9 @@ def test_ci_selectors_preserve_service_markers_and_exclude_browser_cases_from_un
             check=False,
         )
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-        effective = set(json.loads(inventory.read_text(encoding="utf-8")))
+        completed = json.loads(inventory.read_text(encoding="utf-8"))
+        effective = set(completed)
+        assert len(completed) == len(effective), (job_name, completed)
         assert effective == expected_nodeids, (
             f"{job_name}: omitted={sorted(expected_nodeids - effective)}, extra={sorted(effective - expected_nodeids)}"
         )

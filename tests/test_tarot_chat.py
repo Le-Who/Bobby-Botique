@@ -47,9 +47,9 @@ class DummyMessage:
 
 
 class DummyUpdate:
-    def __init__(self, text: str, user_id: int = 123, chat_id: int = 456):
+    def __init__(self, text: str, user_id: int = 123, chat_id: int | None = None):
         user = DummyUser(user_id)
-        chat = DummyChat(chat_id)
+        chat = DummyChat(user_id if chat_id is None else chat_id)
         self.update_id = 999
         self.message = DummyMessage(text, user, chat)
         self.effective_user = user
@@ -69,9 +69,9 @@ class DummyCallbackQuery:
 
 
 class DummyCallbackUpdate:
-    def __init__(self, data: str, user_id: int = 123, chat_id: int = 456):
+    def __init__(self, data: str, user_id: int = 123, chat_id: int | None = None):
         user = DummyUser(user_id)
-        chat = DummyChat(chat_id)
+        chat = DummyChat(user_id if chat_id is None else chat_id)
         message = DummyMessage("", user, chat)
         self.update_id = 1000
         self.message = None

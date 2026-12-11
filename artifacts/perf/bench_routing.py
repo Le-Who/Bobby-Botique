@@ -1,83 +1,55 @@
-import asyncio
-import time
+"""Offline provider factory benchmark. Excludes message dispatch, network and SDK client creation."""
+
+import json
+import os
 import statistics
-from unittest.mock import AsyncMock, patch, MagicMock
-from dotenv import load_dotenv
+import sys
+from pathlib import Path
+from timeit import repeat
+from unittest.mock import patch
 
-load_dotenv()
+CASES = (
+    ("gemini-3.5-flash", "benchmark-only", "gemini"),
+    ("gemini-3.5-flash", "vertex", "gemini-vertex"),
+    ("openai-direct/example", "benchmark-only", "openai"),
+    ("openai/example", "benchmark-only", "openrouter"),
+    ("opencode-go/example", "benchmark-only", "opencode"),
+    ("cat/example", "benchmark-only", "freetheai"),
+)
 
-from app.handlers import messages
-from telegram import Update, Message, User, Chat
-from app.database import ChatState
-from app.handlers.messages import handle_request
-from app.providers import get_provider_router
 
+def bench_routing(batches: int = 1000, repeats: int = 9) -> dict:
+    from app.providers import get_provider_for_model
 
-async def bench_routing():
-    print("Setting up benchmark...")
+    if batches < 1 or repeats < 1:
+        raise ValueError("batches and repeats must be positive")
+    sentinel = object()
 
-    user = User(id=123, first_name="Test", is_bot=False)
-    chat = Chat(id=456, type="private")
-    message = Message(
-        message_id=1,
-        date=None,
-        chat=chat,
-        text="Hello world",
-        from_user=user,
-    )
-    update = Update(update_id=1, message=message)
-    context = MagicMock()
-    context.user_data = {}
-
-    times = []
+    def route_batch():
+        return [get_provider_for_model(model, key).provider_name for model, key, _ in CASES]
 
     with (
-        patch("app.handlers.messages.bind_request_span"),
-        patch("app.handlers.messages.set_request_id"),
-        patch("app.state.ensure_state_loaded", new_callable=AsyncMock) as mock_state,
-        patch("app.handlers.messages.check_user_rate_limit", new_callable=AsyncMock, return_value=True),
-        patch("app.handlers.messages.is_authorized", new_callable=AsyncMock, return_value=True),
-        patch("app.handlers.messages.state.get_user_lock", MagicMock()),
-        patch("app.handlers.messages.submit_task", MagicMock()),
-        patch("app.handlers.messages.metrics_collector", AsyncMock()),
+        patch("app.providers.gemini.get_cached_genai_client", new=lambda _key: sentinel),
+        patch("app.providers.gemini.get_vertex_client", new=lambda: sentinel),
     ):
-        cs = MagicMock()
-        cs.user_id = 123
-        cs.history = []
-        cs.token_count = 0
-        cs.search_enabled = False
-        cs.model = None
-        cs.system_prompt = None
-        mock_state.return_value = cs
-
-        await handle_request(update, context)
-
-        for _ in range(100):
-            t0 = time.perf_counter()
-            await handle_request(update, context)
-            t1 = time.perf_counter()
-            times.append(t1 - t0)
-
-    print(f"Messages handle_request routing benchmark (100 iterations):")
-    print(f"Mean latency: {statistics.mean(times) * 1000:.2f} ms")
-    print(f"P95 latency:  {statistics.quantiles(times, n=100)[94] * 1000:.2f} ms")
-    print(f"Min latency:  {min(times) * 1000:.2f} ms")
-    print(f"Max latency:  {max(times) * 1000:.2f} ms")
-
-    provider_times = []
-
-    for _ in range(100):
-        t0 = time.perf_counter()
-        provider = get_provider_for_model("gemini-2.5-flash")
-        t1 = time.perf_counter()
-        provider_times.append(t1 - t0)
-
-    print(f"\nProvider Router resolution benchmark (100 iterations):")
-    print(f"Mean latency: {statistics.mean(provider_times) * 1000:.2f} ms")
-    print(f"P95 latency:  {statistics.quantiles(provider_times, n=100)[94] * 1000:.2f} ms")
-    print(f"Min latency:  {min(provider_times) * 1000:.2f} ms")
-    print(f"Max latency:  {max(provider_times) * 1000:.2f} ms")
+        expected = [name for _, _, name in CASES]
+        if route_batch() != expected:
+            raise RuntimeError("Production provider factory returned unexpected routes")
+        samples = [
+            elapsed * 1e6 / (batches * len(CASES)) for elapsed in repeat(route_batch, number=batches, repeat=repeats)
+        ]
+    return {
+        "target": "provider factory only, synthetic clients",
+        "providers": expected,
+        "calls_per_sample": batches * len(CASES),
+        "us_per_call_samples": samples,
+        "median_us_per_call": statistics.median(samples),
+    }
 
 
 if __name__ == "__main__":
-    asyncio.run(bench_routing())
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from artifacts.perf.bench_startup import offline_env
+
+    with patch.dict(os.environ, offline_env(), clear=True):
+        print(json.dumps(bench_routing(), indent=2))

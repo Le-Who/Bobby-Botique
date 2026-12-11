@@ -306,7 +306,7 @@ async def test_stale_user_model_callback_cannot_change_admin_profile(monkeypatch
     monkeypatch.setattr(menus, "get_admin_selected_chat_model", lambda: MODEL)
     monkeypatch.setattr(cb_models, "_is_user_busy", lambda user_id: False)
     save = AsyncMock()
-    monkeypatch.setattr(cb_models, "update_user_chat", save)
+    monkeypatch.setattr(cb_models, "update_ordinary_preferences", save)
     query = SimpleNamespace(data="model:0:stale", answer=AsyncMock(), from_user=SimpleNamespace(id=42))
     await getattr(cb_models, callback)(SimpleNamespace(callback_query=query), SimpleNamespace())
     save.assert_not_awaited()
@@ -416,7 +416,6 @@ async def test_actual_answer_handlers_send_only_profile_model_for_saved_gemini_u
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
     monkeypatch.setattr(ai_search, "_retire_placeholder_notice", AsyncMock())
     monkeypatch.setattr(ai_search, "update_stage", AsyncMock())
-    monkeypatch.setattr(ai_document, "update_stage", AsyncMock())
     monkeypatch.setattr("app.search_jina.search_for_grounding", AsyncMock(return_value="Search evidence"))
     monkeypatch.setattr(
         "app.document_processor.get_user_documents", AsyncMock(return_value=[{"id": 17, "filename": "test.txt"}])
@@ -434,7 +433,7 @@ async def test_actual_answer_handlers_send_only_profile_model_for_saved_gemini_u
         if process_id == "search":
             await ai_search._handle_qna_search_leased_impl(placeholder, "A question", state, user_id=42)
         elif process_id == "document":
-            await ai_document._handle_document_question_leased(placeholder, 42, "A question", state)
+            await ai_document._handle_document_question_leased(placeholder, 42, "A question", state.thinking_level)
         else:
             await ai_photo._process_ai_vision(placeholder, ["A question", b"\x89PNG\r\n\x1a\nimage"], state, 42, 42)
     finally:

@@ -13,36 +13,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from contextlib import aclosing
 from typing import Any
 
-import httpx
 from PIL import Image
 
-from app.errors import ErrorCode, classify_error_from_exception, classify_error_from_status_code, tag_error
-from app.observability.provider_events import record_provider_exception, record_provider_validation_failure
+from app.errors import ErrorCode, tag_error
 from app.providers import openrouter as openrouter_provider
 from app.providers.base import AIResponse
 from app.providers.openrouter import OpenRouterProvider
-from app.providers.stream_types import (
-    FailurePhase,
-    FinishReason,
-    GenerationRequest,
-    GroundingReport,
-    KeyDisposition,
-    ProviderKind,
-    RetryDisposition,
-    RouteUsed,
-    StreamCompleted,
-    StreamFailed,
-    TextDelta,
-    TokenUsage,
-    VisibleTextBuffer,
-)
-from app.providers.typed_payloads import anthropic_messages_payload
 from app.request_context import get_request_id
 from app.utils.image_utils import TaggedImage, save_image_as_bytes
-from app.utils.json_compat import json
 
 
 class OpencodeGoProvider(OpenRouterProvider):
@@ -60,251 +40,8 @@ class OpencodeGoProvider(OpenRouterProvider):
     _MESSAGES_MODELS = frozenset({"minimax-m2.5", "minimax-m2.7"})
     _MESSAGES_MAX_TOKENS = 8192
 
-    async def stream(self, request: GenerationRequest, *, model_name: str):
-        if not self._uses_messages_transport(model_name):
-            async with aclosing(super().stream(request, model_name=model_name)) as events:
-                async for event in events:
-                    yield event
-            return
-
-        route = RouteUsed(
-            provider=ProviderKind.OPENCODE,
-            requested_model=request.models[0],
-            actual_model=model_name,
-        )
-        payload = await anthropic_messages_payload(
-            request,
-            api_model=self._strip_model_prefix(model_name),
-            max_tokens=self._MESSAGES_MAX_TOKENS,
-        )
-        if not payload["messages"]:
-            record_provider_validation_failure(
-                provider=self.provider_name,
-                requested_model=request.models[0],
-                actual_model=model_name,
-                api_key=self.api_key,
-                validation_code="empty_messages",
-            )
-            yield StreamFailed(
-                code=ErrorCode.INVALID_REQUEST,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.DO_NOT_RETRY,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="Opencode message conversion produced no messages",
-                route=route,
-            )
-            return
-        payload["stream"] = True
-
-        client = openrouter_provider._openrouter_http_client
-        if client is None:
-            yield StreamFailed(
-                code=ErrorCode.NETWORK,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.RETRY_LATER,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="Opencode HTTP client is not initialized",
-                route=route,
-            )
-            return
-
-        text_emitted = False
-        finish_reason = FinishReason.from_raw(None)
-        prompt_tokens: int | None = None
-        completion_tokens: int | None = None
-        cached_tokens: int | None = None
-        text_buffer = VisibleTextBuffer()
-
-        try:
-            await openrouter_provider.metrics_collector.record_api_call(self.provider_name, model_name)
-            async with client.stream(
-                "POST",
-                self._get_url_for_model(model_name),
-                json=payload,
-                headers=self._get_headers_for_model(model_name),
-                timeout=request.provider_timeout_seconds,
-            ) as response:
-                response.raise_for_status()
-                current_event: str | None = None
-                data_lines: list[str] = []
-
-                async def _decode_event():
-                    nonlocal finish_reason, prompt_tokens, completion_tokens, cached_tokens
-                    if not data_lines:
-                        return None
-                    data_str = "\n".join(data_lines).strip()
-                    if not data_str or data_str == "[DONE]":
-                        return None
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        return None
-
-                    event_type = current_event or data.get("type")
-                    native_usage = data.get("usage")
-                    if not isinstance(native_usage, dict):
-                        message = data.get("message")
-                        native_usage = message.get("usage") if isinstance(message, dict) else None
-                    if isinstance(native_usage, dict):
-                        value = native_usage.get("input_tokens")
-                        if isinstance(value, int) and not isinstance(value, bool):
-                            prompt_tokens = value
-                        value = native_usage.get("output_tokens")
-                        if isinstance(value, int) and not isinstance(value, bool):
-                            completion_tokens = value
-                        value = native_usage.get("cache_read_input_tokens")
-                        if isinstance(value, int) and not isinstance(value, bool):
-                            cached_tokens = value
-
-                    if event_type == "content_block_delta":
-                        delta = data.get("delta", {})
-                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
-                            text = delta.get("text")
-                            return text_buffer.push(text) if isinstance(text, str) else None
-                    elif event_type == "message_delta":
-                        delta = data.get("delta", {})
-                        if isinstance(delta, dict) and delta.get("stop_reason"):
-                            finish_reason = FinishReason.from_raw(str(delta["stop_reason"]))
-                    elif event_type == "error":
-                        error = data.get("error", {})
-                        message = str(error.get("message", "")) if isinstance(error, dict) else str(error)
-                        error_type = str(error.get("type", "")) if isinstance(error, dict) else ""
-                        lowered = f"{error_type} {message}".lower()
-                        if "rate" in lowered or "limit" in lowered:
-                            code = ErrorCode.RATE_LIMIT
-                            key = KeyDisposition.RATE_LIMITED
-                        elif "overload" in lowered:
-                            code = ErrorCode.OVERLOADED
-                            key = KeyDisposition.TRANSIENT_FAILURE
-                        else:
-                            code = ErrorCode.GENERIC
-                            key = KeyDisposition.TRANSIENT_FAILURE
-                        return StreamFailed(
-                            code=code,
-                            phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT),
-                            retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
-                            key=(KeyDisposition.UNCHANGED if text_emitted else key),
-                            diagnostic=f"Opencode SSE error: {error_type} {message}"[:500],
-                            route=route,
-                        )
-                    return None
-
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip("\r")
-                    if line == "":
-                        event = await _decode_event()
-                        current_event = None
-                        data_lines = []
-                        if isinstance(event, TextDelta):
-                            text_emitted = True
-                            yield event
-                        elif isinstance(event, StreamFailed):
-                            yield event
-                            return
-                        continue
-                    if line.startswith("event:"):
-                        current_event = line[6:].strip()
-                    elif line.startswith("data:"):
-                        data_lines.append(line[5:].strip())
-
-                if data_lines:
-                    event = await _decode_event()
-                    if isinstance(event, TextDelta):
-                        text_emitted = True
-                        yield event
-                    elif isinstance(event, StreamFailed):
-                        yield event
-                        return
-
-        except asyncio.CancelledError:
-            raise
-        except httpx.HTTPStatusError as exc:
-            error_id = record_provider_exception(
-                exc,
-                provider=self.provider_name,
-                model=model_name,
-                api_key=self.api_key,
-                failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
-            )
-            body_error_type: str | None
-            try:
-                await exc.response.aread()
-                response_chars = len(exc.response.text)
-            except Exception as body_error:
-                response_chars = None
-                body_error_type = type(body_error).__name__
-            else:
-                body_error_type = None
-            status = exc.response.status_code
-            code = classify_error_from_status_code(status)
-            key = (
-                KeyDisposition.RATE_LIMITED
-                if status == 429
-                else KeyDisposition.INVALID
-                if status in {401, 403}
-                else KeyDisposition.UNCHANGED
-                if status == 400
-                else KeyDisposition.TRANSIENT_FAILURE
-            )
-            yield StreamFailed(
-                code=code,
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=(
-                    RetryDisposition.DO_NOT_RETRY if text_emitted or status == 400 else RetryDisposition.TRY_NEXT_KEY
-                ),
-                key=KeyDisposition.UNCHANGED if text_emitted else key,
-                diagnostic=(
-                    f"Opencode HTTP {status}; response_chars={response_chars}; "
-                    f"body_error_type={body_error_type or 'none'}"
-                ),
-                route=route,
-                error_id=error_id,
-            )
-            return
-        except Exception as exc:
-            error_id = record_provider_exception(
-                exc,
-                provider=self.provider_name,
-                model=model_name,
-                api_key=self.api_key,
-                failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
-            )
-            yield StreamFailed(
-                code=classify_error_from_exception(exc),
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
-                key=(KeyDisposition.UNCHANGED if text_emitted else KeyDisposition.TRANSIENT_FAILURE),
-                diagnostic=f"{type(exc).__name__}: {exc}"[:500].replace(self.api_key, "[redacted]"),
-                route=route,
-                error_id=error_id,
-            )
-            return
-
-        if not text_emitted:
-            yield StreamFailed(
-                code=ErrorCode.EMPTY_RESPONSE,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.TRY_NEXT_KEY,
-                key=KeyDisposition.TRANSIENT_FAILURE,
-                diagnostic="Opencode messages stream completed without visible text",
-                route=route,
-            )
-            return
-
-        total = (
-            prompt_tokens + completion_tokens if prompt_tokens is not None and completion_tokens is not None else None
-        )
-        yield StreamCompleted(
-            finish_reason=finish_reason,
-            usage=TokenUsage(
-                prompt=prompt_tokens,
-                completion=completion_tokens,
-                total=total,
-                cached=cached_tokens,
-            ),
-            grounding=GroundingReport(),
-            route=route,
-        )
+    def _messages_stream_limit(self, model_name: str) -> int | None:
+        return self._MESSAGES_MAX_TOKENS if self._uses_messages_transport(model_name) else None
 
     _REASONING_EFFORT_MODELS = frozenset(
         {
@@ -489,143 +226,22 @@ class OpencodeGoProvider(OpenRouterProvider):
                 tool_choice=tool_choice,
             )
 
-        start_time = None
-        try:
-            start_time = openrouter_provider.api_logger.log_request(
-                "opencode",
-                model=model_name,
-                api_key=self.api_key,
-                transport="messages",
-            )
-
+        async def prepare():
             payload = await self._build_messages_payload(history, model_name, system_instruction)
             if not payload["messages"]:
-                msg = "Failed to create valid messages for Opencode Messages API"
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_content_creation", msg)
-                return AIResponse(
-                    text=f"❌ {msg}",
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
+                return None
+            return self._get_url_for_model(model_name), self._get_headers_for_model(model_name), payload
 
-            url = self._get_url_for_model(model_name)
-            headers = self._get_headers_for_model(model_name)
+        def decode(data):
+            text = self._extract_messages_text(data)
+            if not text:
+                return "", 0, 0
+            usage = data.get("usage") or {}
+            tokens = self._messages_token_count(usage)
+            cached = usage.get("cache_read_input_tokens", 0)
+            return text, tokens, cached
 
-            try:
-                client = openrouter_provider._openrouter_http_client
-                if client is None:
-                    raise RuntimeError("OpenRouter HTTP client not initialized")
-                await openrouter_provider.metrics_collector.record_api_call(self.provider_name, model_name)
-                response = await asyncio.wait_for(
-                    client.post(url, json=payload, headers=headers),
-                    timeout=90.0,
-                )
-                response.raise_for_status()
-                response_data = response.json()
-            except httpx.HTTPStatusError as e:
-                return await self._handle_http_error(e, model_name, start_time, user_id, chat_id)
-            except TimeoutError as error:
-                self._record_legacy_error(error, model_name)
-                msg = f"Opencode Messages API request timed out for model {model_name}"
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_timeout", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.TIMEOUT,
-                        "⏰ Превышено время ожидания ответа от API. Попробуйте позже.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-            except httpx.HTTPError as e:
-                self._record_legacy_error(e, model_name)
-                msg = f"Opencode Messages API error: {e!r}"
-                logging.error(msg)
-                await openrouter_provider.metrics_collector.record_error("opencode_api", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {msg}"),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            response_text = self._extract_messages_text(response_data)
-            if not response_text:
-                msg = "Opencode Messages API returned empty response"
-                logging.error(
-                    msg,
-                    extra={
-                        "_event_name": "provider.response_invalid",
-                        "provider": "opencode",
-                        "model": model_name,
-                        "response_type": type(response_data).__name__,
-                        "response_fields": sorted(response_data)[:16] if isinstance(response_data, dict) else [],
-                    },
-                )
-                await openrouter_provider.metrics_collector.record_error("opencode_empty_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.EMPTY_RESPONSE,
-                        "❌ API вернул пустой ответ. Попробуйте еще раз.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            usage = response_data.get("usage") or {}
-            token_count = self._messages_token_count(usage)
-            cached_tokens = usage.get("cache_read_input_tokens", 0)
-            if cached_tokens:
-                logging.debug(
-                    "Opencode prompt cache hit: model=%s cached=%d total=%d",
-                    model_name,
-                    cached_tokens,
-                    token_count,
-                )
-            if start_time is not None:
-                openrouter_provider.api_logger.log_response(
-                    "opencode",
-                    start_time,
-                    model=model_name,
-                    response_length=len(response_text),
-                    token_count=token_count,
-                )
-
-            return AIResponse(
-                text=response_text,
-                token_count=token_count,
-                success=True,
-                provider=self.provider_name,
-                model=model_name,
-            )
-        except Exception as e:
-            self._record_legacy_error(e, model_name)
-            logging.error("Opencode Messages API generic error: %s", e, exc_info=True)
-            await openrouter_provider.metrics_collector.record_error("opencode_api", str(e))
-            self._log_failure(start_time, model_name, str(e), user_id, chat_id)
-            return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {e}"),
-                token_count=0,
-                success=False,
-                error_message=str(e),
-                provider=self.provider_name,
-                model=model_name,
-            )
+        return await self._run_unary(model_name, user_id, chat_id, prepare, decode, messages=True)
 
     async def _build_messages_payload(
         self,

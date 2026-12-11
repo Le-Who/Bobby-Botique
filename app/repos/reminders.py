@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from enum import Enum
 from typing import Any
 
 from app.config import UTC_TZ
-from app.database import db_query
+from app.database import db_query, db_query_for_owner
 from app.utils.json_compat import json
 
 logger = logging.getLogger(__name__)
+
+
+class ReminderCancellation(Enum):
+    CANCELLED = "cancelled"
+    ALREADY_STARTED = "already_started"
 
 
 async def create_reminder(
@@ -87,13 +93,21 @@ async def get_user_reminders(user_id: int, *, limit: int = 10) -> list[dict[str,
     return [dict(r) for r in rows]
 
 
-async def delete_reminder(reminder_id: int, user_id: int) -> bool:
-    """Delete a reminder."""
+async def delete_reminder(reminder_id: int, user_id: int) -> ReminderCancellation | None:
+    """Remove the owner’s pending source without claiming an admitted delivery was withdrawn."""
     try:
-        await db_query(
-            "DELETE FROM user_reminders WHERE id = $1 AND user_id = $2",
+        rows = await db_query_for_owner(
+            user_id,
+            """DELETE FROM public.user_reminders WHERE id = $1 AND user_id = $2 AND NOT is_delivered
+               RETURNING delivery_attempted""",
             (reminder_id, user_id),
         )
-        return True
+        if rows:
+            return (
+                ReminderCancellation.ALREADY_STARTED
+                if rows[0]["delivery_attempted"]
+                else ReminderCancellation.CANCELLED
+            )
     except Exception:
-        return False
+        logger.warning("Reminder cancellation could not be confirmed")
+    return None

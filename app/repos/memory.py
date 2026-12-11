@@ -13,8 +13,10 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
+import asyncpg
 from cachetools import TTLCache
 from google.genai import types
 
@@ -23,6 +25,7 @@ from app.database import (
     db_query,
     set_user_context,
 )
+from app.errors import TRANSIENT_DATABASE_ERRORS, DatabaseConnectionError
 from app.observability.events import emit
 from app.observability.workload_events import start_workload_attempt
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
@@ -49,6 +52,9 @@ __all__ = [
 ]
 
 _trgm_available: bool | None = None
+_trgm_probe: asyncio.Event | None = None
+_trgm_retry_after = -math.inf
+_TRGM_RETRY_SECONDS = 30
 
 _current_retrieved_edge_ids: ContextVar[tuple[int, tuple[int, ...]] | None] = ContextVar(
     "current_retrieved_edge_ids",
@@ -627,19 +633,21 @@ async def _store_embedded_memory(
 
 
 async def _check_trgm_available() -> bool:
-    """Check (and cache) whether pg_trgm extension is installed."""
-    global _trgm_available
-    if _trgm_available is not None:
-        return _trgm_available
-    try:
-        result = await db_query(
-            "SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'",
-            (),
-        )
-        _trgm_available = bool(result)
-    except Exception:
-        _trgm_available = False
-    return _trgm_available
+    """Cache a definitive schema answer; share one recheck after a transient outage."""
+    global _trgm_available, _trgm_probe, _trgm_retry_after
+    while _trgm_available is None and monotonic() >= _trgm_retry_after:
+        if _trgm_probe is not None:
+            await _trgm_probe.wait()
+            continue
+        done = _trgm_probe = asyncio.Event()
+        try:
+            _trgm_available = bool(await db_query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'", ()))
+        except Exception:
+            _trgm_retry_after = monotonic() + _TRGM_RETRY_SECONDS
+        finally:
+            _trgm_probe = None
+            done.set()
+    return _trgm_available is True
 
 
 async def _is_ltm_read_enabled(user_id: int, expected_epoch: int | None = None) -> bool:
@@ -1703,40 +1711,46 @@ async def get_memory(user_id: int, memory_id: int) -> dict[str, Any] | None:
         return dict(rows[0]) if rows else None
 
 
+async def _read_owner_memory_rows(user_id: int, query: str, *params: int) -> list[dict[str, Any]]:
+    """Run an archive management read in its owner's transaction, without changing recall consent."""
+    pool = db_manager.pool
+    if pool is None:
+        raise DatabaseConnectionError("Memory storage unavailable")
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            await set_user_context(user_id, False, conn=conn)
+            return await db_query(query, (user_id, *params), conn=conn)
+    except asyncpg.InterfaceError as exc:
+        if not pool.is_closing():
+            raise
+        raise DatabaseConnectionError("Memory storage unavailable") from exc
+    except (
+        *TRANSIENT_DATABASE_ERRORS,
+        asyncpg.InsufficientResourcesError,
+        asyncpg.TransactionRollbackError,
+        asyncpg.QueryCanceledError,
+    ) as exc:
+        raise DatabaseConnectionError("Memory storage unavailable") from exc
+
+
 async def list_memories(
     user_id: int,
     *,
     offset: int = 0,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """List memories for a user, ordered by newest first (for /memory UI)."""
-    try:
-        async with db_manager.pool.acquire() as conn, conn.transaction():
-            await set_user_context(user_id, False, conn=conn)
-            results = await db_query(
-                """
-                    SELECT id, content, source_type, created_at
-                    FROM long_term_memory
-                    WHERE user_id = $1
-                      AND (expires_at IS NULL OR expires_at > now())
-                    ORDER BY created_at DESC
-                    LIMIT $2 OFFSET $3
-                    """,
-                (user_id, limit, offset),
-                conn=conn,
-            )
-            return [
-                {
-                    "id": r["id"],
-                    "content": r["content"],
-                    "source_type": r["source_type"],
-                    "created_at": r["created_at"],
-                }
-                for r in (results or [])
-            ]
-    except Exception as e:
-        logging.error("Failed to list memories for user %d: %s", user_id, e, exc_info=True)
-        return []
+    """List nonexpired owner records; a storage outage is not an empty page."""
+    return await _read_owner_memory_rows(
+        user_id,
+        """
+        SELECT id, content, source_type, created_at
+        FROM long_term_memory
+        WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > now())
+        ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
+        """,
+        limit,
+        offset,
+    )
 
 
 async def cleanup_expired_memories() -> int:
@@ -1915,36 +1929,23 @@ async def export_user_memory(user_id: int) -> dict[str, list[dict[str, Any]]]:
 
 
 async def get_memory_stats(user_id: int) -> dict[str, Any]:
-    """Get memory usage stats for a user."""
-    try:
-        async with db_manager.pool.acquire() as conn, conn.transaction():
-            await set_user_context(user_id, False, conn=conn)
-            result = await db_query(
-                """
-                    SELECT
-                        COUNT(*) as total,
-                        COUNT(*) FILTER (WHERE source_type IN ('conversation', 'user_intent')) as memories,
-                        COUNT(*) FILTER (WHERE source_type = 'consolidated') as consolidated,
-                        MIN(created_at) as oldest,
-                        MAX(created_at) as newest
-                    FROM long_term_memory
-                    WHERE user_id = $1
-                      AND (expires_at IS NULL OR expires_at > now())
-                    """,
-                (user_id,),
-                conn=conn,
-            )
-            if result:
-                r = result[0]
-                return {
-                    "total_memories": r["total"],
-                    "raw_memories": r["memories"],
-                    "consolidated": r["consolidated"],
-                    "oldest": r["oldest"],
-                    "newest": r["newest"],
-                    "limit": MAX_MEMORIES_PER_USER,
-                }
-    except Exception as e:
-        logging.error("Memory stats failed for user %d: %s", user_id, e, exc_info=True)
-
-    return {"total": 0, "limit": MAX_MEMORIES_PER_USER}
+    """The aggregate always returns a row, including when the owner's archive is empty."""
+    (r,) = await _read_owner_memory_rows(
+        user_id,
+        """
+        SELECT COUNT(*) as total,
+               COUNT(*) FILTER (WHERE source_type IN ('conversation', 'user_intent')) as memories,
+               COUNT(*) FILTER (WHERE source_type = 'consolidated') as consolidated,
+               MIN(created_at) as oldest, MAX(created_at) as newest
+        FROM long_term_memory
+        WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > now())
+        """,
+    )
+    return {
+        "total_memories": r["total"],
+        "raw_memories": r["memories"],
+        "consolidated": r["consolidated"],
+        "oldest": r["oldest"],
+        "newest": r["newest"],
+        "limit": MAX_MEMORIES_PER_USER,
+    }

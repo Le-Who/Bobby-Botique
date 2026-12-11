@@ -104,14 +104,16 @@ async def test_dirty_close_can_cancel_without_losing_selection_or_focus():
     await page.locator('#trivia-puzzles-list [data-date="2026-10-28"]').click();
     await page.locator('.t-q-text[data-idx="0"]').fill('DIRTY MAIN');
     await page.locator('.t-sq-text[data-idx="0"]').fill('DIRTY SUPER');
-    await page.locator('.t-sq-text[data-idx="0"]').focus();
+    const active=page.locator('.t-sq-text[data-idx="0"]');
+    await active.press('Home'); await active.press('Shift+ArrowRight');
     await page.locator('#trivia-btn-close').click();
     assert.equal(await page.locator('#confirm-modal').isVisible(),true,'Dirty navigation must offer an explicit choice');
     await page.locator('#modal-cancel').click();
     assert.equal(await page.locator('#trivia-editor-pane').isVisible(),true);
     assert.equal(await page.locator('.t-q-text[data-idx="0"]').inputValue(),'DIRTY MAIN');
     assert.equal(await page.locator('.t-sq-text[data-idx="0"]').inputValue(),'DIRTY SUPER');
-    assert.equal(await page.locator('.t-sq-text[data-idx="0"]').evaluate(node=>node===document.activeElement),true);
+    assert.deepEqual(await active.evaluate(node=>[node===document.activeElement,node.selectionStart,node.selectionEnd,node.selectionDirection]),
+      [true,0,1,'forward']);
 """,
     )
 
@@ -163,13 +165,18 @@ async def test_conflict_list_reload_and_explicit_server_choice_preserve_then_rep
 
 @pytest.mark.browser
 @pytest.mark.asyncio
-async def test_save_response_retains_typing_started_after_submission():
+@pytest.mark.parametrize("active_after_submit", ["question", "other-section", "radio", "outside"])
+async def test_save_response_retains_typing_started_after_submission(active_after_submit):
     client = quart_app.test_client()
     async with client.session_transaction() as session:
         session["authenticated"] = True
     response = await client.get("/admin_daily")
     _run_state_browser(
-        {"html": (await response.get_data()).decode("utf-8"), "headers": dict(response.headers)},
+        {
+            "html": (await response.get_data()).decode("utf-8"),
+            "headers": dict(response.headers),
+            "active_after_submit": active_after_submit,
+        },
         r"""
     page.setDefaultTimeout(2500);
     const q={id:1,topic:'Наука',question:'Original',options:['A','B','C','D'],correct_index:0,explanation:'Text'};
@@ -187,13 +194,37 @@ async def test_save_response_retains_typing_started_after_submission():
     await page.locator('.t-sq-text[data-idx="0"]').fill('UNSAVED SUPER');
     await page.locator('#trivia-btn-save').click();
     while(!pending)await new Promise(resolve=>setTimeout(resolve,5));
-    await page.locator('.t-q-text[data-idx="0"]').fill('NEW TYPING');
+    const question=page.locator('.t-q-text[data-idx="0"]');
+    await question.fill('NEW TYPING');
+    const which=payload.active_after_submit;
+    const active=which==='question'?question:page.locator({
+      'other-section':'.t-sq-topic[data-idx="0"]',radio:'input[name="t-sq-correct-0"][value="2"]',outside:'#trivia-btn-close'
+    }[which]);
+    const selection=el=>[el===document.activeElement,el.selectionStart??null,el.selectionEnd??null,el.selectionDirection??null];
+    const expected=which==='question'?[true,8,10,'backward']:which==='other-section'?[true,0,2,'forward']:[true,null,null,null];
+    if(which==='radio') await active.check();
+    else if(which==='outside') await active.focus();
+    else {
+      await active.press(which==='question'?'End':'Home');
+      for(let i=0;i<2;i++) await active.press(which==='question'?'Shift+ArrowLeft':'Shift+ArrowRight');
+    }
+    assert.deepEqual(await active.evaluate(selection),expected);
     puzzle={...puzzle,revision:2,questions:sentMain.questions};
     await pending.fulfill({json:{success:true,puzzle}});
     await page.waitForFunction(()=>document.getElementById('trivia-editor-title').textContent.includes('ревизия 2'));
     assert.equal(await page.locator('.t-q-text[data-idx="0"]').inputValue(),'NEW TYPING');
     assert.equal(await page.locator('.t-sq-text[data-idx="0"]').inputValue(),'UNSAVED SUPER');
     assert.match(await page.locator('#trivia-editor-status').textContent(),/обычные несохранены.*супер несохранены/);
+    assert.deepEqual(await active.evaluate(selection),expected,'A late save must not move focus or selection, including its direction');
+    if(which==='question') {
+      await page.evaluate(p=>{
+        const sent=window.TriviaModule.capture('main').submitted;
+        window.TriviaModule.saved(p.date,'main',sent,{...p,revision:3,questions:sent.map((q,i)=>i?q:{...q,question:'OK'})});
+      },puzzle);
+      assert.equal(await question.inputValue(),'OK');
+      assert.deepEqual((await question.evaluate(selection)).slice(0,3),[true,2,2]);
+      assert.equal(await page.locator('.t-sq-text[data-idx="0"]').inputValue(),'UNSAVED SUPER');
+    }
 """,
     )
 
@@ -244,4 +275,67 @@ async def test_dirty_drafts_survive_date_navigation_and_neighbor_regeneration():
     assert.equal(await page.locator('.t-q-text[data-idx="0"]').inputValue(),'DIRTY MAIN');
     assert.equal(await page.locator('.t-sq-text[data-idx="0"]').inputValue(),'GENERATED SUPER');
 """,
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_typing_tracks_browser_owned_values_and_restores_derived_fields_on_revert():
+    client = quart_app.test_client()
+    async with client.session_transaction() as session:
+        session["authenticated"] = True
+    response = await client.get("/admin_daily")
+    _run_state_browser(
+        {"html": (await response.get_data()).decode("utf-8"), "headers": dict(response.headers)},
+        r"""
+    const initial = i => ({id:i+1,topic:'Тема',question:'Вопрос '+i,options:['1','2','3','4'],correct_index:0,explanation:''});
+    const puzzle={date:'2032-03-01',revision:7,status:'ready',
+      questions:Array.from({length:5},(_,i)=>initial(i)),super_questions:Array.from({length:3},(_,i)=>initial(i))};
+    const literal='Тема <пример> & "цитата"';
+    Object.assign(puzzle.questions[4],{topic:literal,question:literal,options:[literal,'B'],correct_index:1});
+    await page.route('**/api/**',r=>r.fulfill({json:new URL(r.request().url()).pathname==='/api/admin/dailytrivia'
+      ? {puzzles:[puzzle],today:puzzle.date} : {}}));
+    await page.goto('http://natal.test/admin_daily#trivia');
+    await page.locator('#trivia-puzzles-list [data-date="2032-03-01"]').click();
+    for (const [id,prefix,count,title,topicHint,subjectHint,relationHint] of [
+      ['trivia-editor-questions','t-q-',5,'Вопрос','Тема (напр. Наука)','Напр. Пенициллин','Напр. первооткрыватель'],
+      ['trivia-editor-super-questions','t-sq-',3,'⚡ Супервопрос','Тема','Конкретная сущность','Конкретное отношение'],
+    ]) {
+      const cards=page.locator('#'+id+' > div'), last=cards.last(), index=count-1;
+      assert.equal(await cards.count(),count);
+      assert.equal(await last.locator(':scope > div').first().textContent(),title+' #'+count);
+      for (const [field,hint] of [['topic',topicHint],['subject',subjectHint],['relation',relationHint]])
+        assert.equal(await last.locator('.'+prefix+field+'[data-idx="'+index+'"]').getAttribute('placeholder'),hint);
+      assert.equal(await last.locator('input[type=radio][name="'+prefix+'correct-'+index+'"]').count(),4);
+    }
+    const lastMain=page.locator('#trivia-editor-questions > div').last();
+    for (const cls of ['topic','text','subject','opt-0'])
+      assert.equal(await lastMain.locator('.t-q-'+cls).inputValue(),literal);
+    assert.equal(await lastMain.locator('.t-q-opt-3').inputValue(),'');
+    assert.equal(await lastMain.locator('input:checked').inputValue(),'1');
+    const topic=page.locator('.t-q-topic[data-idx="0"]'), sibling=page.locator('.t-sq-topic[data-idx="1"]');
+    await topic.fill('Разминка'); await topic.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    const checked=page.locator('input[name="t-sq-correct-1"]:checked');
+    await checked.evaluate(el=>{el.value='2';});
+    await topic.fill('Космос');
+    assert.match(await page.locator('#trivia-editor-status').textContent(), /обычные несохранены.*супер несохранены/);
+    await checked.evaluate(el=>{el.value='0';});
+    await topic.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    await sibling.evaluate(el=>{el.value='Автозаполнение';});
+    await topic.fill('Космос');
+    assert.match(await page.locator('#trivia-editor-status').textContent(), /обычные несохранены.*супер несохранены/);
+    await topic.fill('Тема'); await sibling.fill('Тема');
+    assert.equal(await page.evaluate(()=>window.TriviaModule.hasDirtyDrafts()), false);
+    await page.locator('.t-q-subject[data-idx="0"]').fill('');
+    await page.locator('.t-q-text[data-idx="0"]').fill('Новый вопрос');
+    await page.locator('input[name="t-q-correct-0"][value="2"]').check();
+    await page.locator('.t-q-opt-2[data-idx="0"]').fill('Выбранный вариант');
+    const receipt=await page.evaluate(()=>window.TriviaModule.capture('main'));
+    assert.equal(receipt.revision,7);
+    assert.deepEqual(receipt.submitted[0].identity,{subject:'Новый вопрос',relation:'правильный ответ',answer:'Выбранный вариант'});
+    assert.equal(receipt.submitted[0].correct_index,2);
+    assert.equal(receipt.submitted[1].question,'Вопрос 1');
+    """,
     )

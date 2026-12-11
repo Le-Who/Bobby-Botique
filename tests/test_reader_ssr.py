@@ -14,6 +14,84 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_reader_highlight_downloads_follow_real_fences(monkeypatch):
+    import re
+
+    from app.web import quart_app
+
+    article = ""
+    monkeypatch.setattr("app.cache.get_long_message", AsyncMock(side_effect=lambda _: article))
+    client = quart_app.test_client()
+    for article, needed in [
+        ("Only `inline`.", False),
+        ('Example <div class="code-block" data-lang="py">.', False),
+        ("```py\nunclosed", False),
+        ("  ```py\n  x\n  ```", False),
+        ("~~~py\nx\n~~~", False),
+        ("```\n```", True),
+        ("# Notes\n\n```py\nx\n```", True),
+    ]:
+        response = await client.get("/webapp/reader?id=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        assert response.status_code == 200
+        head, body = (await response.get_data(as_text=True)).split("</head>", 1)
+        assert ('<div class="code-block" data-lang="' in body) == needed
+        resources = re.findall(r'(?:href|src)="[^"]*/highlight\.js/[^"]+"', head)
+        assert len(resources) == (3 if needed else 0), article
+        assert 'id="hljs-theme-light"' in head and 'id="hljs-theme-dark"' in head
+
+
+@pytest.mark.asyncio
+async def test_reader_all_shell_controls_and_article_headings_keep_distinct_targets(monkeypatch):
+    import json
+    import re
+    from html.parser import HTMLParser
+
+    from app.web import quart_app
+
+    class Elements(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.identified = []
+
+        def handle_starttag(self, tag, attrs):
+            anchor = dict(attrs).get("id")
+            if anchor:
+                self.identified.append((tag, anchor))
+
+    markdown = "Обычный текст."
+    fetch = AsyncMock(side_effect=lambda _: markdown)
+    monkeypatch.setattr("app.cache.get_long_message", fetch)
+    client = quart_app.test_client()
+
+    async def read():
+        response = await client.get("/webapp/reader?id=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        assert response.status_code == 200
+        body = await response.get_data(as_text=True)
+        elements = Elements()
+        elements.feed(body)
+        return elements.identified, body
+
+    shell, _ = await read()
+    names = [anchor for _, anchor in shell]
+    assert "content" in names and "toc-fab" in names
+    literal_ids = " ".join(f'id="{name}"' for name in names)
+    markdown = f"# First\n\n```text\nexample\n``` {literal_ids}\n## Second"
+    visible, body = await read()
+    assert literal_ids in body
+    assert [(tag, anchor) for tag, anchor in visible if tag not in {"h1", "h2"}] == shell
+
+    markdown = "\n\n".join(f"## {name}" for name in [*names, *names])
+    identified, body = await read()
+    actual = [anchor for _, anchor in identified]
+    assert len(actual) == len(set(actual))
+    heading_ids = [anchor for tag, anchor in identified if tag == "h2"]
+    toc = json.loads(re.search(r"const TOC_DATA\s*=\s*(.*);", body)[1])
+    assert [entry["anchor"] for entry in toc] == heading_ids
+    assert heading_ids[len(names) :] == [name + "~2" for name in names]
+    assert ("div", "content") in identified and ("h2", "toc-fab") in identified
+
+
+@pytest.mark.asyncio
 async def test_fetch_telegraph_content_extracts_article():
     """_fetch_telegraph_content() extracts text from the <article> tag.
 

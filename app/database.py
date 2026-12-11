@@ -4,7 +4,7 @@ import hashlib
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
@@ -45,6 +45,11 @@ class ChatState:
     live_connection_mode: str | None = None
     _original_length: int = 0
     _has_persisted_chat: bool = True
+    _history_owner_id: int | None = None
+    _history_tail_id: int | None = None
+    _default_model_pending: bool = False
+    _legacy_chat_origin: bool = False
+    _metadata_origin: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
 
 class DatabaseManager:
@@ -415,6 +420,19 @@ async def db_query(
     return await db_manager.query(query, params, retries, conn, operation)
 
 
+async def db_query_for_owner(user_id: int, query: str, params: tuple):
+    """Run a retryable owner-only statement with transaction-local row security."""
+
+    async def fetch_owned(conn):
+        async with conn.transaction():
+            await set_user_context(user_id, False, conn=conn)
+            rows = await db_query(query, params, conn=conn)
+            await clear_user_context(conn=conn, raise_on_error=True)
+            return rows
+
+    return await db_manager._execute_with_retry("database.query", fetch_owned, query)
+
+
 async def db_execute_many(query: str, params_list: list[tuple], retries: int = 3, conn=None):
     return await db_manager.execute_many(query, params_list, retries, conn)
 
@@ -536,7 +554,7 @@ async def set_user_context(user_id: int, is_admin: bool = False, conn=None):
         raise
 
 
-async def clear_user_context(conn=None):
+async def clear_user_context(conn=None, *, raise_on_error: bool = False):
     try:
         await db_query(
             """
@@ -548,3 +566,5 @@ async def clear_user_context(conn=None):
         )
     except (asyncpg.PostgresError, asyncpg.InterfaceError) as e:
         logging.warning("Failed to clear user context: %s", e)
+        if raise_on_error:
+            raise

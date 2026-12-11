@@ -15,7 +15,7 @@ Sub-modules:
 
 import logging
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import Message, Update
 from telegram.ext import ContextTypes
 
 from app.adapters.concurrency import heavy_request_semaphore, ultra_heavy_semaphore
@@ -36,12 +36,17 @@ from app.handlers.ai_photo import (  # noqa: F401
     process_media_group_request,
 )
 from app.handlers.ai_search import (  # noqa: F401
+    _cancel_research,
     _handle_complex_agent_search,
     _handle_qna_search,
     _handle_research_agent,
 )
-from app.repos.chats import get_user_chat
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
+from app.repos.chats import get_photo_append_origin, get_user_chat
+from app.repos.research_input import DirectResearchInput, get_direct_research_input, get_direct_text_input
+from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
+from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
 
 
 async def process_long_request(
@@ -51,6 +56,7 @@ async def process_long_request(
     text_override: str | None = None,
     *,
     reply_with_voice: bool = False,
+    forwarded_photos: tuple[Message, ...] | None = None,
 ) -> None:
     try:
         user = update.effective_user
@@ -62,16 +68,84 @@ async def process_long_request(
         _inplace_override = context.user_data.get("_edited_text_override") if context.user_data else None
         if text_override is not None:
             text = text_override
-        elif _inplace_override is not None:
+        elif _inplace_override is not None and shared_audience(effective_msg, user_id) is None:
             text = _inplace_override
         elif effective_msg:
             text = effective_msg.text or effective_msg.caption or ""
         else:
             text = ""
 
-        _fwd_photos: list | None = context.user_data.pop("_fwd_photos", None) if context.user_data else None
+        if (
+            is_photo
+            and effective_msg
+            and update.message is effective_msg
+            and forwarded_photos is None
+            and _inplace_override is None
+            and not text.startswith("?")
+            and not (effective_msg.caption or "").startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            origin = await get_photo_append_origin(user_id)
+            if origin is not None:
+                async with ultra_heavy_semaphore if origin.is_deep_dive else heavy_request_semaphore:
+                    await _handle_photo(placeholder_message, effective_msg, origin)
+            return
 
-        chat_state = await get_user_chat(user_id)
+        ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
+        if (
+            ordinary_text
+            and effective_msg
+            and update.message is effective_msg
+            and text == effective_msg.text
+            and forwarded_photos is None
+            and _inplace_override is None
+            and getattr(effective_msg, "via_bot", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            text_input = await get_direct_text_input(user_id)
+            if isinstance(text_input, DirectResearchInput):
+                async with ultra_heavy_semaphore:
+                    await _handle_research_agent(placeholder_message, user_id, text, text_input)
+                return
+            chat_state = text_input
+        elif ordinary_text:
+            chat_state = await state_for_turn(user_id, effective_msg, get_user_chat)
+        elif (
+            not is_photo
+            and forwarded_photos is None
+            and text.startswith("?")
+            and not text.startswith("??")
+            and update.message is not None
+            and getattr(update.message, "forward_origin", ...) is None
+            and text == update.message.text
+        ):
+            chat_state = await get_user_chat(user_id, include_history=False)
+        elif (
+            text.startswith("??")
+            and not is_photo
+            and effective_msg
+            and update.message is effective_msg
+            and text == effective_msg.text
+            and getattr(effective_msg, "via_bot", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and _inplace_override is None
+            and forwarded_photos is None
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            research_input = await get_direct_research_input(user_id)
+            if research_input is None:
+                await _cancel_research(placeholder_message)
+                return
+            async with ultra_heavy_semaphore:
+                await _handle_research_agent(placeholder_message, user_id, text[2:].strip(), research_input)
+            return
+        else:
+            chat_state = await get_user_chat(user_id)
 
         is_ultra_heavy = (
             text.startswith(("?", "??"))
@@ -82,23 +156,17 @@ async def process_long_request(
         semaphore = ultra_heavy_semaphore if is_ultra_heavy else heavy_request_semaphore
 
         async with semaphore:
-            if _fwd_photos:
+            if forwarded_photos:
                 await process_media_group_request(
                     placeholder_message,
                     update,
                     context,
-                    _fwd_photos,
+                    list(forwarded_photos),
                     caption=text,
                 )
                 return
 
             if is_photo and (text.startswith(("?", "??"))):
-                keyboard = [
-                    [InlineKeyboardButton("🖼️ Только описать фото", callback_data="complex:vision_only")],
-                    [InlineKeyboardButton("🔎 Выполнить сложный поиск", callback_data="complex:confirm")],
-                    [InlineKeyboardButton("❌ Отмена", callback_data="complex:cancel")],
-                ]
-
                 if not hasattr(context, "user_data"):
                     context.user_data = {}
                 if context.user_data is not None:
@@ -107,15 +175,15 @@ async def process_long_request(
                 try:
                     stop_heartbeat(placeholder_message.message_id)
                     await placeholder_message.edit_text(
-                        "Обнаружен сложный запрос (изображение + поиск). Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?",
-                        reply_markup=InlineKeyboardMarkup(keyboard),
+                        PHOTO_CHOICE_TEXT,
+                        reply_markup=PHOTO_CHOICE_MARKUP,
                     )
                 except Exception as edit_error:
                     logging.error("Could not edit placeholder message: %s", edit_error)
                     await context.bot.send_message(
                         chat_id=placeholder_message.chat_id,
-                        text="Обнаружен сложный запрос (изображение + поиск). Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?",
-                        reply_markup=InlineKeyboardMarkup(keyboard),
+                        text=PHOTO_CHOICE_TEXT,
+                        reply_markup=PHOTO_CHOICE_MARKUP,
                     )
                 return
 
@@ -148,7 +216,8 @@ async def process_long_request(
                     text,
                     chat_state,
                     reply_with_voice=reply_with_voice,
-                    is_forward_batch=bool(context.user_data.pop("_fwd_batch", False) if context.user_data else False),
+                    user_parts=shared_reply_parts(effective_msg, user_id, text),
+                    is_forward_batch=forwarded_photos is not None,
                 )
 
     except Exception as e:
@@ -159,11 +228,13 @@ async def process_long_request(
         try:
             from app.errors import build_retry_and_roles_keyboard, user_friendly_error
 
-            friendly = user_friendly_error(e)
             await retire_heartbeat(
                 placeholder_message.message_id,
                 chat_id=getattr(placeholder_message, "chat_id", None),
             )
-            await placeholder_message.edit_text(friendly, reply_markup=build_retry_and_roles_keyboard())
+            if not isinstance(e, TelegramFloodWait):
+                await placeholder_message.edit_text(
+                    user_friendly_error(e), reply_markup=build_retry_and_roles_keyboard()
+                )
         except Exception as inner_e:
             logging.error("Could not edit placeholder message: %s", inner_e)

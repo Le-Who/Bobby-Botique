@@ -26,7 +26,7 @@ def manager(monkeypatch):
     return instance, owner
 
 
-def enqueue(manager, key="one", text="safe text", user_id=1):
+def enqueue(manager, key="one", text="safe text", user_id=1, *, epoch=1, ltm=False):
     bot = SimpleNamespace(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=100)),
         edit_message_text=AsyncMock(),
@@ -41,7 +41,8 @@ def enqueue(manager, key="one", text="safe text", user_id=1):
         reply_to_message_id=1,
         response_text=text,
         source_key=key,
-        expected_epoch=1,
+        expected_epoch=epoch,
+        require_ltm=ltm,
     )
 
 
@@ -167,26 +168,45 @@ async def test_close_cancels_scrubs_and_rejects_new_work(manager):
 
 
 @pytest.mark.asyncio
-async def test_status_creation_serialized_and_terminal_state_never_regresses(manager):
+async def test_status_creation_serialized_and_terminal_state_never_regresses(manager, monkeypatch):
     instance, owner = manager
     entered, release = asyncio.Event(), asyncio.Event()
-    messages = []
+    waiting, allow_delete = asyncio.Event(), asyncio.Event()
+    delays, messages = [], []
+
+    async def wait_before_delete(seconds):
+        if asyncio.current_task() not in instance._cleanup_tasks:
+            return await asyncio.sleep(seconds)
+        delays.append(seconds)
+        waiting.set()
+        await allow_delete.wait()
+
+    clock = SimpleNamespace(**vars(asyncio))
+    clock.sleep = wait_before_delete
+    monkeypatch.setattr(voice_engine, "asyncio", clock)
 
     async def send(**kwargs):
         messages.append(kwargs)
         entered.set()
         await release.wait()
-        return SimpleNamespace(message_id=len(messages))
+        return SimpleNamespace(message_id=91)
 
-    bot = SimpleNamespace(send_message=send, edit_message_text=AsyncMock())
-    job = voice_engine.VoiceJob("job", 1, 1, 1, "safe", "", None, "key", bot, 1)
+    bot = SimpleNamespace(send_message=send, edit_message_text=AsyncMock(), delete_message=AsyncMock())
+    job = voice_engine.VoiceJob("job", 1, 43, 17, "safe", "", None, "key", bot, 1)
     first = asyncio.create_task(instance._set_status(job, status="done", detail="done"))
     await entered.wait()
     second = asyncio.create_task(instance._set_status(job, status="queued", detail="old"))
     release.set()
-    await asyncio.gather(first, second)
-    assert len(messages) == 1 and job.state.status == "done"
-    await owner.drain(timeout=1)
+    try:
+        await asyncio.gather(first, second)
+        assert len(messages) == 1 and job.state.status == "done"
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        assert delays == [5.0]
+        bot.delete_message.assert_not_awaited()
+    finally:
+        allow_delete.set()
+        assert await owner.drain(timeout=1)
+    bot.delete_message.assert_awaited_once_with(chat_id=43, message_id=91)
 
 
 @pytest.mark.asyncio
@@ -313,8 +333,17 @@ async def test_contract_output_failure_never_suspends_a_healthy_key(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["capacity", "user_capacity", "closed", "stale_epoch", "text_too_large"])
-async def test_listen_callback_reports_rejected_admission(monkeypatch, reason):
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("capacity", "⏳ Очередь озвучки заполнена. Попробуйте позже."),
+        ("user_capacity", "⏳ Дождитесь завершения вашей очереди озвучки."),
+        ("closed", "⏳ Озвучка временно недоступна. Попробуйте позже."),
+        ("stale_epoch", "❌ Озвучка недоступна. Обновите ответ и попробуйте снова."),
+        ("text_too_large", "❌ Текст слишком длинный для озвучки."),
+    ],
+)
+async def test_listen_callback_reports_rejected_admission(monkeypatch, reason, expected):
     from app.handlers.cb_ai_actions import tts_reply_callback
 
     answers = []
@@ -331,17 +360,20 @@ async def test_listen_callback_reports_rejected_admission(monkeypatch, reason):
         get_bot=lambda: None,
         answer=answer,
     )
-    monkeypatch.setattr(
-        "app.repos.chats.get_user_chat", AsyncMock(return_value=SimpleNamespace(voice_id="", tts_temperature=None))
-    )
-    monkeypatch.setattr(
-        voice_engine,
-        "fire_voice_reply",
-        AsyncMock(return_value=voice_engine.VoiceEnqueueResult(False, False, None, 0, reason)),
-    )
+    settings = AsyncMock(return_value=SimpleNamespace(voice_id="Kore", tts_temperature=0.0))
+    queue = AsyncMock(return_value=voice_engine.VoiceEnqueueResult(False, False, None, 0, reason))
+    monkeypatch.setattr("app.repos.chats.get_voice_reply_settings", settings)
+    monkeypatch.setattr(voice_engine, "fire_voice_reply", queue)
     await tts_reply_callback(SimpleNamespace(callback_query=query), SimpleNamespace())
-    assert len(answers) == 1 and "Генерирую" not in answers[0]
-    assert "❌" in answers[0] or "⏳" in answers[0]
+    settings.assert_awaited_once_with(1)
+    queue.assert_awaited_once()
+    admission = queue.await_args.kwargs
+    assert (admission["voice"], admission["tts_temperature"], admission["response_text"]) == (
+        "Kore",
+        0.0,
+        "safe response",
+    )
+    assert answers == [expected]
 
 
 @pytest.mark.asyncio
@@ -689,3 +721,32 @@ async def test_oversized_aggregate_is_incomplete_audio_for_model_fallback(monkey
     monkeypatch.setattr("app.providers.tts_audio.MAX_TTS_AUDIO_BYTES", 3)
     monkeypatch.setattr(voice_engine, "_generate_single_chunk_gemini", AsyncMock(return_value=b"12"))
     assert await voice_engine._run_gemini_pipeline(["one", "two"], "Aoede", 1, require_complete=True) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_epoch", [1, 2])
+async def test_late_optout_purges_only_older_private_voice_jobs(manager, active_epoch):
+    instance, task_owner = manager
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    played = []
+
+    async def process(job):
+        started.set()
+        await finish.wait()
+        played.append(job.source_key)
+
+    instance._process_job = process
+    try:
+        assert (await enqueue(instance, "active", "first", epoch=active_epoch, ltm=True)).queued
+        await asyncio.wait_for(started.wait(), 2)
+        for key, epoch, ltm in [("old", 0, True), ("current", 2, True), ("future", 3, True), ("ordinary", 0, False)]:
+            assert (await enqueue(instance, key, key, epoch=epoch, ltm=ltm)).queued
+        assert await instance.purge_user_jobs(1, ltm_only=True, before_epoch=2) == 1 + int(active_epoch < 2)
+        finish.set()
+        await instance.wait_until_idle(1, timeout=2)
+        assert played == (["active"] if active_epoch == 2 else []) + ["current", "future", "ordinary"]
+    finally:
+        finish.set()
+        await instance.close()
+        await task_owner.drain(timeout=2)

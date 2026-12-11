@@ -27,7 +27,6 @@ EXPECTED_PRODUCTION = {
     "httpx",
     "httpx2",
     "hypercorn",
-    "orjson",
     "pillow",
     "psutil",
     "pydantic",

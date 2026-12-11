@@ -1,14 +1,10 @@
 """Conversation management commands: save, list, switch, rename, delete."""
 
-from datetime import datetime
-
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.ext import ContextTypes
 
 from app.handlers import menus
 from app.metrics import role_conv_metrics
-from app.prompt_registry import DEFAULT_ROLES
-from app.repos.chats import get_user_chat
 from app.repos.conversations import (
     rename_conversation,
     save_conversation,
@@ -26,33 +22,8 @@ async def save_conversation_command(update: Update, context: ContextTypes.DEFAUL
         return
     user_id = user.id
 
-    args = context.args
-    if not args:
-        chat_state = await get_user_chat(user_id)
-        if chat_state and chat_state.history:
-            from app.repos.analytics import generate_auto_title
-
-            title = generate_auto_title(chat_state.history if isinstance(chat_state.history, list) else [])
-        else:
-            title = f"Беседа от {datetime.now().strftime('%d.%m.%Y %H:%M')}"
-    else:
-        title = " ".join(args)
-
-    if len(title) > 100:
-        title = title[:97] + "..."
-
-    chat_state = await get_user_chat(user_id)
-    role_type = None
-    role_id = None
-
-    if chat_state and chat_state.system_prompt:
-        for key, role_data in DEFAULT_ROLES.items():
-            if role_data["prompt"] in chat_state.system_prompt:
-                role_type = "role"
-                role_id = key
-                break
-
-    conv_id = await save_conversation(user_id, title, role_type, role_id)
+    title = " ".join(context.args) if context.args else None
+    conv_id = await save_conversation(user_id, title)
     if conv_id:
         await role_conv_metrics.record_conversation_saved()
         await message.reply_text(f"✅ Беседа сохранена с ID: {conv_id}")
@@ -101,8 +72,15 @@ async def switch_conversation_command(update: Update, context: ContextTypes.DEFA
     success = await switch_to_conversation(user_id, conv_id)
 
     if success:
+        from app.handlers.tarot_chat import leave_tarot_for_chat, owns_tarot_chat
+
+        left_tarot = owns_tarot_chat(message.chat, user_id) and await leave_tarot_for_chat(user_id, None)
         await role_conv_metrics.record_conversation_switched()
-        await message.reply_text(f"✅ Переключились на беседу {conv_id}")
+        confirmation = f"✅ Переключились на беседу {conv_id}"
+        if left_tarot:
+            await message.reply_text(confirmation, reply_markup=ReplyKeyboardRemove())
+        else:
+            await message.reply_text(confirmation)
     else:
         await message.reply_text("❌ Беседа не найдена или у вас нет доступа к ней")
 

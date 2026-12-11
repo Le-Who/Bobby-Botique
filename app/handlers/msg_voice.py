@@ -23,11 +23,12 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.ext import ContextTypes
 
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import detect_language, t
 from app.observability.content import content_fields
+from app.repos.chat_turns import append_voice_transcript
 from app.repos.chats import get_user_chat, update_user_chat
 from app.repos.memory_autosave import submit_memory_task
-from app.repos.memory_consent import capture_epoch
 from app.utils.metrics_middleware import mark_operation_failed
 from app.utils.tg_file import get_file_bytes
 
@@ -87,17 +88,15 @@ async def _process_voice_pipeline(
     lang: str,
 ) -> None:
     """Lease the exact account generation before sending raw audio to ASR."""
-    chat_state = await get_user_chat(user_id)
-    known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
-    from app.repos.chats import ensure_chat_generation
+    from app.repos.chats import get_voice_capture_origin
     from app.repos.memory_consent import private_data_lease
 
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
-    if expected_epoch is None:
+    origin = await get_voice_capture_origin(user_id)
+    if origin is None:
         await placeholder.edit_text("Запрос отменён: настройки приватности изменились.")
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
+    expected_epoch, ltm_enabled = origin
+    private = update.effective_chat is not None and update.effective_chat.type == "private"
 
     async with private_data_lease(
         user_id,
@@ -116,6 +115,7 @@ async def _process_voice_pipeline(
             voice,
             lang,
             memory_epoch=expected_epoch,
+            ltm_epoch=expected_epoch if private and ltm_enabled else None,
         )
 
 
@@ -127,7 +127,8 @@ async def _process_voice_pipeline_leased_impl(
     voice,
     lang: str,
     *,
-    memory_epoch: int | None = None,
+    memory_epoch: int,
+    ltm_epoch: int | None = None,
 ) -> None:
     """Core voice pipeline: download → transcribe → show UI / auto-route."""
     voice_file = await voice.get_file()
@@ -181,6 +182,7 @@ async def _process_voice_pipeline_leased_impl(
             voice,
             context,
             update,
+            ltm_epoch=ltm_epoch,
         )
         return
 
@@ -194,45 +196,9 @@ async def _process_voice_pipeline_leased_impl(
             user_id,
             voice_bytes,
             voice,
-            chat_state=None,
+            memory_epoch=memory_epoch,
+            ltm_epoch=ltm_epoch,
         )
-    elif intent == "search":
-        from app.intent_router import try_direct_intent
-
-        intent_result = await try_direct_intent(transcript)
-        if intent_result and intent_result.handled:
-            logging.info("Voice fast intent routing handled for user %s", user_id)
-            try:
-                await placeholder.edit_text(intent_result.text, parse_mode="Markdown")
-            except Exception:
-                pass
-            return
-
-        should_auto = _should_auto_route(transcript)
-        if should_auto and not attached_image:
-            logging.info("Voice auto-route triggered for user %s (SEARCH intent)", user_id)
-            await _auto_route_to_search(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                context,
-            )
-        else:
-            await _show_confirmation_ui(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                context,
-                intent=intent,
-                attached_image=attached_image,
-                memory_epoch=memory_epoch,
-            )
     else:
         from app.intent_router import try_direct_intent
 
@@ -246,19 +212,7 @@ async def _process_voice_pipeline_leased_impl(
             return
 
         should_auto = _should_auto_route(transcript)
-
-        if should_auto and not attached_image:
-            logging.info("Voice auto-route triggered for user %s (LOW complexity)", user_id)
-            await _auto_route_to_chat(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                context,
-            )
-        else:
+        if not should_auto or attached_image:
             await _show_confirmation_ui(
                 placeholder,
                 transcript,
@@ -270,6 +224,30 @@ async def _process_voice_pipeline_leased_impl(
                 intent=intent,
                 attached_image=attached_image,
                 memory_epoch=memory_epoch,
+                ltm_epoch=ltm_epoch,
+            )
+        elif intent == "search":
+            logging.info("Voice auto-route triggered for user %s (SEARCH intent)", user_id)
+            await _auto_route_to_search(
+                placeholder,
+                transcript,
+                lang,
+                user_id,
+                voice_bytes,
+                voice,
+                context,
+            )
+        else:
+            logging.info("Voice auto-route triggered for user %s (LOW complexity)", user_id)
+            await _auto_route_to_chat(
+                placeholder,
+                transcript,
+                lang,
+                user_id,
+                voice_bytes,
+                voice,
+                update.message or placeholder,
+                ltm_epoch=ltm_epoch,
             )
 
     logging.info(
@@ -352,6 +330,7 @@ async def _show_confirmation_ui(
     intent: str = "conversational",
     attached_image: dict | None = None,
     memory_epoch: int | None = None,
+    ltm_epoch: int | None = None,
     _operation=None,
 ) -> None:
     from app.handlers.cb_voice import _finish_voice_operation, _register_voice_operation
@@ -371,6 +350,7 @@ async def _show_confirmation_ui(
             intent=intent,
             attached_image=attached_image,
             memory_epoch=memory_epoch,
+            ltm_epoch=ltm_epoch,
             _operation=operation,
         )
     finally:
@@ -390,6 +370,7 @@ async def _show_confirmation_ui_owned(
     intent,
     attached_image,
     memory_epoch,
+    ltm_epoch,
     _operation,
 ) -> None:
     """Show transcript with confirmation buttons. Dynamic layout based on intent."""
@@ -456,6 +437,7 @@ async def _show_confirmation_ui_owned(
             "file_unique_id": voice.file_unique_id,
             "placeholder_id": placeholder.message_id,
             "memory_epoch": memory_epoch,
+            "ltm_epoch": ltm_epoch,
             "intent": intent,
             "reply_with_voice": voice_decision.explicit_tts,
             "_operation": _operation,
@@ -468,6 +450,23 @@ async def _show_confirmation_ui_owned(
         context.user_data[f"voice_pending_{placeholder.message_id}"] = pending
 
 
+def _queue_voice_memory(user_id: int, audio: bytes, voice, ltm_epoch: int | None) -> None:
+    """Only the consent attached to this recording may authorize background capture."""
+    if ltm_epoch is None:
+        return
+    from app.utils.multimodal_processor import process_media_for_memory
+
+    file_id = getattr(voice, "file_unique_id", None)
+    submit_memory_task(
+        user_id,
+        lambda: process_media_for_memory(
+            audio, user_id, media_type="voice", telegram_file_id=file_id, expected_epoch=ltm_epoch
+        ),
+        expected_epoch=ltm_epoch,
+        retry=2,
+    )
+
+
 async def _auto_route_to_image(
     placeholder: Message,
     transcript: str,
@@ -478,6 +477,8 @@ async def _auto_route_to_image(
     voice,
     context: ContextTypes.DEFAULT_TYPE,
     update,
+    *,
+    ltm_epoch: int | None = None,
 ) -> None:
     """Route a voice-detected draw request to the Canvas 2.0 image pipeline.
 
@@ -503,28 +504,7 @@ async def _auto_route_to_image(
     keyboard = _build_main_menu(state, await operation_snapshot())
     await placeholder.edit_text(formatted, parse_mode=parse_mode, reply_markup=keyboard)
 
-    chat_state = await get_user_chat(user_id)
-    memory_epoch = capture_epoch(chat_state)
-    if memory_epoch is not None:
-        _uid = user_id
-        _fid = getattr(voice, "file_unique_id", None)
-        _vb = voice_bytes
-
-        def _bg():
-            async def _store():
-                from app.utils.multimodal_processor import process_media_for_memory
-
-                await process_media_for_memory(
-                    _vb,
-                    _uid,
-                    media_type="voice",
-                    telegram_file_id=_fid,
-                    expected_epoch=memory_epoch,
-                )
-
-            return _store()
-
-        submit_memory_task(user_id, _bg, retry=2)
+    _queue_voice_memory(user_id, voice_bytes, voice, ltm_epoch)
 
 
 async def _auto_route_to_chat(
@@ -534,7 +514,9 @@ async def _auto_route_to_chat(
     user_id: int,
     voice_bytes: bytes,
     voice,
-    context: ContextTypes.DEFAULT_TYPE,
+    source: Message,
+    *,
+    ltm_epoch: int | None = None,
 ) -> None:
     """Auto-route low-complexity voice to AI chat, skipping confirmation UI.
 
@@ -553,9 +535,10 @@ async def _auto_route_to_chat(
 
     new_placeholder, chat_state, voice_decision = await asyncio.gather(
         placeholder.reply_text("⏳ _Анализирую текст..._", parse_mode="Markdown"),
-        get_user_chat(user_id),
+        state_for_turn(user_id, source, get_user_chat),
         detect_tts_intent(user_text=transcript),
     )
+    marked = f"{t('voice.history_marker', lang)}\n{transcript}"
 
     await _handle_regular_chat(
         new_placeholder,
@@ -564,30 +547,10 @@ async def _auto_route_to_chat(
         chat_state,
         reply_with_voice=voice_decision.explicit_tts,
         capture_text_memory=False,
-        user_parts=[f"{t('voice.history_marker', lang)}\n{transcript}"],
+        user_parts=shared_reply_parts(source, user_id, marked) or [marked],
     )
 
-    memory_epoch = capture_epoch(chat_state)
-    if memory_epoch is not None:
-        _uid = user_id
-        _fid = getattr(voice, "file_unique_id", None)
-        _vb = voice_bytes
-
-        def _bg():
-            async def _store():
-                from app.utils.multimodal_processor import process_media_for_memory
-
-                await process_media_for_memory(
-                    _vb,
-                    _uid,
-                    media_type="voice",
-                    telegram_file_id=_fid,
-                    expected_epoch=memory_epoch,
-                )
-
-            return _store()
-
-        submit_memory_task(user_id, _bg, retry=2)
+    _queue_voice_memory(user_id, voice_bytes, voice, ltm_epoch)
 
 
 async def _show_transcript_only(
@@ -598,9 +561,11 @@ async def _show_transcript_only(
     voice_bytes: bytes,
     voice,
     *,
+    memory_epoch: int,
     chat_state=None,
+    ltm_epoch: int | None = None,
 ) -> None:
-    """Show clean transcript (no buttons), store in history + LTM.
+    """Show the transcript here; persist it only in the participant's own DM.
 
     Used for both explicit transcription intent and the "transcribe_only" callback.
     """
@@ -610,38 +575,18 @@ async def _show_transcript_only(
     formatted, parse_mode = TelegramFormatter.format_text(display_text)
     await placeholder.edit_text(formatted, parse_mode=parse_mode, reply_markup=None)
 
+    if shared_audience(placeholder, user_id) is not None:
+        return
     if chat_state is None:
-        chat_state = await get_user_chat(user_id)
+        chat_state = await get_user_chat(user_id, include_history=False)
 
-    chat_state.history.append(
-        {
-            "role": "user",
-            "parts": [f"{t('voice.history_marker', lang)}\n{transcript}"],
-        }
+    if chat_state is None:
+        return
+    await append_voice_transcript(
+        user_id, chat_state, expected_epoch=memory_epoch, content=f"{t('voice.history_marker', lang)}\n{transcript}"
     )
-    await update_user_chat(user_id, chat_state)
 
-    memory_epoch = capture_epoch(chat_state)
-    if memory_epoch is not None:
-        _voice_uid = user_id
-        _voice_file_id = getattr(voice, "file_unique_id", None)
-        _voice_bytes = voice_bytes
-
-        def _bg_voice_ltm():
-            async def _store():
-                from app.utils.multimodal_processor import process_media_for_memory
-
-                await process_media_for_memory(
-                    _voice_bytes,
-                    _voice_uid,
-                    media_type="voice",
-                    telegram_file_id=_voice_file_id,
-                    expected_epoch=memory_epoch,
-                )
-
-            return _store()
-
-        submit_memory_task(user_id, _bg_voice_ltm, retry=2)
+    _queue_voice_memory(user_id, voice_bytes, voice, ltm_epoch)
 
 
 async def _auto_route_to_search(

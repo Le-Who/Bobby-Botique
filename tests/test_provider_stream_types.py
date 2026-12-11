@@ -109,14 +109,22 @@ def test_text_delta_requires_visible_text():
     assert TextDelta(" answer ").text == " answer "
 
 
-def test_visible_text_buffer_preserves_whitespace_between_provider_chunks():
+@pytest.mark.parametrize("count", [0, 1, 2, 256])
+def test_visible_text_buffer_preserves_the_prefix_until_a_visible_chunk(count):
     from app.providers.stream_types import VisibleTextBuffer
 
     buffer = VisibleTextBuffer()
-
-    assert buffer.push("Hello") == TextDelta("Hello")
-    assert buffer.push(" ") is None
-    assert buffer.push("world") == TextDelta(" world")
+    blanks = " \t\r\n\N{NO-BREAK SPACE}\N{EM SPACE}"
+    for _ in range(count):
+        assert buffer.push(blanks) is None
+    assert buffer.push("") is None
+    with pytest.raises(TypeError, match="must be strings"):
+        buffer.push(b"bad chunk")
+    marker = "\N{ZERO WIDTH SPACE}"
+    assert buffer.push(marker) == TextDelta(blanks * count + marker)
+    assert buffer.push("\n") is None
+    assert buffer.push("world ") == TextDelta("\nworld ")
+    assert buffer.push("!") == TextDelta("!")
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 from app import state
 from app.errors import ErrorCode
@@ -67,7 +67,7 @@ class Message:
     def __init__(self):
         self.message_id = 1100
         self.chat_id = 11
-        self.chat = SimpleNamespace(id=11, type="private")
+        self.chat = SimpleNamespace(id=11, type="private", send_action=AsyncMock())
         self.reply_to_message = None
         self.message_thread_id = None
         self.visible = {"text": "thinking", "reply_markup": None}
@@ -199,7 +199,7 @@ async def request_flow(monkeypatch):
             return_value=SimpleNamespace(explicit=False, models=(chat_state.model,), strategy="legacy", revision=0)
         ),
     )
-    monkeypatch.setattr(ai_chat, "update_user_chat", AsyncMock())
+    monkeypatch.setattr(ai_chat, "save_chat_turn", AsyncMock())
     monkeypatch.setattr("app.repos.memory.bind_retrieved_edges_to_response", lambda *args, **kwargs: None)
     monkeypatch.setattr("app.metrics.metrics_collector.record_api_call", AsyncMock())
     monkeypatch.setattr("app.metrics.metrics_collector.record_request", AsyncMock())
@@ -269,6 +269,7 @@ async def request_flow(monkeypatch):
 
     def update(text="hello", *, edited=False):
         incoming = SimpleNamespace(
+            chat=message.chat,
             text=text,
             caption=None,
             photo=(),
@@ -281,7 +282,7 @@ async def request_flow(monkeypatch):
         return SimpleNamespace(
             update_id=len(owners) + 1,
             effective_user=SimpleNamespace(id=11),
-            effective_chat=SimpleNamespace(id=11, type="private", send_action=AsyncMock()),
+            effective_chat=incoming.chat,
             effective_message=incoming,
             message=None if edited else incoming,
             edited_message=incoming if edited else None,
@@ -446,9 +447,12 @@ async def test_pending_notice_keeps_real_stop_retry_control(request_flow):
     assert buttons(flow.message.visible["reply_markup"]) == ["retry_last", "edit_query"]
     flow.router.release.set()
     await flow.launch()
-    await settle()
+    _, pending = await asyncio.wait(flow.tasks, timeout=5)
+    assert not pending, "the next request did not finish"
     assert len(flow.router.requests) == 2, "full notice cleanup did not admit the next request"
     assert all(task.done() for task in flow.tasks)
+    assert "synthetic answer" in flow.message.visible["text"]
+    assert "retry_wait:1100" not in buttons(flow.message.visible["reply_markup"])
 
 
 async def test_user_cancel_while_notice_waits_never_starts_edit(request_flow):
@@ -463,6 +467,81 @@ async def test_user_cancel_while_notice_waits_never_starts_edit(request_flow):
     assert not flow.message.notice_entered.is_set()
     assert buttons(flow.message.visible["reply_markup"]) == ["retry_last", "edit_query"]
     assert all(task.done() for task in flow.tasks)
+
+
+@pytest.mark.parametrize("route", ["chat", "quick", "research"])
+async def test_long_request_does_not_replace_a_refused_answer_with_another_write(request_flow, monkeypatch, route):
+    from app.core.agentic import AgenticResult
+    from app.observability.request_metrics import current_request
+
+    flow = request_flow
+    answer = "Verified local answer."
+    monkeypatch.setattr(messages, "send_chat_action", AsyncMock(return_value=True))
+    monkeypatch.setenv("PTB_TIMEDELTA", "1")
+    flow.router.events = [TextDelta(answer), completion()]
+    flow.router.release.set()
+    if route != "chat":
+        monkeypatch.setattr(ai_search, "ensure_chat_generation", AsyncMock(return_value=0))
+    if route == "quick":
+        monkeypatch.setattr(
+            "app.process_policies.resolve_process",
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    explicit=True, models=(flow.chat_state.model,), strategy="sequential", revision=0
+                )
+            ),
+        )
+    if route == "research":
+        monkeypatch.setattr(
+            "app.repos.keys.get_available_gemini_key", AsyncMock(return_value={"api_key": "test", "key_hash": "test"})
+        )
+        monkeypatch.setattr(
+            ai_search,
+            "AgenticSearch",
+            MagicMock(return_value=SimpleNamespace(run=AsyncMock(return_value=AgenticResult(answer=answer)))),
+        )
+    active = []
+
+    @asynccontextmanager
+    async def lease(*args, **kwargs):
+        active.append(kwargs["purpose"])
+        try:
+            yield True
+        finally:
+            active.pop()
+
+    monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
+    denied, release = asyncio.Event(), asyncio.Event()
+    attempts = []
+    original = flow.message.edit_text
+
+    async def reject_final(text, **kwargs):
+        if answer in text or attempts:
+            attempts.append((text, current_request(), tuple(active)))
+            denied.set()
+            await release.wait()
+            raise RetryAfter(90)
+        return await original(text, **kwargs)
+
+    monkeypatch.setattr(flow.message, "edit_text", reject_final)
+    try:
+        await flow.launch(text={"chat": "hello", "quick": "? synthetic", "research": "?? synthetic"}[route])
+        await asyncio.wait_for(denied.wait(), timeout=4)
+        worker = state.get_active_task(11)
+        assert worker is not None and not worker.done()
+        release.set()
+        await asyncio.wait_for(worker, timeout=4)
+        _, pending = await asyncio.wait(flow.tasks, timeout=4)
+        assert not pending and all(task.done() for task in flow.tasks)
+    finally:
+        release.set()
+    assert len(attempts) == 1 and answer in attempts[0][0]
+    _, owner, active_at_answer = attempts[0]
+    assert active_at_answer and not active and owner is not None
+    assert owner.outcome == "failed" and owner.finished and not owner.visible
+    assert not any(entry.get("role") == "model" for entry in flow.chat_state.history)
+    assert state.get_active_task(11) is None and not state.get_user_lock(11).locked()
+    assert not heartbeat._WAIT_NOTICE_TASKS and not heartbeat._HEARTBEAT_OWNERS
 
 
 async def test_completion_before_notice_threshold_has_no_obsolete_notice(request_flow):

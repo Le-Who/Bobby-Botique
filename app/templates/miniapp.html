@@ -61,6 +61,7 @@ body {
 .settings-btn:active { transform: scale(0.92); }
 .settings-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
+.memory-page-button:not([hidden]) { display: block; margin: 12px auto; }
 .memory-list { padding: 0; }
 .timeline-date { padding: 16px 16px 4px; font-size: 12px; font-weight: 600; color: var(--hint); text-transform: uppercase; letter-spacing: 0.5px; position: sticky; top: 65px; background: rgba(var(--secondary-bg), 0.95); backdrop-filter: blur(4px); z-index: 5; }
 .memory-card { position: relative; overflow: hidden; background: var(--bg); margin: 0; border-bottom: .5px solid var(--secondary-bg); }
@@ -122,7 +123,8 @@ body {
 .toggle input:checked + .toggle-track::after { transform: translateX(20px); }
 
 .segmented { display: flex; background: var(--secondary-bg); border-radius: 8px; padding: 2px; margin: 12px 16px; }
-.segment { flex: 1; text-align: center; padding: 8px 0; font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 6px; color: var(--hint); transition: all .2s; }
+.segment { border: 0; background: transparent; font-family: inherit; flex: 1; text-align: center; padding: 8px 0; font-size: 13px; font-weight: 500; cursor: pointer; border-radius: 6px; color: var(--hint); transition: all .2s; }
+.segment:focus-visible { outline: 2px solid var(--link); }
 .segment.active { background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
 
 .slider-wrap { padding: 0 16px 16px; display: none; animation: slideDown 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -343,17 +345,19 @@ body {
   display: flex; align-items: center; justify-content: center;
   transition: background .15s, transform .1s;
 }
-.graph-btn:hover { background: var(--secondary-bg); }
+.graph-btn:disabled { opacity: .4; }
+.graph-btn:hover:not(:disabled) { background: var(--secondary-bg); }
 .graph-btn:active { transform: scale(0.92); }
 .graph-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.graph-node { cursor: pointer; }
+.graph-node { cursor: pointer; touch-action: none; }
+.graph-node:focus-visible circle { stroke: var(--link); stroke-width: 4; }
 .graph-node circle { stroke-width: 2; transition: r .1s; }
 .graph-node:hover circle { filter: brightness(1.15); }
 .graph-node text { font-size: 10px; fill: var(--text); pointer-events: none; text-anchor: middle; dy: -12; }
 .graph-edge line { stroke: var(--hint); stroke-opacity: 0.6; }
 .graph-edge text { font-size: 8px; fill: var(--hint); text-anchor: middle; }
 .graph-tooltip { position: absolute; background: var(--text); color: var(--bg); padding: 8px 12px; border-radius: 8px; font-size: 12px; pointer-events: none; z-index: 10; white-space: nowrap; opacity: 0; transition: opacity .2s; box-shadow: 0 4px 12px rgba(0,0,0,.2); }
-.graph-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--hint); }
+.graph-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--hint); }
 .graph-stats { position: absolute; bottom: 12px; left: 12px; font-size: 11px; color: var(--hint); background: var(--bg); padding: 4px 8px; border-radius: 6px; box-shadow: var(--shadow); z-index: 5; }
 .graph-hint { position: absolute; bottom: 12px; right: 12px; font-size: 10px; color: var(--hint); opacity: 0; transition: opacity 1s; }
 .graph-hint.show { opacity: 1; }
@@ -378,7 +382,7 @@ body {
 
 <div id="page-memories" class="page">
 <div class="search-header">
-    <button id="graph-open-btn" class="settings-btn" type="button" onclick="switchTab('graph')" title="Граф знаний" aria-label="Открыть граф знаний">🕸️</button>
+    <button id="graph-open-btn" class="settings-btn" type="button" onclick="openGraph()" title="Граф знаний" aria-label="Открыть граф знаний">🕸️</button>
     <input class="search-input" type="text" placeholder="Поиск по памяти…" id="search-input" aria-label="Поиск по памяти">
   </div>
   
@@ -392,13 +396,16 @@ body {
     </div>
   </div>
 
-  <div id="memory-list" class="memory-list">
+  <button id="memory-window-prev" class="chip memory-page-button" type="button" hidden onclick="moveMemoryWindow(-1)">Более новые записи</button>
+  <div id="memory-list" class="memory-list" tabindex="-1" role="region" aria-label="Воспоминания">
     <div style="padding: 16px; display:flex; flex-direction:column; gap:12px">
       <div class="skeleton" style="height: 80px;"></div>
       <div class="skeleton" style="height: 60px;"></div>
       <div class="skeleton" style="height: 100px;"></div>
     </div>
   </div>
+  <button id="memory-window-next" class="chip memory-page-button" type="button" hidden onclick="moveMemoryWindow(1)">Более ранние записи</button>
+  <button id="memory-more" class="chip memory-page-button" type="button" hidden onclick="loadMemoriesBlock()">Искать дальше</button>
   <div class="bottom-sentinel" id="bottom-sentinel"></div>
 </div>
 
@@ -421,28 +428,28 @@ body {
   <div class="section-header">Температура</div>
   <div class="section">
     <div class="segmented" id="s-temp">
-      <div class="segment active" data-val="0.2" onclick="setTempSeg(this)">Точный</div>
-      <div class="segment" data-val="null" onclick="setTempSeg(this)">Баланс</div>
-      <div class="segment" data-val="0.9" onclick="setTempSeg(this)">Творческий</div>
-      <div class="segment" data-val="custom" onclick="setTempSeg(this)">Свой</div>
+      <button type="button" class="segment" data-val="0.2" aria-pressed="false" disabled>Точный</button>
+      <button type="button" class="segment" data-val="null" aria-pressed="false" disabled>Баланс</button>
+      <button type="button" class="segment" data-val="0.9" aria-pressed="false" disabled>Творческий</button>
+      <button type="button" class="segment" data-val="custom" aria-pressed="false" disabled>Свой</button>
     </div>
     <div class="slider-wrap" id="slider-temp-wrap">
-      <input type="range" class="range-slider" id="s-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура" oninput="onSliderInput()">
-      <input type="number" class="slider-val-input" id="s-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры" onchange="onSliderNumChange()">
+      <input type="range" class="range-slider" id="s-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура" disabled>
+      <input type="number" class="slider-val-input" id="s-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры" disabled>
     </div>
   </div>
 
   <div class="section-header">Температура аудио (TTS)</div>
   <div class="section">
     <div class="segmented" id="s-tts-temp">
-      <div class="segment active" data-val="0.2" onclick="setTtsTempSeg(this)">Строгий</div>
-      <div class="segment" data-val="null" onclick="setTtsTempSeg(this)">Авто</div>
-      <div class="segment" data-val="0.9" onclick="setTtsTempSeg(this)">Творческий</div>
-      <div class="segment" data-val="custom" onclick="setTtsTempSeg(this)">Свой</div>
+      <button type="button" class="segment" data-val="0.2" aria-pressed="false" disabled>Строгий</button>
+      <button type="button" class="segment" data-val="null" aria-pressed="false" disabled>Авто</button>
+      <button type="button" class="segment" data-val="0.9" aria-pressed="false" disabled>Творческий</button>
+      <button type="button" class="segment" data-val="custom" aria-pressed="false" disabled>Свой</button>
     </div>
     <div class="slider-wrap" id="slider-tts-temp-wrap">
-      <input type="range" class="range-slider" id="s-tts-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура аудио" oninput="onTtsSliderInput()">
-      <input type="number" class="slider-val-input" id="s-tts-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры аудио" onchange="onTtsSliderNumChange()">
+      <input type="range" class="range-slider" id="s-tts-temp-slider" min="0" max="2" step="0.05" value="1.0" aria-label="Температура аудио" disabled>
+      <input type="number" class="slider-val-input" id="s-tts-temp-num" min="0" max="2" step="0.05" value="1.0" aria-label="Значение температуры аудио" disabled>
     </div>
   </div>
 
@@ -476,12 +483,12 @@ body {
 
     <div class="setting-row">
       <div><div class="setting-label">Долгосрочная память</div></div>
-      <label class="toggle"><input type="checkbox" id="s-ltm" aria-label="Долгосрочная память" onchange="markDirty()"><span class="toggle-track"></span></label>
+      <label class="toggle"><input type="checkbox" id="s-ltm" aria-label="Долгосрочная память" onchange="markDirty('ltm_enabled',this.checked)"><span class="toggle-track"></span></label>
     </div>
 
     <div class="setting-row">
       <div><div class="setting-label">Веб-поиск</div></div>
-      <label class="toggle"><input type="checkbox" id="s-search" aria-label="Веб-поиск" onchange="markDirty()"><span class="toggle-track"></span></label>
+      <label class="toggle"><input type="checkbox" id="s-search" aria-label="Веб-поиск" onchange="markDirty('search_enabled',this.checked)"><span class="toggle-track"></span></label>
     </div>
   </div>
 
@@ -496,16 +503,17 @@ body {
 
 <div id="page-graph" class="page">
   <div class="search-header" style="justify-content: center; gap: 12px;">
+    <button id="graph-back-btn" class="settings-btn" type="button" onclick="popPage()" aria-label="Назад к памяти">‹</button>
     <span style="font-size: 16px; font-weight: 600;">🕸️ Граф знаний</span>
   </div>
   <div id="graph-canvas">
     <div class="graph-tooltip" id="graph-tooltip"></div>
     <div class="graph-controls">
-      <button class="graph-btn" onclick="zoomGraph(1.3)" title="Увеличить" aria-label="Увеличить масштаб графа">➕</button>
-      <button class="graph-btn" onclick="zoomGraph(0.7)" title="Уменьшить" aria-label="Уменьшить масштаб графа">➖</button>
-      <button class="graph-btn" onclick="resetGraphZoom()" title="Сбросить" aria-label="Сбросить масштаб графа">⟳</button>
+      <button class="graph-btn" type="button" disabled onclick="zoomGraph(1.3)" title="Увеличить" aria-label="Увеличить масштаб графа">➕</button>
+      <button class="graph-btn" type="button" disabled onclick="zoomGraph(0.7)" title="Уменьшить" aria-label="Уменьшить масштаб графа">➖</button>
+      <button class="graph-btn" type="button" disabled onclick="resetGraphZoom()" title="Сбросить" aria-label="Сбросить масштаб графа">⟳</button>
     </div>
-    <div class="graph-stats" id="graph-stats"></div>
+    <div class="graph-stats" id="graph-stats" role="status"></div>
     <svg id="graph-svg" width="100%" height="100%"></svg>
   </div>
 </div>
@@ -555,21 +563,32 @@ const AUTH = 'tma ' + tg.initData;
 const API = '/webapp/api';
 
 let stack = [];
+let graphVisit = null;
+const graphShell = document.getElementById('graph-canvas').cloneNode(true);
 let allMemories = [];
-let renderedMemoryIds = new Set();
+let memoryWindowStart = 0, memoryWindowMax = 0, memoryViewRevision = 0;
+let visibleMemories = [], visibleToday = '';
+const departingMemories = new Map();
+const memoryDay = new Intl.DateTimeFormat('ru-RU', {day:'numeric', month:'long', year:'numeric'});
+const memoryTime = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit'});
 let memoryOffset = 0;
 const MEMORY_PAGE = 50;
 const DOM_LIMIT = 100;
 let hasMoreMemories = true;
 let isFetching = false;
+let memoryVisit = new AbortController();
+let memoryPageFailed = false;
+let activeMemoryDeletes = 0, deferredMemoryVisit = null;
+let memoryUsage = null, usageRead = null;
 let observer = null;
+let cancelMemorySwipe = null;
 
 let settingsData = null;
 let isDirty = false;
-let settingsRevision = 0;
-let savedSettingsRevision = 0;
+const settingsEdits = new Map();
+let settingsSaves = 0;
 let settingsLoadGeneration = 0;
-let renderedSettingsDraft = null;
+let settingsUnavailable = false;
 let isSavingSettings = false;
 let availableModels = [];
 let groupedModels = [];
@@ -599,6 +618,7 @@ const MODEL_DISPLAY_NAMES = {
 let pendingDeletions = {};
 
 function pushPage(pageId) {
+  if (stack.at(-1) === 'page-memories') leaveMemories();
   if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   if (stack.length > 0) {
     document.getElementById(stack[stack.length - 1]).classList.remove('active');
@@ -634,10 +654,14 @@ function popPage() {
     tg.BackButton.hide();
   }
   
+  if (stack.at(-1) === 'page-memories') refreshMemoryPaging();
+  if (popped === 'page-graph') {
+    closeGraph();
+    document.getElementById('graph-open-btn').focus();
+  }
   if (popped === 'page-prompt') {
     const text = document.getElementById('s-prompt-area').value;
     document.getElementById('val-prompt-preview').textContent = text ? text.substring(0, 20) + '...' : 'Стандартная';
-    markDirty();
   }
   
   updateMainButton();
@@ -645,9 +669,54 @@ function popPage() {
 
 tg.BackButton.onClick(() => popPage());
 
+function memoryFilter() { return document.getElementById('search-input').value.trim(); }
+
+function updateMemoryMore() {
+  const button = document.getElementById('memory-more');
+  button.hidden = !(hasMoreMemories && memoryWindowStart === memoryWindowMax && (memoryPageFailed || (memoryOffset && memoryFilter())));
+  button.disabled = isFetching || deferredMemoryVisit === memoryVisit;
+  button.textContent = button.disabled ? 'Загрузка…' : memoryPageFailed ? 'Повторить загрузку' : 'Искать дальше';
+}
+
+function paintMemoryUsage(total, limit) {
+  memoryUsage = {total, limit};
+  document.getElementById('mem-stats-text').textContent = `${total} / ${limit}`;
+  document.getElementById('mem-progress').style.width = Math.min(100, total / limit * 100) + '%';
+}
+
+async function loadMemoryUsage() {
+  if (stack.at(-1) !== 'page-memories' || activeMemoryDeletes || usageRead?.visit === memoryVisit) return;
+  const read = usageRead = {visit: memoryVisit, pending: true};
+  const {signal} = read.visit;
+  try {
+    const s = await api('/memories/stats', {signal});
+    if (usageRead === read && !signal.aborted && Number.isSafeInteger(s?.total_memories) && s.total_memories >= 0 &&
+        Number.isSafeInteger(s.limit) && s.limit > 0) paintMemoryUsage(s.total_memories, s.limit);
+  } catch {
+  } finally { read.pending = false; }
+}
+
+function refreshMemoryPaging() {
+  loadMemoryUsage();
+  updateMemoryMore();
+  if (observer) {
+    const el = document.getElementById('bottom-sentinel');
+    observer.unobserve(el);
+    observer.observe(el);
+  }
+}
+
+function leaveMemories() {
+  cancelMemorySwipe?.();
+  memoryVisit.abort();
+  memoryVisit = new AbortController();
+  deferredMemoryVisit = null;
+  isFetching = false;
+}
+
 function initObserver() {
   observer = new IntersectionObserver((entries) => {
-    if (entries[0].isIntersecting && hasMoreMemories && !isFetching) {
+    if (entries[0].isIntersecting && memoryWindowStart === memoryWindowMax && !memoryPageFailed && (!memoryOffset || !memoryFilter())) {
       loadMemoriesBlock();
     }
   }, { rootMargin: '200px' });
@@ -660,10 +729,11 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function showToast(msg, type = 'normal') {
+function showToast(msg, id = '') {
   const wrap = document.getElementById('toast-container');
   const t = document.createElement('div');
   t.className = 'toast';
+  if (id) { document.getElementById(id)?.remove(); t.id = id; }
   t.innerHTML = `<div>${msg}</div>`;
   wrap.appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
@@ -696,185 +766,201 @@ function showUndoToast(msg, onUndo) {
 }
 
 async function loadMemoriesBlock() {
+  if (stack.at(-1) !== 'page-memories' || !hasMoreMemories || isFetching) return;
+  if (activeMemoryDeletes) { deferredMemoryVisit = memoryVisit; updateMemoryMore(); return; }
+  const {signal} = memoryVisit, revision = memoryViewRevision;
   isFetching = true;
+  updateMemoryMore();
   try {
     const listEl = document.getElementById('memory-list');
     if (memoryOffset === 0) listEl.innerHTML = '';
     
-    if (memoryOffset === 0) {
-      api('/memories/stats').then(s => {
-        document.getElementById('mem-stats-text').textContent = `${s.total_memories || 0} / ${s.limit || 500}`;
-        const pct = Math.min(100, ((s.total_memories || 0) / (s.limit || 500)) * 100);
-        document.getElementById('mem-progress').style.width = pct + '%';
-      }).catch(console.error);
-    }
-    
-    const query = document.getElementById('search-input').value.trim();
-    
-    const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`);
-    const newItems = data.memories || [];
+    const data = await api(`/memories?offset=${memoryOffset}&limit=${MEMORY_PAGE}`, {signal});
+    if (signal.aborted) return;
+    const newItems = data?.memories;
+    if (!Array.isArray(newItems) || newItems.length > MEMORY_PAGE || !newItems.every(m =>
+      Number.isSafeInteger(m?.id) && m.id > 0 && typeof m.content === 'string' &&
+      typeof m.created_at === 'string' && Number.isFinite(Date.parse(m.created_at)) &&
+      (m.source_type == null || typeof m.source_type === 'string'))) throw new Error('Invalid memory page');
+    memoryPageFailed = false;
     
     if (newItems.length < MEMORY_PAGE) hasMoreMemories = false;
     memoryOffset += MEMORY_PAGE;
     
-    allMemories = allMemories.concat(newItems);
-    
-    let itemsToRender = newItems;
-    if (query && allMemories.length > 0) {
-      const lowerQuery = query.toLowerCase();
-      const filtered = allMemories.filter(m => m.content.toLowerCase().includes(lowerQuery));
-      listEl.innerHTML = '';
-      renderedMemoryIds.clear();
-      itemsToRender = filtered;
-    }
-    
-    renderBlock(itemsToRender);
-    
+    const byId = new Map(allMemories.map(m => [m.id, m]));
+    for (const m of newItems) byId.set(m.id, m);
+    allMemories = [...byId.values()];
+    const follow = memoryViewRevision === revision && memoryWindowStart === memoryWindowMax && !document.activeElement?.closest('.memory-card');
+    renderMemoryWindow(follow ? Infinity : memoryWindowStart, true);
+
     if (allMemories.length === 0) {
       listEl.innerHTML = '<div class="empty-state"><div class="empty-state-icon">🧠</div><div class="empty-state-title">Память пуста</div><div class="empty-state-desc">Здесь появятся важные факты, которые бот запомнит из диалога.</div></div>';
     }
   } catch (e) {
+    if (signal.aborted) return;
+    memoryPageFailed = true;
     if (memoryOffset === 0) document.getElementById('memory-list').innerHTML = '<div class="empty-state"><div class="empty-state-title">Ошибка загрузки</div></div>';
   } finally {
-    isFetching = false;
+    if (!signal.aborted) { isFetching = false; updateMemoryMore(); }
   }
 }
 
-document.getElementById('search-input').addEventListener('input', (e) => {
-  const query = e.target.value.trim().toLowerCase();
-  const listEl = document.getElementById('memory-list');
-  listEl.innerHTML = '';
-  renderedMemoryIds.clear();
-  if (allMemories.length === 0) return;
-  const filtered = query ? allMemories.filter(m => m.content.toLowerCase().includes(query)) : allMemories;
-  renderBlock(filtered);
+document.getElementById('search-input').addEventListener('input', () => {
+  memoryViewRevision++;
+  renderMemoryWindow(0);
+  if (memoryFilter()) updateMemoryMore(); else refreshMemoryPaging();
 });
 
-
-function renderBlock(items) {
-  const listEl = document.getElementById('memory-list');
-  let lastDate = "";
-  if (listEl.lastElementChild && listEl.lastElementChild.dataset.dateLabel) {
-    lastDate = listEl.lastElementChild.dataset.dateLabel;
-  }
-  
-  items.forEach(m => {
-    if (renderedMemoryIds.has(m.id)) return;
-    
-    const d = new Date(m.created_at);
-    let dateStr = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-    const today = new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-    if (dateStr === today) dateStr = "Сегодня";
-    
-    if (dateStr !== lastDate) {
-      const header = document.createElement('div');
-      header.className = 'timeline-date';
-      header.textContent = dateStr;
-      header.dataset.isHeader = "true";
-      listEl.appendChild(header);
-      lastDate = dateStr;
-    }
-    
-    const card = document.createElement('div');
-    card.className = 'memory-card';
-    card.id = 'mem-' + m.id;
-    card.dataset.id = m.id;
-    card.dataset.dateLabel = dateStr;
-    
-    const memId = m.id;
-    card.innerHTML = `
-      <div class="delete-action">УДАЛИТЬ</div>
-      <button class="memory-delete-hover" aria-label="Удалить воспоминание" data-mem-id="${memId}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="3 6 5 6 21 6"/>
-          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-          <path d="M10 11v6M14 11v6"/>
-          <path d="M9 6V4h6v2"/>
-        </svg>
-      </button>
-      <div class="memory-card-inner">
-        <div class="memory-content">${esc(m.content)}</div>
-        <div class="memory-meta">
-          <span class="badge">${esc(m.source_type || 'auto')}</span>
-          <span class="memory-time">${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>
-        </div>
-      </div>
-    `;
-    card.querySelector('.memory-delete-hover').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (pendingDeletions[memId]) return;
-      if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
-      const inner = card.querySelector('.memory-card-inner');
-      inner.style.transition = 'opacity .2s';
-      inner.style.opacity = '0';
-      setTimeout(() => scheduleDelete(memId, card), 200);
-    });
-    listEl.appendChild(card);
-    renderedMemoryIds.add(m.id);
-    initSwipeToDelete(card);
-  });
-  
-  enforceDOMBudget();
+function moveMemoryWindow(direction) {
+  memoryViewRevision++;
+  renderMemoryWindow(memoryWindowStart + direction * MEMORY_PAGE, true);
+  updateMemoryMore();
 }
 
-function enforceDOMBudget() {
-  const listEl = document.getElementById('memory-list');
-  const cards = Array.from(listEl.querySelectorAll('.memory-card'));
-  if (cards.length > DOM_LIMIT) {
-    const toRemove = cards.length - DOM_LIMIT;
-    for (let i = 0; i < toRemove; i++) {
-        const el = cards[i];
-        if (el.previousElementSibling && el.previousElementSibling.classList.contains('timeline-date')) {
-            if (!el.nextElementSibling || el.nextElementSibling.classList.contains('timeline-date')) {
-                el.previousElementSibling.remove();
-            }
-        }
-        renderedMemoryIds.delete(parseInt(el.dataset.id));
-        el.remove();
-    }
+function renderMemoryWindow(start, keepScroll = false) {
+  const query = memoryFilter().toLowerCase();
+  const matches = query ? allMemories.filter(m => m.content.toLowerCase().includes(query)) : allMemories;
+  memoryWindowMax = Math.max(0, matches.length - DOM_LIMIT);
+  memoryWindowStart = Math.max(0, Math.min(start, memoryWindowMax));
+  const rows = matches.slice(memoryWindowStart, memoryWindowStart + DOM_LIMIT);
+  const list = document.getElementById('memory-list'), pane = document.getElementById('page-memories');
+  const prev = document.getElementById('memory-window-prev'), next = document.getElementById('memory-window-next');
+  const active = document.activeElement, today = memoryDay.format(new Date());
+  const updateNav = () => {
+    prev.hidden = memoryWindowStart === 0; next.hidden = memoryWindowStart === memoryWindowMax;
+    if ((active === prev || active === next) && active.hidden) list.focus({preventScroll:true});
+  };
+  if (visibleToday === today && rows.length === visibleMemories.length && rows.every((m,i) => m === visibleMemories[i])) {
+    updateNav(); return;
   }
+  const stickyBottom = keepScroll && pane.scrollTop ? pane.querySelector('.search-header').getBoundingClientRect().bottom : null;
+  const cards = new Map(), headers = new Map();
+  for (const child of list.children) {
+    if (child.classList.contains('memory-card')) cards.set(+child.dataset.id, child);
+    else if (child.classList.contains('timeline-date')) headers.set(child.dataset.date, child);
+  }
+  const wanted = [], groups = new Map();
+  let priorDate = null, header, anchor, oldTop;
+  for (const m of rows) {
+    const stamp = new Date(m.created_at), date = memoryDay.format(stamp);
+    if (date !== priorDate) {
+      header = headers.get(date) || document.createElement('div');
+      header.className = 'timeline-date'; header.dataset.date = date;
+      const label = date === today ? 'Сегодня' : date;
+      if (header.textContent !== label) header.textContent = label;
+      wanted.push(header); groups.set(header, false); headers.delete(date); priorDate = date;
+    }
+    if (!pendingDeletions[m.id]) groups.set(header, true);
+    const existing = cards.get(m.id);
+    const card = pendingDeletions[m.id]?.card || departingMemories.get(m.id) || (existing?.memoryRecord === m ? existing : createMemoryCard(m, stamp));
+    if (!anchor && stickyBottom !== null && card === existing) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom > stickyBottom && rect.top < pane.clientHeight) {anchor = card; oldTop = rect.top;}
+    }
+    wanted.push(card);
+  }
+  updateNav();
+  const retain = new Set(wanted);
+  for (const child of Array.from(list.children)) if (!retain.has(child)) child.remove();
+  let cursor = list.firstElementChild;
+  for (const el of wanted) {
+    if (cursor === el) cursor = cursor.nextElementSibling;
+    else list.insertBefore(el, cursor);
+  }
+  for (const [header, visible] of groups) {
+    header.style.height = visible ? '' : '0px';
+    header.style.opacity = visible ? '' : '0';
+  }
+  if (anchor) pane.scrollTop += anchor.getBoundingClientRect().top - oldTop;
+  visibleMemories = rows; visibleToday = today;
+}
+
+function createMemoryCard(m, d) {
+  const card = document.createElement('div');
+  card.className = 'memory-card';
+  card.id = 'mem-' + m.id;
+  card.dataset.id = m.id;
+  card.memoryRecord = m;
+
+  const memId = m.id;
+  card.innerHTML = `
+    <div class="delete-action">УДАЛИТЬ</div>
+    <button class="memory-delete-hover" aria-label="Удалить воспоминание" data-mem-id="${memId}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6"/>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+        <path d="M10 11v6M14 11v6"/>
+        <path d="M9 6V4h6v2"/>
+      </svg>
+    </button>
+    <div class="memory-card-inner">
+      <div class="memory-content">${esc(m.content)}</div>
+      <div class="memory-meta">
+        <span class="badge">${esc(m.source_type || 'auto')}</span>
+        <span class="memory-time">${memoryTime.format(d)}</span>
+      </div>
+    </div>
+  `;
+  card.querySelector('.memory-delete-hover').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (pendingDeletions[memId]) return;
+    if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
+    const inner = card.querySelector('.memory-card-inner');
+    inner.style.transition = 'opacity .2s';
+    inner.style.opacity = '0';
+    afterMemoryExit(memId, card, 200);
+  });
+  initSwipeToDelete(card);
+  return card;
 }
 
 function initSwipeToDelete(card) {
   const inner = card.querySelector('.memory-card-inner');
   const id = parseInt(card.dataset.id);
-  let startX = 0, currentX = 0, swiping = false, startTime = 0;
-
-  inner.addEventListener('pointerdown', e => {
-    if (!e.isPrimary) return;
-    startX = e.clientX;
-    currentX = 0;
-    swiping = true;
-    startTime = Date.now();
-    inner.style.transition = 'none';
-    inner.setPointerCapture(e.pointerId);
-  });
-
-  inner.addEventListener('pointermove', e => {
-    if (!swiping || !e.isPrimary) return;
-    currentX = e.clientX - startX;
-    if (currentX > 0) currentX = 0;
-    inner.style.transform = `translateX(${currentX}px)`;
-  });
-
-  const endSwipe = () => {
-    if (!swiping) return;
-    swiping = false;
+  let owner = null, startX, startY, started, horizontal;
+  const reset = () => {
+    owner = null;
+    cancelMemorySwipe = null;
     inner.style.transition = 'transform .3s cubic-bezier(0.2, 0.8, 0.2, 1)';
-    const velocity = Math.abs(currentX) / Math.max(1, Date.now() - startTime);
-    if (currentX < -(window.innerWidth * 0.4) || (velocity > 0.8 && currentX < -50)) {
-      if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('heavy');
-      inner.style.transform = 'translateX(-100%)';
-      if (!pendingDeletions[id]) {
-        setTimeout(() => scheduleDelete(id, card), 300);
-      }
-    } else {
-      inner.style.transform = 'translateX(0)';
-    }
+    inner.style.transform = 'translateX(0)';
   };
+  inner.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0 || cancelMemorySwipe || pendingDeletions[id]) return;
+    owner = e.pointerId; startX = e.clientX; startY = e.clientY; started = Date.now(); horizontal = false;
+    cancelMemorySwipe = event => {
+      if (!event || (event.pointerId === owner && (
+        !inner.isConnected || event.type === 'pointercancel' ||
+        (event.type === 'lostpointercapture' && event.target === inner) ||
+        (event.type === 'pointerup' && !inner.contains(event.target))
+      ))) reset();
+    };
+    try { inner.setPointerCapture(owner); } catch { reset(); return; }
+    inner.style.transition = 'none';
+  });
+  inner.addEventListener('pointermove', e => {
+    if (owner !== e.pointerId) return;
+    const x = e.clientX - startX, y = e.clientY - startY;
+    if (Math.abs(y) > 8 && Math.abs(y) > Math.abs(x)) { reset(); return; }
+    if (x < -8) horizontal = true;
+    inner.style.transform = `translateX(${Math.min(0, x)}px)`;
+  });
+  inner.addEventListener('pointerup', e => {
+    if (owner !== e.pointerId) return;
+    const distance = startX - e.clientX;
+    const commit = horizontal && distance > Math.abs(e.clientY - startY) &&
+      (distance > window.innerWidth * .4 || (distance > 50 && distance / Math.max(1, Date.now() - started) > .8));
+    reset();
+    if (!commit || !card.isConnected || stack.at(-1) !== 'page-memories' || pendingDeletions[id]) return;
+    tg.HapticFeedback?.impactOccurred('heavy');
+    inner.style.transform = 'translateX(-100%)';
+    afterMemoryExit(id, card, 300);
+  });
+}
 
-  inner.addEventListener('pointerup', endSwipe);
-  inner.addEventListener('pointercancel', endSwipe);
+function afterMemoryExit(id, card, ms) {
+  if (departingMemories.has(id) || pendingDeletions[id]) return;
+  departingMemories.set(id, card);
+  setTimeout(() => { departingMemories.delete(id); scheduleDelete(id, card); }, ms);
 }
 
 function scheduleDelete(id, cardNode) {
@@ -914,24 +1000,26 @@ function scheduleDelete(id, cardNode) {
     }
   };
   
-  const operation = { state: 'undoable', timer: null, doDelete: null, retireUndo: null };
+  const operation = { state: 'undoable', card: cardNode, timer: null, doDelete: null, retireUndo: null };
   const doDelete = async ({keepalive = false} = {}) => {
     if (pendingDeletions[id] !== operation || operation.state !== 'undoable') return;
     operation.state = 'deleting';
     clearTimeout(operation.timer);
     operation.retireUndo();
+    activeMemoryDeletes++;
+    if (usageRead?.pending) usageRead = null;
+    if (isFetching) { leaveMemories(); deferredMemoryVisit = memoryVisit; updateMemoryMore(); }
     try {
       await api(`/memories/${id}`, { method: 'DELETE', keepalive });
       if (pendingDeletions[id] !== operation) return;
       operation.state = 'deleted';
       cardNode.remove();
       if (prevHeader) prevHeader.remove();
-      const st = document.getElementById('mem-stats-text');
-      const parts = st.textContent.split('/');
-      if (parts.length === 2) {
-        st.textContent = `${Math.max(0, parseInt(parts[0]) - 1)} / ${parts[1].trim()}`;
-      }
+      if (memoryUsage) paintMemoryUsage(Math.max(0, memoryUsage.total - 1), memoryUsage.limit);
+      if (hasMoreMemories && allMemories.some(m => m.id === id)) memoryOffset--;
       allMemories = allMemories.filter(m => m.id !== id);
+      renderMemoryWindow(memoryWindowStart, true);
+      updateMemoryMore();
     } catch(e) {
       if (pendingDeletions[id] !== operation) return;
       operation.state = 'failed';
@@ -939,6 +1027,10 @@ function scheduleDelete(id, cardNode) {
       restoreCard();
     } finally {
       if (pendingDeletions[id] === operation) delete pendingDeletions[id];
+      if (--activeMemoryDeletes === 0) {
+        loadMemoryUsage();
+        if (deferredMemoryVisit === memoryVisit) { deferredMemoryVisit = null; loadMemoriesBlock(); }
+      }
     }
   };
   operation.doDelete = doDelete;
@@ -963,6 +1055,14 @@ tg.onEvent('viewportChanged', ({ isStateStable }) => {
   if (isStateStable && tg.viewportHeight < 10) flushPendingDeletions();
 });
 window.addEventListener('beforeunload', () => flushPendingDeletions());
+for (const type of ['pointercancel','lostpointercapture','pointerup']) {
+  document.addEventListener(type, event => cancelMemorySwipe?.(event), true);
+}
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && !e.isPrimary) cancelMemorySwipe?.();
+}, true);
+window.addEventListener('blur', () => cancelMemorySwipe?.());
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelMemorySwipe?.(); });
 
 
 function modelDisplayName(modelId) {
@@ -1051,13 +1151,12 @@ function renderSettings(d, r, v) {
   settingsData.effective_reasoning = d.effective_reasoning || null;
   availableModels = d.available_models || [];
   groupedModels = d.grouped_models || [];
-  roleDataCache = r.roles || [];
   
   buildModelSheet();
   document.getElementById('val-model').textContent = `${modelDisplayName(settingsData.model)}${settingsData.model_editable ? ' ❭' : ' · Администратор'}`;
   document.getElementById('setting-model').setAttribute('aria-disabled', String(!settingsData.model_editable));
   
-  renderRoles(settingsData.system_prompt);
+  if (r) { roleDataCache = r.roles || []; renderRoles(settingsData.system_prompt); }
   
   const prev = settingsData.system_prompt || 'Стандартная';
   document.getElementById('val-prompt-preview').textContent = prev.length > 20 ? prev.substring(0, 20)+'...' : prev;
@@ -1071,6 +1170,10 @@ function renderSettings(d, r, v) {
   syncTempControls(settingsData.temperature);
   syncTtsTempControls(settingsData.tts_temperature);
   
+  if (v) renderVoices(v);
+}
+
+function renderVoices(v) {
   const voices = v.voices || [];
   if (!voices.some(voice => voice.id === settingsData.voice_id)) settingsData.voice_id = null;
   const activeVoice = settingsData.voice_id || v.default_voice;
@@ -1097,48 +1200,110 @@ function renderSettings(d, r, v) {
     });
     voiceList.appendChild(row);
   });
-  renderedSettingsDraft = settingsDraft();
 }
 
-async function loadSettings() {
-  const generation = ++settingsLoadGeneration;
-  const revision = settingsRevision;
-  let loadBaseline = renderedSettingsDraft;
-  let serverSettled = false;
-  try {
-    if (tg.CloudStorage) {
-      tg.CloudStorage.getItem('gemaibot_settings_cache', (err, val) => {
-        if (generation === settingsLoadGeneration && !serverSettled && settingsRevision === revision && !err && val) {
-          try {
-            const cached = JSON.parse(val);
-            renderSettings({...cached.d, thinking_editable:false, effective_reasoning:{source:'loading'}}, cached.r, cached.v);
-            loadBaseline = renderedSettingsDraft;
-          } catch(e) {}
-        }
-      });
-    }
+function renderSettingsCatalog(kind, data, retry) {
+  const roles = kind === 'roles';
+  const list = document.getElementById(roles ? 's-roles-wrap' : 'settings-voices-list');
+  if (roles) {
+    roleDataCache = data?.roles || [];
+    renderRoles(settingsData.system_prompt);
+  } else if (data) renderVoices(data);
+  else list.replaceChildren();
+  if (data) return;
+  const name = roles ? 'ролей' : 'голосов';
+  const status = document.createElement(data === null ? 'button' : 'span');
+  status.className = 'chip';
+  if (data === null) {
+    status.type = 'button';
+    status.textContent = 'Повторить загрузку ' + name;
+    status.addEventListener('click', () => retry(status));
+  } else {
+    status.setAttribute('role', 'status');
+    status.textContent = 'Загрузка ' + name + '…';
+  }
+  list.appendChild(status);
+}
 
-    const [d, r, v] = await Promise.all([ api('/settings'), api('/roles'), api('/voices') ]);
-    if (generation !== settingsLoadGeneration) return;
-    serverSettled = true;
-    const changes = {};
-    if (settingsData && loadBaseline) {
-      for (const [key, value] of Object.entries(settingsDraft())) {
-        if (value !== loadBaseline[key]) changes[key] = value;
+async function loadSettings(useCache = true) {
+  const generation = ++settingsLoadGeneration;
+  const savesAtStart = settingsSaves;
+  let coreSettled = false, confirmed = null, savesAtDisplay;
+  const catalogs = {};
+  const current = () => generation === settingsLoadGeneration;
+  function storeComplete() {
+    if (!confirmed || !catalogs.roles || !catalogs.voices || savesAtDisplay !== settingsSaves) return;
+    try { tg.CloudStorage?.setItem('gemaibot_settings_cache',
+      JSON.stringify({d:confirmed, r:catalogs.roles, v:catalogs.voices})); } catch {}
+  }
+  function paint(kind) {
+    renderSettingsCatalog(kind, catalogs[kind], button => readCatalog(kind, button));
+  }
+  async function readCatalog(kind, button) {
+    if (!current() || button?.getAttribute('aria-disabled') === 'true') return;
+    if (button) {
+      button.setAttribute('aria-disabled', 'true');
+      button.setAttribute('aria-busy', 'true');
+    }
+    let data;
+    try {
+      data = await api('/' + kind);
+      if (!Array.isArray(data?.[kind])) data = null;
+    } catch { data = null; }
+    if (!current()) return;
+    catalogs[kind] = data;
+    if (!confirmed) return;
+    const hadFocus = button && document.activeElement === button;
+    const list = button?.parentElement;
+    paint(kind);
+    if (hadFocus) list.querySelector(data ? 'button, [tabindex="0"]' : 'button')?.focus({preventScroll:true});
+    storeComplete();
+  }
+  function display(d, r, v, authoritative) {
+    const values = {...d.settings}, accepted = {...d.settings};
+    for (const [key, edit] of settingsEdits) {
+      const locked = key === 'model' && d.model_editable === false ||
+                     key === 'thinking_level' && d.thinking_editable === false;
+      if (locked || authoritative && edit.savedAt && edit.savedAt <= savesAtStart) {
+        if (authoritative) settingsEdits.delete(key);
+        continue;
       }
+      values[key] = edit.value;
+      if (edit.savedAt) accepted[key] = edit.value;
     }
-    if (d.model_editable === false) delete changes.model;
-    if (d.thinking_editable === false) delete changes.thinking_level;
-    renderSettings({...d, settings: {...d.settings, ...changes}}, r, v);
-    renderedSettingsDraft = {...renderedSettingsDraft, ...d.settings, system_prompt: d.settings.system_prompt || ''};
-    
-    if (tg.CloudStorage) {
-      tg.CloudStorage.setItem('gemaibot_settings_cache', JSON.stringify({d, r, v}));
-    }
-    
-    isDirty = settingsRevision !== savedSettingsRevision;
+    renderSettings({...d, settings: values}, r, v);
     updateMainButton();
-  } catch(e) { showToast('Ошибка загрузки настроек'); }
+    return {...d, settings: accepted};
+  }
+  if (useCache && tg.CloudStorage) {
+    try {
+      tg.CloudStorage.getItem('gemaibot_settings_cache', (err, val) => {
+        if (!current() || coreSettled || settingsUnavailable || err || !val) return;
+        try {
+          const {d, r, v} = JSON.parse(val);
+          display({...d, thinking_editable:false, effective_reasoning:{source:'loading'}}, r, v, false);
+        } catch {}
+      });
+    } catch {}
+  }
+  const core = api('/settings');
+  const extras = [readCatalog('roles'), readCatalog('voices')];
+  try {
+    const d = await core;
+    if (!current()) return;
+    coreSettled = true;
+    settingsUnavailable = false;
+    confirmed = display(d, null, null, true);
+    savesAtDisplay = settingsSaves;
+    paint('roles'); paint('voices');
+    storeComplete();
+  } catch {
+    if (!current()) return;
+    coreSettled = settingsUnavailable = true;
+    updateMainButton();
+    showToast('Ошибка загрузки настроек');
+  }
+  await Promise.all(extras);
 }
 
 function renderRoles(activePrompt) {
@@ -1158,15 +1323,16 @@ function renderRoles(activePrompt) {
   });
 }
 
-function markDirty() {
-  settingsRevision += 1;
-  if (settingsData) settingsData.system_prompt = document.getElementById('s-prompt-area').value;
-  isDirty = true;
+function markDirty(key, value) {
+  document.getElementById('settings-save-notice')?.remove();
+  if (settingsData) settingsData[key] = value;
+  settingsEdits.set(key, {value, savedAt: 0});
   updateMainButton();
 }
 
 function updateMainButton() {
-  if (stack[stack.length - 1] === 'page-settings' && isDirty) {
+  isDirty = Array.from(settingsEdits.values()).some(edit => !edit.savedAt);
+  if (settingsData && !settingsUnavailable && stack[stack.length - 1] === 'page-settings' && isDirty) {
     tg.MainButton.setText('СОХРАНИТЬ НАСТРОЙКИ');
     tg.MainButton.onClick(saveSettings);
     tg.MainButton.show();
@@ -1176,40 +1342,60 @@ function updateMainButton() {
 }
 
 function settingsDraft() {
-  return {
-    ...(settingsData.model_editable !== false ? {model: settingsData.model} : {}),
-    system_prompt: document.getElementById('s-prompt-area').value.trim(),
-    ...(settingsData.thinking_editable !== false ? {thinking_level: settingsData.thinking_level} : {}),
-    ltm_enabled: document.getElementById('s-ltm').checked,
-    search_enabled: document.getElementById('s-search').checked,
-    temperature: settingsData.temperature,
-    tts_temperature: settingsData.tts_temperature,
-    voice_id: settingsData.voice_id
-  };
+  const pending = new Map();
+  for (const [key, edit] of settingsEdits) {
+    if (!edit.savedAt && !(key === 'model' && settingsData.model_editable === false) &&
+        !(key === 'thinking_level' && settingsData.thinking_editable === false)) pending.set(key, edit);
+  }
+  return pending;
 }
 
 async function saveSettings() {
-  if (!settingsData || !isDirty || isSavingSettings) return;
-  const revision = settingsRevision;
-  const body = settingsDraft();
+  if (!settingsData || settingsUnavailable || !isDirty || isSavingSettings) return;
+  chatTemperature.commit(); audioTemperature.commit();
+  const pending = settingsDraft();
+  if (!pending.size) return;
+  const body = Object.fromEntries(Array.from(pending, ([key, edit]) =>
+    [key, key === 'system_prompt' ? edit.value.trim() : edit.value]));
   isSavingSettings = true;
   tg.MainButton.showProgress();
   if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
   
   try {
-    await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
-    if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
-    renderedSettingsDraft = {...renderedSettingsDraft, ...body};
-    savedSettingsRevision = revision;
-    if (settingsRevision === revision) {
-      settingsData.system_prompt = body.system_prompt;
-      isDirty = false;
+    const receipt = await api('/settings', { method: 'PATCH', body: JSON.stringify(body) });
+    const managed = typeof receipt?.managed_model === 'string';
+    const applied = managed ? new Set(receipt.applied_fields) : null;
+    if (managed) {
+      settingsEdits.delete('model');
+      settingsData.model = receipt.managed_model;
+      settingsData.model_editable = false;
+      document.getElementById('setting-model').setAttribute('aria-disabled', 'true');
+      document.getElementById('val-model').textContent = modelDisplayName(receipt.managed_model) + ' · Администратор';
+      if (currentTargetSheet === 'sheet-models') closeSheet();
+    }
+    const savedAt = ++settingsSaves;
+    for (const [key, edit] of pending) {
+      if (settingsEdits.get(key) !== edit || applied && !applied.has(key)) continue;
+      edit.savedAt = savedAt;
+      edit.value = body[key];
+      if (key === 'system_prompt') settingsData.system_prompt = edit.value;
     }
     updateMainButton();
-    showToast('Настройки сохранены ✓');
+    if (managed || isDirty) {
+      const memory = settingsEdits.get('ltm_enabled');
+      const next = !isDirty ? '' : memory && !memory.savedAt && memory.value === false
+        ? ' Новый выбор «Память выкл.» ещё не сохранён.' : ' Новые изменения ещё не сохранены.';
+      const result = managed ? 'Модель задаёт администратор.' + (applied.size ? ' Другие изменения приняты.' : '')
+        : `Предыдущий запрос принят (настроек: ${pending.size}).`;
+      showToast(result + next, 'settings-save-notice');
+      if (managed) void loadSettings(false);
+    } else {
+      tg.HapticFeedback?.notificationOccurred('success');
+      showToast('Настройки сохранены ✓', 'settings-save-notice');
+    }
   } catch(e) {
     if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
-    showToast('Ошибка сохранения');
+    showToast('Ошибка сохранения', 'settings-save-notice');
   } finally {
     isSavingSettings = false;
     tg.MainButton.hideProgress();
@@ -1239,7 +1425,8 @@ function setModel(model, element) {
   document.querySelectorAll('#sheet-models .sheet-row').forEach(row => row.classList.remove('active'));
   element.classList.add('active');
   closeSheet();
-  markDirty();
+  if (!settingsData.thinking_editable) settingsEdits.delete('thinking_level');
+  markDirty('model', model);
 }
 
 function setThinking(level, init=false) {
@@ -1264,7 +1451,7 @@ function setThinking(level, init=false) {
   settingsData.thinking_level = level;
   document.getElementById('val-thinking').textContent = `${thinkingMap[level]} ❭`;
   document.querySelectorAll('#sheet-thinking .sheet-row').forEach(row => row.classList.toggle('active', row.dataset.val === level));
-  if (!init) { closeSheet(); markDirty(); }
+  if (!init) { closeSheet(); markDirty('thinking_level', level); }
 }
 
 function setRole(prompt, el) {
@@ -1273,7 +1460,7 @@ function setRole(prompt, el) {
   el.classList.add('active');
   document.getElementById('s-prompt-area').value = prompt || '';
   document.getElementById('val-prompt-preview').textContent = prompt ? prompt.substring(0, 20)+'...' : 'Стандартная';
-  markDirty();
+  markDirty('system_prompt', prompt || '');
 }
 
 function setVoice(vid, row) {
@@ -1282,98 +1469,70 @@ function setVoice(vid, row) {
   const rows = document.querySelectorAll('#settings-voices-list .setting-row');
   rows.forEach(r => r.querySelector('.setting-val').textContent = '');
   row.querySelector('.setting-val').textContent = '✓';
-  markDirty();
+  markDirty('voice_id', vid);
 }
 
-function syncTempControls(val) {
-  const isCustom = val !== null && val !== 0.2 && val !== 0.9;
-  document.querySelectorAll('#s-temp .segment').forEach(s => s.classList.remove('active'));
-  let mapped = isCustom ? 'custom' : (val === null ? 'null' : val.toString());
-  document.querySelector(`#s-temp .segment[data-val="${mapped}"]`).classList.add('active');
-  
-  const w = document.getElementById('slider-temp-wrap');
-  if (isCustom) {
-    w.classList.add('show');
-    document.getElementById('s-temp-slider').value = val;
-    document.getElementById('s-temp-num').value = val;
-  } else {
-    w.classList.remove('show');
-  }
-}
+function syncTempControls(value) { chatTemperature.sync(value); }
+function syncTtsTempControls(value) { audioTemperature.sync(value); }
 
-function setTempSeg(el) {
-  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-  const raw = el.dataset.val;
-  if (raw === 'custom') {
-    settingsData.temperature = parseFloat(document.getElementById('s-temp-slider').value);
-  } else {
-    settingsData.temperature = raw === 'null' ? null : parseFloat(raw);
-  }
-  syncTempControls(settingsData.temperature);
-  markDirty();
+function bindTemperature(id, key) {
+  const group = document.getElementById('s-' + id), wrap = document.getElementById('slider-' + id + '-wrap');
+  const range = document.getElementById('s-' + id + '-slider'), number = document.getElementById('s-' + id + '-num');
+  const buttons = group.querySelectorAll('button[data-val]');
+  let draft = null;
+  const sync = (v, custom = false) => {
+    if (draft !== null) return;
+    const selected = custom ? 'custom' : v == null ? 'null' : v === 0.2 || v === 0.9 ? String(v) : 'custom';
+    for (const btn of buttons) {
+      const active = btn.dataset.val === selected;
+      btn.disabled = false;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    range.disabled = number.disabled = false;
+    wrap.classList.toggle('show', selected === 'custom');
+    if (selected === 'custom') { range.value = v; number.value = v; }
+  };
+  const write = value => markDirty(key, value);
+  const stage = () => {
+    if (!settingsData) return;
+    draft = Math.max(0, Math.min(2, Number.isFinite(number.valueAsNumber) ? number.valueAsNumber : 1));
+    range.value = draft;
+    write(draft);
+  };
+  const commit = () => {
+    if (draft === null) return;
+    number.value = draft;
+    draft = null;
+  };
+  group.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-val]');
+    if (!settingsData || !btn || btn.disabled) return;
+    const raw = btn.dataset.val;
+    const value = raw === 'custom' ? Number(range.value) : raw === 'null' ? null : Number(raw);
+    tg.HapticFeedback?.selectionChanged();
+    draft = null;
+    sync(value, raw === 'custom');
+    write(value);
+  });
+  range.addEventListener('input', () => {
+    if (!settingsData) return;
+    const v = Number(range.value);
+    draft = null;
+    number.value = range.value;
+    if ([0.2, 0.5, 0.9, 1, 2].includes(v)) tg.HapticFeedback?.selectionChanged();
+    write(v);
+  });
+  number.addEventListener('input', stage);
+  number.addEventListener('change', commit);
+  number.addEventListener('blur', commit);
+  number.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveSettings(); }
+  });
+  return { sync, commit };
 }
-
-function onSliderInput() {
-  const v = document.getElementById('s-temp-slider').value;
-  document.getElementById('s-temp-num').value = v;
-  if (tg.HapticFeedback && (v==0.2 || v==0.5 || v==0.9 || v==1.0 || v==2.0)) tg.HapticFeedback.selectionChanged();
-  settingsData.temperature = parseFloat(v);
-  markDirty();
-}
-function onSliderNumChange() {
-  let v = parseFloat(document.getElementById('s-temp-num').value);
-  if (isNaN(v)) v = 1.0;
-  if (v < 0) v = 0; if (v > 2.0) v = 2.0;
-  document.getElementById('s-temp-num').value = v;
-  document.getElementById('s-temp-slider').value = v;
-  settingsData.temperature = v;
-  markDirty();
-}
-
-function syncTtsTempControls(val) {
-  const isCustom = val !== null && val !== 0.2 && val !== 0.9;
-  document.querySelectorAll('#s-tts-temp .segment').forEach(s => s.classList.remove('active'));
-  let mapped = isCustom ? 'custom' : (val === null ? 'null' : val.toString());
-  document.querySelector(`#s-tts-temp .segment[data-val="${mapped}"]`).classList.add('active');
-  
-  const w = document.getElementById('slider-tts-temp-wrap');
-  if (isCustom) {
-    w.classList.add('show');
-    document.getElementById('s-tts-temp-slider').value = val;
-    document.getElementById('s-tts-temp-num').value = val;
-  } else {
-    w.classList.remove('show');
-  }
-}
-
-function setTtsTempSeg(el) {
-  if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-  const raw = el.dataset.val;
-  if (raw === 'custom') {
-    settingsData.tts_temperature = parseFloat(document.getElementById('s-tts-temp-slider').value);
-  } else {
-    settingsData.tts_temperature = raw === 'null' ? null : parseFloat(raw);
-  }
-  syncTtsTempControls(settingsData.tts_temperature);
-  markDirty();
-}
-
-function onTtsSliderInput() {
-  const v = document.getElementById('s-tts-temp-slider').value;
-  document.getElementById('s-tts-temp-num').value = v;
-  if (tg.HapticFeedback && (v==0.2 || v==0.5 || v==0.9 || v==1.0 || v==2.0)) tg.HapticFeedback.selectionChanged();
-  settingsData.tts_temperature = parseFloat(v);
-  markDirty();
-}
-function onTtsSliderNumChange() {
-  let v = parseFloat(document.getElementById('s-tts-temp-num').value);
-  if (isNaN(v)) v = 1.0;
-  if (v < 0) v = 0; if (v > 2.0) v = 2.0;
-  document.getElementById('s-tts-temp-num').value = v;
-  document.getElementById('s-tts-temp-slider').value = v;
-  settingsData.tts_temperature = v;
-  markDirty();
-}
+const chatTemperature = bindTemperature('temp', 'temperature');
+const audioTemperature = bindTemperature('tts-temp', 'tts_temperature');
 
 const resetBtn    = document.getElementById('btn-reset-context');
 const resetFill   = document.getElementById('reset-fill');
@@ -1474,7 +1633,7 @@ hoverMQL.addEventListener('change', (e) => {
 
 document.getElementById('s-prompt-area').addEventListener('input', e => {
   document.getElementById('s-prompt-count').textContent = e.target.value.length;
-  markDirty();
+  markDirty('system_prompt', e.target.value);
 });
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
@@ -1489,10 +1648,11 @@ if (tabParam === 'memories' || tabParam === 'graph') {
 initObserver();
 
 function switchTab(tab) {
+  if (stack.at(-1) === 'page-memories' && tab !== 'memories') leaveMemories();
+  if (graphVisit) closeGraph();
   if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   const map = {
     'memories': 'page-memories',
-    'graph': 'page-graph',
     'settings': 'page-settings'
   };
   
@@ -1504,8 +1664,8 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + tab).classList.add('active');
   
-  if (tab === 'settings' && !settingsData) loadSettings();
-  if (tab === 'graph' && !graphLoaded) loadGraph();
+  if (tab === 'memories') refreshMemoryPaging();
+  if (tab === 'settings' && (!settingsData || settingsUnavailable)) loadSettings();
   updateMainButton();
 }
 
@@ -1546,42 +1706,55 @@ function initChipsScroll(wrapId, leftArrowId, rightArrowId, fadeLeftId, fadeRigh
   mo.observe(wrap, { childList: true });
 }
 
-let graphLoaded = false;
-let graphSimulation = null;
-let graphZoomBehavior = null;
+function openGraph() {
+  if (graphVisit) return;
+  graphVisit = new AbortController();
+  pushPage('page-graph');
+  document.getElementById('graph-back-btn').focus();
+  loadGraph(graphVisit.signal);
+}
 
-async function loadGraph() {
+function closeGraph() {
+  graphVisit.abort();
+  graphVisit = null;
+  document.getElementById('graph-canvas').replaceWith(graphShell.cloneNode(true));
+  delete window.zoomGraph;
+  delete window.resetGraphZoom;
+}
+
+async function loadGraph(signal) {
   const canvas = document.getElementById('graph-canvas');
   const svg = document.getElementById('graph-svg');
+  const stats = document.getElementById('graph-stats');
+  stats.textContent = 'Загрузка…';
   
   try {
-    const data = await api('/graph?limit=150');
+    const data = await api('/graph?limit=150', { signal });
+    if (signal.aborted) return;
     const nodes = data.nodes || [];
     const edges = data.edges || [];
     
     if (nodes.length === 0) {
       svg.innerHTML = '';
-      canvas.querySelector('.graph-stats').textContent = '';
+      stats.textContent = '';
       const empty = document.createElement('div');
       empty.className = 'graph-empty';
       empty.innerHTML = '<div style="font-size:50px;opacity:.5">🕸️</div><div style="font-size:16px;font-weight:600;margin-top:12px">Граф пуст</div><div style="font-size:13px;margin-top:8px">Общайтесь с ботом, чтобы заполнить граф знаний</div>';
       canvas.appendChild(empty);
-      graphLoaded = true;
       return;
     }
     
-    document.getElementById('graph-stats').textContent = `${nodes.length} nodes · ${edges.length} edges`;
-    
-    const nodeMap = new Map(nodes.map(n => [n.id, {...n, x: undefined, y: undefined}]));
-    const links = edges.filter(e => nodeMap.has(e.source_node_id) && nodeMap.has(e.target_node_id))
-                       .map(e => ({source: e.source_node_id, target: e.target_node_id, label: e.relation_type || '', weight: e.weight || 0.5}));
+    const nodeMap = new Map(nodes.map(n => [n.id, {...n, outgoing:[], incoming:[], degree:0}]));
+    const links = edges.map(e => ({src:nodeMap.get(e.source), tgt:nodeMap.get(e.target), weight:e.weight}))
+                       .filter(l => l.src && l.tgt);
+    stats.textContent = `Узлов: ${nodeMap.size} · связей: ${links.length}`;
     const nodeArr = Array.from(nodeMap.values());
     
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.innerHTML = '<g id="graph-g"></g>';
+    svg.innerHTML = '<g id="graph-g" role="group" aria-label="Граф знаний: переключение узлов стрелками"></g>';
     const g = svg.querySelector('#graph-g');
     
     nodeArr.forEach((n, i) => {
@@ -1598,31 +1771,43 @@ async function loadGraph() {
       'EVENT': '#E67E22', 'PRODUCT': '#3498DB', 'DEFAULT': '#7F8C8D'
     };
     function nodeColor(type) { return typeColors[(type||'').toUpperCase()] || typeColors.DEFAULT; }
-    function nodeRadius(n) { return Math.max(6, Math.min(16, 6 + (links.filter(l => l.source === n.id || l.target === n.id).length) * 1.5)); }
+    simulate(120);
     
-    links.forEach(l => {
-      const src = nodeMap.get(typeof l.source === 'object' ? l.source.id : l.source);
-      const tgt = nodeMap.get(typeof l.target === 'object' ? l.target.id : l.target);
-      if (!src || !tgt) return;
+    function endpoint(line, side, n) {
+      line.setAttribute('x' + side, n.x); line.setAttribute('y' + side, n.y);
+    }
+    links.forEach(({src, tgt, weight}) => {
       
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
       line.classList.add('graph-link');
       line.setAttribute('stroke', 'var(--hint)');
-      line.setAttribute('stroke-opacity', Math.max(0.15, l.weight));
-      line.setAttribute('stroke-width', Math.max(0.5, l.weight * 2));
+      line.setAttribute('stroke-opacity', Math.max(0.15, weight));
+      line.setAttribute('stroke-width', Math.max(0.5, weight * 2));
       line.dataset.src = src.id; line.dataset.tgt = tgt.id;
+      endpoint(line, 1, src); endpoint(line, 2, tgt);
+      src.outgoing.push(line); tgt.incoming.push(line);
+      src.degree++;
+      if (src !== tgt) tgt.degree++;
       g.appendChild(line);
     });
     
-    nodeArr.forEach(n => {
+    const byElement = new Map();
+    nodeArr.forEach((n, index) => {
       const gNode = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       gNode.classList.add('graph-node');
       gNode.dataset.id = n.id;
+      gNode.setAttribute('role', 'button');
+      gNode.setAttribute('aria-label', `${n.name} (${n.type || 'unknown'})`);
+      gNode.tabIndex = index === 0 ? 0 : -1;
+      n.element = gNode;
+      n.index = index;
+      byElement.set(gNode, n);
       
-      const r = nodeRadius(n);
+      gNode.setAttribute('transform', `translate(${n.x},${n.y})`);
+      const r = Math.min(16, 6 + n.degree * 1.5);
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       circle.setAttribute('r', r);
-      circle.setAttribute('fill', nodeColor(n.entity_type));
+      circle.setAttribute('fill', nodeColor(n.type));
       circle.setAttribute('stroke', '#fff');
       circle.setAttribute('stroke-width', '1.5');
       gNode.appendChild(circle);
@@ -1635,31 +1820,78 @@ async function loadGraph() {
       text.textContent = (n.name || '').substring(0, 18);
       gNode.appendChild(text);
       
-      gNode.addEventListener('click', () => {
-        if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
-        const tip = document.getElementById('graph-tooltip');
-        tip.textContent = `${n.name} (${n.entity_type || 'unknown'})`;
-        tip.style.left = (n.x + 20) + 'px';
-        tip.style.top = (n.y - 10) + 'px';
-        tip.style.opacity = '1';
-        setTimeout(() => tip.style.opacity = '0', 2500);
-      });
-      
-      let dragging = false, dragX, dragY;
-      gNode.addEventListener('pointerdown', e => {
-        dragging = true; dragX = e.clientX - n.x; dragY = e.clientY - n.y;
-        gNode.setPointerCapture(e.pointerId);
-      });
-      gNode.addEventListener('pointermove', e => {
-        if (!dragging) return;
-        n.x = e.clientX - dragX; n.y = e.clientY - dragY;
-        updateGraphPositions();
-      });
-      gNode.addEventListener('pointerup', () => dragging = false);
-      
       g.appendChild(gNode);
     });
-    
+
+    let focusNode = nodeArr[0], tooltipTimer;
+    const targetNode = e => byElement.get(e.target.closest('.graph-node'));
+    function inspectNode(n) {
+      if (tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+      const tip = canvas.querySelector('#graph-tooltip');
+      const pin = n.element.firstElementChild.getBoundingClientRect();
+      const bounds = canvas.getBoundingClientRect();
+      tip.textContent = n.element.getAttribute('aria-label');
+      tip.style.left = Math.max(0, Math.min(canvas.clientWidth - tip.offsetWidth, pin.right - bounds.left + 8)) + 'px';
+      tip.style.top = Math.max(0, Math.min(canvas.clientHeight - tip.offsetHeight, pin.top - bounds.top)) + 'px';
+      tip.style.opacity = '1';
+      clearTimeout(tooltipTimer);
+      tooltipTimer = setTimeout(() => { tip.style.opacity = '0'; }, 2500);
+    }
+    signal.addEventListener('abort', () => clearTimeout(tooltipTimer), {once:true});
+    g.addEventListener('focusin', e => {
+      const n = targetNode(e);
+      if (!n) return;
+      focusNode.element.tabIndex = -1;
+      n.element.tabIndex = 0;
+      focusNode = n;
+    });
+    g.addEventListener('click', e => { const n = targetNode(e); if (n) inspectNode(n); });
+    g.addEventListener('keydown', e => {
+      const n = targetNode(e);
+      if (!n || e.altKey || e.metaKey || e.ctrlKey) return;
+      const i = n.index, length = nodeArr.length;
+      if (e.key === 'Enter' || e.key === ' ') inspectNode(n);
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nodeArr[(i + length - 1) % length].element.focus();
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nodeArr[(i + 1) % length].element.focus();
+      else if (e.key === 'Home' || e.key === 'End') nodeArr[e.key === 'Home' ? 0 : length - 1].element.focus();
+      else return;
+      e.preventDefault();
+    });
+
+    const drags = new Map();
+    const graphPoint = e => {
+      const matrix = g.getScreenCTM();
+      return matrix && new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
+    };
+    g.addEventListener('pointerdown', e => {
+      const n = targetNode(e);
+      if (!n || n.pointerId !== undefined || e.button !== 0) return;
+      const p = graphPoint(e);
+      if (!p) return;
+      n.element.setPointerCapture(e.pointerId);
+      n.pointerId = e.pointerId;
+      drags.set(e.pointerId, {n, dx:p.x - n.x, dy:p.y - n.y});
+    });
+    g.addEventListener('pointermove', e => {
+      const drag = drags.get(e.pointerId);
+      if (!drag) return;
+      if (!e.buttons || !drag.n.element.hasPointerCapture(e.pointerId)) return finishDrag(e);
+      const p = graphPoint(e);
+      if (!p) return;
+      const n = drag.n;
+      n.x = p.x - drag.dx; n.y = p.y - drag.dy;
+      n.element.setAttribute('transform', `translate(${n.x},${n.y})`);
+      for (const line of n.outgoing) endpoint(line, 1, n);
+      for (const line of n.incoming) endpoint(line, 2, n);
+    });
+    function finishDrag(e) {
+      const drag = drags.get(e.pointerId);
+      if (!drag) return;
+      delete drag.n.pointerId;
+      drags.delete(e.pointerId);
+    }
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) g.addEventListener(type, finishDrag);
+
     function simulate(iterations) {
       for (let i = 0; i < iterations; i++) {
         for (let a = 0; a < nodeArr.length; a++) {
@@ -1674,10 +1906,7 @@ async function loadGraph() {
             nodeArr[b].vy += (dy/d) * force;
           }
         }
-        links.forEach(l => {
-          let src = nodeMap.get(typeof l.source === 'object' ? l.source.id : l.source);
-          let tgt = nodeMap.get(typeof l.target === 'object' ? l.target.id : l.target);
-          if (!src || !tgt) return;
+        links.forEach(({src, tgt}) => {
           let dx = tgt.x - src.x;
           let dy = tgt.y - src.y;
           let d = Math.sqrt(dx*dx + dy*dy) || 1;
@@ -1697,24 +1926,6 @@ async function loadGraph() {
         });
       }
     }
-    
-    function updateGraphPositions() {
-      g.querySelectorAll('.graph-link').forEach(line => {
-        const src = nodeMap.get(parseInt(line.dataset.src));
-        const tgt = nodeMap.get(parseInt(line.dataset.tgt));
-        if (src && tgt) {
-          line.setAttribute('x1', src.x); line.setAttribute('y1', src.y);
-          line.setAttribute('x2', tgt.x); line.setAttribute('y2', tgt.y);
-        }
-      });
-      g.querySelectorAll('.graph-node').forEach(gNode => {
-        const n = nodeMap.get(parseInt(gNode.dataset.id));
-        if (n) gNode.setAttribute('transform', `translate(${n.x},${n.y})`);
-      });
-    }
-    
-    simulate(120);
-    updateGraphPositions();
     
     let currentZoom = 1;
     let panX = 0, panY = 0;
@@ -1768,10 +1979,11 @@ async function loadGraph() {
       setTimeout(() => graphHint.classList.remove('show'), 2500);
     }, { once: false });
     
-    graphLoaded = true;
+    canvas.querySelectorAll('.graph-btn').forEach(btn => { btn.disabled = false; });
   } catch(e) {
+    if (signal.aborted) return;
+    stats.textContent = 'Не удалось загрузить граф';
     console.error('Graph load failed:', e);
-    showToast('Ошибка загрузки графа');
   }
 }
 

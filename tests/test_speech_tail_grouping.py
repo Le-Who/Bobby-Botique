@@ -36,7 +36,7 @@ def speech_tail(monkeypatch):
     enqueue = AsyncMock(return_value=SimpleNamespace(queued=True, deduped=False, reason_code=None))
     chat = SimpleNamespace(voice_id="Aoede", tts_temperature=0.3, memory_epoch=7)
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
-    monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr("app.repos.chats.get_direct_speech_settings", AsyncMock(return_value=chat))
     monkeypatch.setattr("app.voice_engine.plan_voice_source_merge", planner, raising=False)
     monkeypatch.setattr("app.voice_engine.fire_voice_reply", enqueue)
     collector = MetricsCollector()

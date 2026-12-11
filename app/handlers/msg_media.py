@@ -82,20 +82,11 @@ async def process_media_group_update(update, context: ContextTypes.DEFAULT_TYPE,
     media_group_id = update.message.media_group_id if update.message else None
 
     if is_photo and getattr(update.message, "forward_origin", None) is not None:
-        from app.middleware.debounce import has_open_slot, inject_forwarded_photo
+        from app.middleware.debounce import inject_forwarded_photo
 
-        if has_open_slot(user_id):
-            injected = await inject_forwarded_photo(
-                user_id,
-                update.message,
-                bot=context.bot,
-            )
-            if injected:
-                logging.info(
-                    "📸 Forwarded photo injected into debounce slot for user %s",
-                    user_id,
-                )
-                return True
+        if await inject_forwarded_photo(user_id, update.message, bot=context.bot):
+            logging.info("Forwarded photo joined its source chat/topic for user %s", user_id)
+            return True
 
     if is_photo and media_group_id:
         logging.info(
@@ -255,7 +246,9 @@ async def _process_media_group(media_group_id: str, context: ContextTypes.DEFAUL
 
             from app.handlers.agent import process_media_group_request
 
-            await process_media_group_request(placeholder_message, original_update, context, messages, caption)
+            await process_media_group_request(
+                placeholder_message, original_update, context, messages, caption, native_album=True
+            )
 
     except Exception as e:
         logging.error("Error processing media group %s: %s", media_group_id, e, exc_info=True)

@@ -4,17 +4,31 @@ In local_mode (Local Bot API Server): file_path is an absolute filesystem path
 readable directly from the shared Docker volume — e.g.
 /var/lib/telegram-bot-api/xxx/file.ogg. We read it with zero network copy.
 
-In cloud mode (default): falls back to the standard download_as_bytearray()
-network call via api.telegram.org.
+In cloud mode (default): downloads through PTB, which buffers the HTTP response.
 """
 
 import asyncio
 import logging
+from collections.abc import Buffer
+from io import SEEK_END, BytesIO
 from pathlib import Path, PurePosixPath
 
 from telegram import Bot, File
 
 MAX_TELEGRAM_FILE_BYTES = 20 * 1024 * 1024
+
+
+class _TelegramFileBuffer(BytesIO):
+    """Bound writes; CPython can share an immutable PTB response used to initialize BytesIO."""
+
+    def write(self, data: Buffer, /) -> int:
+        position = self.tell()
+        if position + memoryview(data).nbytes > MAX_TELEGRAM_FILE_BYTES:
+            raise ValueError("Telegram file is too large")
+        if position == 0 and isinstance(data, bytes) and data and not self.getvalue():
+            super().__init__(data)
+            return self.seek(0, SEEK_END)
+        return super().write(data)
 
 
 def _extract_local_path(file_path: str) -> str | None:
@@ -104,7 +118,6 @@ async def get_file_bytes(bot: Bot, tg_file: File) -> bytes:
         else:
             logging.warning("get_file_bytes: unsafe local file path; falling back to network download")
 
-    content = bytes(await tg_file.download_as_bytearray())
-    if len(content) > MAX_TELEGRAM_FILE_BYTES:
-        raise ValueError("Telegram file is too large")
-    return content
+    with _TelegramFileBuffer() as output:
+        await tg_file.download_to_memory(output)
+        return output.getvalue()

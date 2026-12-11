@@ -62,6 +62,23 @@ async def test_resolve_birth_data_unknown_time_uses_local_noon():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("fragment", "city"), [("yiv", "Kyiv"), ("ark", "Kharkiv")])
+async def test_local_fragment_resolves_highest_ranked_packaged_city_without_external_geocoding(fragment, city):
+    geocoder = FakeGeocoder()
+    resolved = await resolve_birth_data(
+        BirthInput(
+            birth_date="1995-02-14",
+            time_precision=TimePrecision.UNKNOWN,
+            birth_place=fragment,
+            birth_place_country_code="UA",
+        ),
+        geocoder=geocoder,
+    )
+    assert not geocoder.called
+    assert resolved.display_place.split(",", 1)[0] == city
+
+
+@pytest.mark.asyncio
 async def test_resolve_birth_data_nominatim_fallback_resolves_timezone_from_coordinates():
     geocoder = ParisGeocoder()
     birth = BirthInput(

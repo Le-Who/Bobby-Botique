@@ -117,7 +117,7 @@ async def scenario(monkeypatch):
         return value
 
     async def save(uid, value, **kwargs):
-        return True
+        return "saved"
 
     saved = AsyncMock(side_effect=save)
     memory = MagicMock()
@@ -137,7 +137,7 @@ async def scenario(monkeypatch):
     )
     monkeypatch.setattr(ai_chat, "update_stage", AsyncMock())
     monkeypatch.setattr(ai_search, "update_stage", AsyncMock())
-    monkeypatch.setattr(ai_chat, "update_user_chat", saved)
+    monkeypatch.setattr(ai_chat, "save_chat_turn", saved)
     monkeypatch.setattr(ai_chat, "_store_memory_in_background", memory)
     monkeypatch.setattr(
         ai_chat, "_resolve_ai_request", AsyncMock(side_effect=AssertionError("legacy Gemini preflight"))
@@ -281,7 +281,7 @@ async def test_partial_chat_retry_failure_keeps_partial_then_success_replaces_on
     await s.click(failed_message)
     assert s.chat.history == [{"role": "user", "parts": [TEXT]}, {"role": "model", "parts": ["New complete answer"]}]
     assert s.memory.call_count == 1
-    assert s.saved.await_args.kwargs["rewrite_history"] is True
+    assert s.saved.await_args.kwargs["input_length"] == 0
 
 
 @pytest.mark.asyncio
@@ -412,7 +412,7 @@ async def test_reset_clears_retry_and_legacy_text_even_without_changed_generatio
     assert s.chat.history == []
     if reset == "new_topic":
         monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=s.chat))
-        monkeypatch.setattr(cb_navigation, "update_user_chat", AsyncMock(return_value=True))
+        monkeypatch.setattr(cb_navigation, "reset_active_topic", AsyncMock(return_value=True))
         monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", AsyncMock())
         monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda uid: False)
         query = SimpleNamespace(
@@ -458,13 +458,29 @@ async def test_reset_reserves_user_before_hydration_so_retry_cannot_overtake(sce
     module = (
         commands if action == "new_chat_command" else cb_branches if action.startswith("branch_") else cb_navigation
     )
-    monkeypatch.setattr(module, "get_user_chat", hydrate)
-    monkeypatch.setattr(module, "update_user_chat", AsyncMock(return_value=True))
+    if action == "branch_create":
+
+        async def fork(uid):
+            await hydrate(uid)
+            return "created"
+
+        monkeypatch.setattr(module, "fork_current_chat", fork)
+    elif action == "branch_return":
+
+        async def restore(uid):
+            await hydrate(uid)
+            return "restored"
+
+        monkeypatch.setattr(module, "return_to_main", restore)
+    else:
+
+        async def reset(uid, *, research):
+            await hydrate(uid)
+            return True
+
+        monkeypatch.setattr(module, "reset_active_topic", reset)
     monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", AsyncMock())
     monkeypatch.setattr(commands, "leave_tarot_for_chat", AsyncMock())
-    monkeypatch.setattr(cb_branches, "create_branch", AsyncMock(return_value=23))
-    monkeypatch.setattr(cb_branches, "restore_branch", AsyncMock(return_value=[]))
-    monkeypatch.setattr(cb_branches, "delete_branch", AsyncMock())
     if action == "branch_return":
         s.chat.branch_id = 23
         current_request(USER_ID).branch_id = 23
@@ -568,7 +584,7 @@ async def test_initial_cancel_after_compaction_retries_the_retained_user_once(sc
     await asyncio.wait_for(s.click(original, callback="retry_last"), 2)
     assert assembly_calls[1] == []
     assert s.chat.history == [{"role": "user", "parts": [TEXT]}, {"role": "model", "parts": ["Complete answer"]}]
-    assert s.saved.await_args.kwargs["rewrite_history"] is True
+    assert s.saved.await_args.kwargs["input_length"] == 0
     assert s.memory.call_count == 1
 
 

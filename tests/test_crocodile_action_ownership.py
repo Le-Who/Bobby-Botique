@@ -289,3 +289,32 @@ async def test_winning_reply_precedes_slow_finalization(monkeypatch, croc_store,
         finally:
             finish_finalize.set()
     assert finalized == ["won"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("croc_store", ["daily", "classic"], indirect=True)
+async def test_game_wire_recovers_from_malformed_frame_without_changing_score(croc_store):
+    async with quart_app.test_client().websocket(croc_store.path) as socket:
+        initial = json.loads(await socket.receive())
+        await socket.send("{")
+        error = json.loads(await socket.receive())
+        assert error["event"] == "error" and error["message"] == "Invalid JSON"
+        if croc_store.mode == "classic":
+            assert error["seq"] > initial["seq"] and "server_time_ms" in error
+        else:
+            assert set(error) == {"event", "message"}
+        assert not croc_store.attempts()
+        await socket.send(json.dumps({"type": "guess", "word": "stone", "pending_id": "wire-test"}))
+        result = json.loads(await socket.receive())
+        assert result["pending_id"] == "wire-test" and len(croc_store.attempts()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("croc_store", ["daily", "classic"], indirect=True)
+async def test_idle_game_socket_closes_with_normal_reason(monkeypatch, croc_store):
+    from tests.asgi_websocket import websocket_close_event
+
+    monkeypatch.setattr(Websocket, "receive", AsyncMock(side_effect=TimeoutError))
+    closed = await websocket_close_event(quart_app, croc_store.path)
+    assert (closed["code"], closed["reason"]) == (1000, "Idle timeout")
+    assert not croc_store.attempts()

@@ -100,13 +100,6 @@ async def test_daily_command_opens_personal_game_when_admin_default_differs() ->
 
 @pytest.mark.asyncio
 async def test_subscribe_from_game_entry_preserves_that_game() -> None:
-    assert "dailycroc:subscribe:2048" in [
-        button.callback_data for row in daily2048_entry_keyboard().inline_keyboard for button in row
-    ]
-    assert "dailycroc:subscribe:trivia" in [
-        button.callback_data for row in daily_trivia_keyboard(include_subscribe=True).inline_keyboard for button in row
-    ]
-
     query = SimpleNamespace(data="dailycroc:subscribe:trivia", answer=AsyncMock())
     update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=7))
     with (
@@ -119,16 +112,52 @@ async def test_subscribe_from_game_entry_preserves_that_game() -> None:
     assert "Крокодила" not in edit.await_args.args[1]
 
 
-def test_each_bot_game_entry_offers_a_change_game_button() -> None:
-    from app.handlers.daily_crocodile import daily_play_keyboard
+@pytest.mark.parametrize(
+    ("short", "username", "base", "webhook", "root"),
+    [
+        ("play", "daily_bot", "https://configured.invalid", "", "https://t.me/daily_bot/play?startapp="),
+        (" next ", "other_bot", "", "", "https://t.me/other_bot/next?startapp="),
+        (
+            "",
+            "daily_bot",
+            " https://configured.invalid/// ",
+            "https://ignored.invalid/webhook/x",
+            "https://configured.invalid",
+        ),
+        ("play", None, "", " https://hook.invalid/path/webhook/x ", "https://hook.invalid/path"),
+        ("", None, "", "", ""),
+    ],
+)
+def test_entry_buttons_preserve_url_type_order_and_game(monkeypatch, short, username, base, webhook, root) -> None:
+    from app.handlers import daily_2048 as game2048
+    from app.handlers import daily_trivia as trivia
 
-    for keyboard in (
-        daily_play_keyboard(),
-        daily2048_entry_keyboard(),
-        daily_trivia_keyboard(),
+    for module in (daily_crocodile, game2048, trivia):
+        monkeypatch.setattr(module, "settings", SimpleNamespace(MINIAPP_SHORT_NAME=short, WEBAPP_BASE_URL=base))
+    monkeypatch.setenv("WEBHOOK_URL", webhook)
+    monkeypatch.setattr("app.bot_instance.get_bot", lambda: SimpleNamespace(username=username) if username else None)
+    for build, mode, label, start, route in (
+        (daily_crocodile.daily_play_keyboard, "crocodile", "Открыть Крокодила", "daily", "/webapp/game?mode=daily"),
+        (daily2048_entry_keyboard, "2048", "Открыть 2048", "daily2048", "/webapp/daily2048"),
+        (daily_trivia_keyboard, "trivia", "🧠 Начать Викторину", "dailytrivia", "/webapp/dailytrivia"),
     ):
-        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
-        assert "dailycroc:choose" in callbacks
+        url = root + (start if root.endswith("?startapp=") else route) if root else "https://t.me"
+        play = {"text": label, "url": url}
+        choose = {"text": "Выбрать другую игру", "callback_data": "dailycroc:choose"}
+        subscribe = {"text": "Получать каждый день", "callback_data": f"dailycroc:subscribe:{mode}"}
+        for requested in (None, False, True):
+            keyboard = build() if requested is None else build(include_subscribe=requested)
+            show_subscribe = mode != "trivia" if requested is None else requested
+            assert keyboard.to_dict()["inline_keyboard"] == [[play], [choose]] + (
+                [[subscribe]] if show_subscribe else []
+            )
+        if mode == "crocodile":
+            assert daily_crocodile.daily_intro_keyboard().to_dict()["inline_keyboard"] == [
+                [play],
+                [choose],
+                [subscribe],
+                [{"text": "Не напоминать 2 недели", "callback_data": "dailycroc:snooze"}],
+            ]
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -18,17 +19,35 @@ async def test_missing_key_stops_before_generation(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", ["unauthorized", "paid_tier_required", "timeout", "http_429"])
-async def test_generation_failure_never_retries_anonymously_or_changes_request(monkeypatch, error):
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(401, "unauthorized"), (403, "unauthorized"), (402, "paid_tier_required"), (None, "timeout"), (429, "http_429")],
+)
+async def test_generation_failure_never_retries_anonymously_or_changes_request(monkeypatch, status, error):
     monkeypatch.setattr(provider_keys, "get_provider_key", AsyncMock(return_value="test-key"))
-    post = AsyncMock(return_value=pollinations.PollinationsResult(success=False, error_message=error))
-    get = AsyncMock(return_value=pollinations.PollinationsResult(success=True))
-    monkeypatch.setattr(pollinations.PollinationsProvider, "_try_post", post)
-    monkeypatch.setattr(pollinations.PollinationsProvider, "_try_get", get)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if status is None:
+            raise httpx.ReadTimeout("fixture timeout", request=request)
+        return httpx.Response(status, json={})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        pollinations.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+    )
     result = await pollinations.PollinationsProvider().generate("cat", model="qwen/qwen-image-3")
     assert result.error_message == error
-    assert post.await_args.kwargs["model"] == "qwen/qwen-image-3"
-    get.assert_not_awaited()
+    assert [(r.method, r.url.path) for r in requests] == [("POST", "/v1/images/generations")]
+    assert requests[0].headers["authorization"] == "Bearer test-key"
+    assert json.loads(requests[0].content) == {
+        "model": "qwen/qwen-image-3",
+        "prompt": "cat",
+        "response_format": "b64_json",
+        "seed": 0,
+        "size": "1024x1024",
+    }
 
 
 @pytest.mark.asyncio

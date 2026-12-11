@@ -729,7 +729,9 @@ function uid() {
 }
 
 function updateLastSeenSeq(msg) {
-  if (Number.isInteger(msg?.seq)) {
+  const spectator = !IS_DAILY && (isCreatorMode || (msg?.event === 'game_state' && msg.is_creator));
+  const guessEvent = ['spectator_result', 'spectator_win', 'spectator_game_over'].includes(msg?.event);
+  if ((!spectator || guessEvent) && Number.isInteger(msg?.seq)) {
     lastSeenSeq = Math.max(lastSeenSeq, msg.seq);
   }
   if (Array.isArray(msg?.items)) {
@@ -1026,6 +1028,7 @@ function appendSpectatorBubble(word, { status, hint, score, cached = false }) {
     `</div>`;
   chatArea.appendChild(row);
   scrollBottom();
+  return row;
 }
 
 function appendReactionBubble(emoji) {
@@ -1171,6 +1174,10 @@ function connect() {
 
 function handleMessage(msg) {
   updateLastSeenSeq(msg);
+  if ((msg.event === 'spectator_win' || msg.event === 'spectator_game_over') && Number.isInteger(msg.attempts)) {
+    attemptsUsed = msg.attempts;
+    setAttempts(attemptsUsed, maxAttempts);
+  }
   switch (msg.event) {
 
     case 'game_state': {
@@ -1212,14 +1219,18 @@ function handleMessage(msg) {
 
     case 'history_replay':
     case 'history_sync': {
+      if (isCreatorMode && !IS_DAILY && msg.event === 'history_sync') {
+        chatArea.querySelectorAll('[data-unsequenced-attempt]').forEach(row => row.remove());
+      }
       let rendered = 0;
       (msg.items || []).forEach(item => {
         const fn = isCreatorMode ? appendSpectatorBubble : appendCompletedBubble;
-        fn(item.word, {
+        const row = fn(item.word, {
           status: item.status,
           hint:   item.hint,
           score:  item.score,
         }, true);
+        if (isCreatorMode && !IS_DAILY && !Number.isInteger(item.seq)) row.dataset.unsequencedAttempt = '';
         rendered += 1;
       });
       attemptsUsed = Math.max(attemptsUsed, rendered);
@@ -1316,7 +1327,7 @@ function handleMessage(msg) {
 
     case 'spectator_win': {
       gameOver = true;
-      appendSpectatorBubble(msg.word || '?', { status: 'exact_match', score: 1.0, hint: 'Угадано! 🎉' });
+      if (!msg.attempt_shown) appendSpectatorBubble(msg.word || '?', { status: 'exact_match', score: 1.0, hint: 'Угадано! 🎉' });
       haptic?.notificationOccurred('success');
       scheduleResult(() => showOverlay({
         win: true, word: msg.word,

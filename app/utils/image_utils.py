@@ -11,6 +11,7 @@ import logging
 import math
 import multiprocessing
 import threading
+from collections.abc import Callable
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from functools import partial
@@ -34,6 +35,39 @@ class TaggedImage:
     cache_key: str | None = None
     task_type: str = "default"
     pre_compressed: bool = False
+
+
+LegacyImage = TaggedImage | bytes | bytearray | Image.Image
+
+
+def legacy_history_parts(item: dict) -> list:
+    parts = item.get("parts", [])
+    return parts if isinstance(parts, list) else ([parts] if parts is not None else [])
+
+
+async def prepare_legacy_images(history: list) -> Callable[[LegacyImage], bytes | None]:
+    """Compress images concurrently; resolve each image in encounter order, skipping failed parts."""
+    jobs = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        for part in legacy_history_parts(item):
+            if isinstance(part, TaggedImage) and not part.pre_compressed:
+                jobs.append(save_image_as_bytes(part.data, cache_key=part.cache_key, task_type=part.task_type))
+            elif isinstance(part, (bytes, bytearray, Image.Image)):
+                jobs.append(save_image_as_bytes(bytes(part) if isinstance(part, bytearray) else part))
+    results = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
+    index = 0
+
+    def resolve(part: LegacyImage) -> bytes | None:
+        nonlocal index
+        if isinstance(part, TaggedImage) and part.pre_compressed:
+            return part.data
+        result = results[index]
+        index += 1
+        return None if isinstance(result, BaseException) else result
+
+    return resolve
 
 
 _image_process_pool: concurrent.futures.ProcessPoolExecutor | None = None

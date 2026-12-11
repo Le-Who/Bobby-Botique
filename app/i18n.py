@@ -830,6 +830,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "❌ Сервис ответов временно недоступен. Пожалуйста, попробуйте позже.",
         "en": "❌ The response service is temporarily unavailable. Please try again later.",
     },
+    "error.retry_history_changed": {
+        "ru": "История уже изменилась. Повторный ответ не сохранён.",
+        "en": "The conversation has changed. The retried answer wasn't saved.",
+    },
     "error.retry_failed": {
         "ru": "❌ Произошла ошибка при повторе запроса.",
         "en": "❌ An error occurred while retrying the request.",
@@ -933,6 +937,18 @@ _STRINGS: dict[str, dict[str, str]] = {
     "menu.back_to_menu": {
         "ru": "⬅️ Меню",
         "en": "⬅️ Menu",
+    },
+    "thinking.save_unconfirmed": {
+        "ru": "Не удалось подтвердить изменение. Откройте /thinking, чтобы проверить текущий уровень.",
+        "en": "Could not confirm the change. Open /thinking to check the current level.",
+    },
+    "chat.reset_unconfirmed": {
+        "ru": "Не удалось подтвердить сброс. Проверьте текущий диалог перед повторной попыткой.",
+        "en": "Couldn't confirm the reset. Check the current conversation before trying again.",
+    },
+    "chat.save_failed": {
+        "ru": "Не удалось сохранить изменения. Попробуйте ещё раз.",
+        "en": "Could not save the change. Please try again.",
     },
     "chat.new_topic": {
         "ru": "✅ Новый чат создан. История и системная инструкция сброшены.",
@@ -1121,6 +1137,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     "help.command.compatibility": {"ru": "Проверить совместимость пары", "en": "Check partner compatibility"},
     "help.command.horoscope_settings": {"ru": "Настроить ежедневный гороскоп", "en": "Set up daily horoscopes"},
     "help.command.horoscope_stop": {"ru": "Остановить доставку гороскопа", "en": "Stop horoscope delivery"},
+    "search.unconfirmed": {
+        "ru": "Не удалось подтвердить изменение. Откройте /settings, чтобы проверить режим поиска.",
+        "en": "Could not confirm the change. Open /settings to check search mode.",
+    },
     "search.on": {
         "ru": "ВКЛЮЧЕН",
         "en": "ON",
@@ -1152,6 +1172,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     "doc.to_documents": {
         "ru": "📄 К документам",
         "en": "📄 Go to documents",
+    },
+    "doc.lookup_unavailable": {
+        "ru": "Не удалось проверить выбранный документ. Отправьте вопрос ещё раз.",
+        "en": "Couldn't check the selected document. Please send your question again.",
     },
     "doc.not_found": {
         "ru": "❌ Документ не найден.",
@@ -1432,6 +1456,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     "role.btn_retry_custom": {
         "ru": "🔄 Попробовать ещё раз",
         "en": "🔄 Try again",
+    },
+    "role.preview_unconfirmed": {
+        "ru": "Не удалось подтвердить показ карточки роли. Если она появилась, используйте её кнопки. Если нет, откройте /roles и начните заново.",
+        "en": "I couldn't confirm that the role preview was shown. If you see it, use its buttons. Otherwise, open /roles to start again.",
     },
     "role.generation_error": {
         "ru": "❌ Произошла ошибка при генерации роли.",

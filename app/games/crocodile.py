@@ -240,6 +240,7 @@ class CrocodileGame:
 
         history_item = {
             "word": word,
+            "attempts": len(self.attempts),
             "status": status_str,
             "hint": prefixed_hint,
             "score": judgement.score,

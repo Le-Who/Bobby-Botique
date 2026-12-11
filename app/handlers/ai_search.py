@@ -6,8 +6,10 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
+import asyncpg
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import BadRequest, NetworkError
 
@@ -15,6 +17,7 @@ from app.config import DEFAULT_GEMINI_MODELS, GEMINI_ECONOMY_MODEL, GEMINI_PRIMA
 from app.core.agentic import AgenticResult, AgenticSearch
 from app.core.research_budget import BudgetExhausted, ResearchBudget
 from app.database import ChatState
+from app.errors import DatabaseError
 from app.observability.events import emit
 
 _bg_tasks: set[asyncio.Task[Any]] = set()
@@ -27,7 +30,10 @@ from app.handlers.ai_core import (
 from app.metrics import metrics_collector, track_metrics
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.providers.base import is_opencode_model
+from app.repos.chat_turns import append_research_turn
 from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.repos.photo_quick_search import PhotoQuickSearchInput, get_photo_quick_search_input
+from app.repos.research_input import DirectResearchInput
 from app.response_delivery.outcomes import TelegramResponseOutcome
 from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 from app.runtime_settings.provider_routing import chat_model, quick_search_models
@@ -91,7 +97,7 @@ def _qna_reply_markup() -> InlineKeyboardMarkup:
 async def _handle_qna_search(
     placeholder_message: Message,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | PhotoQuickSearchInput,
     search_query: str | None = None,
     *,
     user_id: int,
@@ -101,12 +107,15 @@ async def _handle_qna_search(
     """Lease private query/role data through provider and Telegram delivery."""
     from app.repos.memory_consent import private_data_lease
 
+    if isinstance(chat_state, PhotoQuickSearchInput) and chat_state.owner_id != user_id:
+        return None
     known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
     expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
     if expected_epoch is None:
         return None
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
+    if not isinstance(chat_state, PhotoQuickSearchInput):
+        chat_state.memory_epoch = expected_epoch
+        chat_state._has_persisted_chat = True
     async with private_data_lease(
         user_id,
         expected_epoch,
@@ -130,7 +139,7 @@ async def _handle_qna_search(
 async def _handle_qna_search_leased_impl(
     placeholder_message: Message,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | PhotoQuickSearchInput,
     search_query: str | None = None,
     *,
     user_id: int,
@@ -249,12 +258,17 @@ async def _handle_qna_search_leased_impl(
     return None
 
 
+async def _cancel_research(placeholder_message: Message) -> None:
+    await _retire_placeholder_notice(placeholder_message)
+    await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+
+
 @track_metrics("research_search")
 async def _handle_research_agent(
     placeholder_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | DirectResearchInput,
     model_override: str | None = None,
     search_query: str | None = None,
     *,
@@ -264,14 +278,30 @@ async def _handle_research_agent(
     """Hold one exact-generation lease through research, delivery, and CAS."""
     from app.repos.memory_consent import private_data_lease
 
-    known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
+    known_epoch = (
+        chat_state.observed_epoch
+        if isinstance(chat_state, DirectResearchInput)
+        else None
+        if getattr(chat_state, "_has_persisted_chat", True) is False
+        else int(chat_state.memory_epoch)
+    )
+    if isinstance(chat_state, DirectResearchInput) and known_epoch is None:
+        expected_epoch = (
+            await ensure_chat_generation(user_id, expected_epoch=None, first_owner=chat_state.first_owner)
+            if chat_state.first_owner is not None
+            else None
+        )
+    else:
+        expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
     if expected_epoch is None:
-        await _retire_placeholder_notice(placeholder_message)
-        await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+        await _cancel_research(placeholder_message)
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
+    if isinstance(chat_state, DirectResearchInput):
+        if chat_state.observed_epoch is None:
+            chat_state = replace(chat_state, observed_epoch=expected_epoch)
+    else:
+        chat_state.memory_epoch = expected_epoch
+        chat_state._has_persisted_chat = True
 
     wants_ltm = bool(getattr(chat_state, "ltm_enabled", False))
     if wants_ltm:
@@ -302,8 +332,7 @@ async def _handle_research_agent(
         require_ltm=False,
     ) as lease_current:
         if not lease_current:
-            await _retire_placeholder_notice(placeholder_message)
-            await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
+            await _cancel_research(placeholder_message)
             return
         return await _handle_research_agent_leased_impl(
             placeholder_message,
@@ -324,7 +353,7 @@ async def _handle_research_agent_leased_impl(
     placeholder_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | DirectResearchInput,
     model_override: str | None = None,
     search_query: str | None = None,
     *,
@@ -334,6 +363,7 @@ async def _handle_research_agent_leased_impl(
     voice_delivery_bot: Bot | None = None,
 ):
     actual_search_query = search_query if search_query else user_message
+    history = chat_state.recent if isinstance(chat_state, DirectResearchInput) else chat_state.history
 
     await _retire_placeholder_notice(placeholder_message)
     await metrics_collector.record_search_query()
@@ -471,7 +501,7 @@ async def _handle_research_agent_leased_impl(
                         on_status=on_status,
                         user_id=trace_user_id,
                         chat_id=trace_chat_id,
-                        history=chat_state.history if chat_state.history else None,
+                        history=history or None,
                         thinking_level=chat_state.thinking_level,
                     )
                     final_answer = result.answer
@@ -597,6 +627,23 @@ async def _handle_research_agent_leased_impl(
             except Exception as tts_err:
                 logging.debug("Auto TTS for research skipped: %s", tts_err)
 
+        if isinstance(chat_state, DirectResearchInput):
+            try:
+                saved = await append_research_turn(
+                    user_id,
+                    chat_state,
+                    expected_epoch=_expected_epoch,
+                    question=actual_search_query,
+                    answer=final_answer,
+                )
+            except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+                logging.warning("Could not confirm private research history: %s", type(exc).__name__)
+                mark_operation_failed()
+                return
+            if saved != "saved":
+                mark_operation_failed()
+            return
+
         chat_state.history.append({"role": "user", "parts": [actual_search_query]})
         chat_state.history.append({"role": "model", "parts": [final_answer]})
         chat_state.is_deep_dive = True
@@ -627,20 +674,31 @@ async def _handle_research_agent_leased_impl(
 
 
 @track_metrics("complex_search")
-async def _handle_complex_agent_search(placeholder_message: Message, original_message: Message, search_prefix: str):
+async def _handle_complex_agent_search(
+    placeholder_message: Message, original_message: Message, search_prefix: str, *, direct_quick: bool = False
+):
     """Lease the human user's generation through vision and downstream search."""
     if original_message.from_user is None:
         await placeholder_message.edit_text("Запрос отменён: не удалось определить пользователя.")
         return
     user_id = int(original_message.from_user.id)
-    chat_state = await get_user_chat(user_id)
-    known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
-    if expected_epoch is None:
+    chat_state: ChatState | PhotoQuickSearchInput | None
+    if direct_quick and search_prefix == "?":
+        chat_state = await get_photo_quick_search_input(user_id)
+        expected_epoch = chat_state.memory_epoch if chat_state is not None else None
+    else:
+        full_state: ChatState | None = await get_user_chat(user_id)
+        expected_epoch = None
+        if full_state is not None:
+            known_epoch = full_state.memory_epoch if getattr(full_state, "_has_persisted_chat", True) else None
+            expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
+            if expected_epoch is not None:
+                full_state.memory_epoch = expected_epoch
+                full_state._has_persisted_chat = True
+        chat_state = full_state
+    if chat_state is None or expected_epoch is None:
         await placeholder_message.edit_text("Запрос отменён: настройки приватности изменились.")
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
 
     from app.repos.memory_consent import private_data_lease
 
@@ -665,7 +723,7 @@ async def _handle_complex_agent_search_leased_impl(
     placeholder_message: Message,
     original_message: Message,
     search_prefix: str,
-    chat_state: ChatState,
+    chat_state: ChatState | PhotoQuickSearchInput,
 ) -> None:
     user = original_message.from_user
     if user is None:
@@ -726,6 +784,7 @@ async def _handle_complex_agent_search_leased_impl(
             user_id=user_id,
         )
     else:
+        assert not isinstance(chat_state, PhotoQuickSearchInput)
         await _handle_research_agent(
             placeholder_message,
             user_id,

@@ -10,12 +10,10 @@ import pytest
 
 @pytest.fixture
 def voice_input(monkeypatch):
-    state = SimpleNamespace(memory_epoch=52, _has_persisted_chat=True)
-    generation = AsyncMock(return_value=52)
+    generation = AsyncMock(return_value=(52, False))
     download = AsyncMock(return_value=b"ogg")
     asr = AsyncMock(return_value=(None, "conversational", None))
-    monkeypatch.setattr("app.handlers.msg_voice.get_user_chat", AsyncMock(return_value=state))
-    monkeypatch.setattr("app.repos.chats.ensure_chat_generation", generation)
+    monkeypatch.setattr("app.repos.chats.get_voice_capture_origin", generation)
     monkeypatch.setattr("app.handlers.msg_voice.get_file_bytes", download)
     monkeypatch.setattr("app.utils.multimodal_processor.transcribe_voice", asr)
     placeholder = MagicMock(edit_text=AsyncMock())
@@ -71,7 +69,7 @@ async def test_voice_asr_runs_inside_exact_generation_lease(monkeypatch, voice_i
     await process_voice(voice_input)
     assert observed == ["enter", "asr", "exit"]
     assert active is False
-    voice_input.generation.assert_awaited_once_with(123, expected_epoch=52)
+    voice_input.generation.assert_awaited_once_with(123)
     voice_input.download.assert_awaited_once_with(voice_input.context.bot, voice_input.voice_file)
     voice_input.asr.assert_awaited_once_with(b"ogg", mime_type="audio/ogg")
 
@@ -132,3 +130,57 @@ async def test_cancelled_asr_releases_voice_lease(monkeypatch, voice_input):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert events == ["enter", "asr-cleaned", "exit"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["search", "conversational"])
+@pytest.mark.parametrize("case", ["direct", "rejected_edit", "cancelled_edit", "auto", "complex", "photo"])
+async def test_voice_ingress_selects_one_route(monkeypatch, voice_input, intent, case):
+    from contextlib import nullcontext
+
+    from app.handlers import msg_voice
+    from app.intent_router import IntentResult
+
+    p = voice_input
+    text = "Расскажи про учебный парус."
+    p.voice.duration = 2
+    p.asr.return_value = (text, intent, None)
+    direct = case in {"direct", "rejected_edit", "cancelled_edit"}
+    photo = {"bytes": b"picture"} if direct or case == "photo" else None
+    detect_photo = AsyncMock(return_value=photo)
+    lookup = AsyncMock(return_value=IntentResult("Готовая карточка", handled=direct, context_data="separate"))
+    decide = MagicMock(return_value=case != "complex")
+    monkeypatch.setattr(msg_voice, "_detect_show_and_tell", detect_photo)
+    monkeypatch.setattr("app.intent_router.try_direct_intent", lookup)
+    monkeypatch.setattr(msg_voice, "_should_auto_route", decide)
+    chat, search, confirm = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(msg_voice, "_auto_route_to_chat", chat)
+    monkeypatch.setattr(msg_voice, "_auto_route_to_search", search)
+    monkeypatch.setattr(msg_voice, "_show_confirmation_ui", confirm)
+    if case in {"rejected_edit", "cancelled_edit"}:
+        p.placeholder.edit_text.side_effect = (
+            RuntimeError("edit not confirmed") if case == "rejected_edit" else asyncio.CancelledError()
+        )
+
+    with pytest.raises(asyncio.CancelledError) if case == "cancelled_edit" else nullcontext():
+        await msg_voice._process_voice_pipeline_leased_impl(
+            p.placeholder, p.update, p.context, 123, p.voice, "ru", memory_epoch=52, ltm_epoch=52
+        )
+
+    detect_photo.assert_awaited_once_with(p.update)
+    lookup.assert_awaited_once_with(text)
+    assert sum(f.await_count for f in (chat, search, confirm)) == int(not direct)
+    if direct:
+        p.placeholder.edit_text.assert_awaited_once_with("Готовая карточка", parse_mode="Markdown")
+        decide.assert_not_called()
+        return
+    decide.assert_called_once_with(text)
+    args = (p.placeholder, text, "ru", 123, b"ogg", p.voice)
+    if case != "auto":
+        confirm.assert_awaited_once_with(
+            *args, p.context, intent=intent, attached_image=photo, memory_epoch=52, ltm_epoch=52
+        )
+    elif intent == "search":
+        search.assert_awaited_once_with(*args, p.context)
+    else:
+        chat.assert_awaited_once_with(*args, p.update.message, ltm_epoch=52)

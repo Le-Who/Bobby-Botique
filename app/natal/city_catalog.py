@@ -2,17 +2,27 @@ from __future__ import annotations
 
 import os
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from math import cos, radians
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import geonamescache
 
 from app.utils.json_compat import json
+
+NATAL_PLACE_SHORTCUTS = MappingProxyType(
+    {
+        "UA": ("Украина", ("Киев", "Львов", "Харьков")),
+        "RU": ("Россия", ("Москва", "Санкт-Петербург", "Новосибирск")),
+        "BY": ("Беларусь", ("Минск", "Гомель", "Витебск")),
+    }
+)
 
 _COUNTRY_ALIASES: dict[str, tuple[str, ...]] = {
     "AM": ("Армения", "Armenia"),
@@ -178,13 +188,22 @@ class CityRecord:
         return ", ".join(part for part in parts if part)
 
 
+type _CityIndex = dict[str, list[tuple[CityRecord, set[str]]]]
+
+
 class CityCatalog:
     def __init__(self, cities: Iterable[CityRecord], countries: Iterable[CountryRecord] = ()) -> None:
         self._cities = list(cities)
+        self._shortcut_cities: dict[str, tuple[tuple[str, CityRecord], ...]] = {}
+        self._latitude_order = (
+            sorted(range(len(self._cities)), key=lambda index: self._cities[index].latitude)
+            if all(-90 <= city.latitude <= 90 and -180 <= city.longitude <= 180 for city in self._cities)
+            else []
+        )
         self._countries = list(countries)
         self._by_id = {city.geoname_id: city for city in self._cities}
-        self._search_rows = [(city, _city_search_names(city)) for city in self._cities]
-        self._city_prefix_index = _build_prefix_index(self._search_rows)
+        self._search_rows = [(city, _city_search_names(city)) for city in self._by_id.values()]
+        self._city_prefix_index, self._city_country_rows = _build_city_indexes(self._search_rows)
         self._country_search_rows = [
             (
                 country,
@@ -197,25 +216,38 @@ class CityCatalog:
             for country in self._countries
         ]
 
+    def _fixed_city_shortcuts(self, code: str) -> tuple[tuple[str, CityRecord], ...]:
+        if code not in self._shortcut_cities:
+            self._shortcut_cities[code] = tuple(
+                (label, city)
+                for label in NATAL_PLACE_SHORTCUTS[code][1]
+                for city in self.search(label, limit=1, country_code=code)
+            )
+        return self._shortcut_cities[code]
+
     def search(self, query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:
+        """Rank exact and prefix matches first; include all substrings that can beat or tie the population cutoff."""
         normalized_query = _normalize_token(query)
         if not normalized_query:
             return []
         normalized_country = country_code.upper() if country_code else None
         scored: list[tuple[int, int, str, str, CityRecord]] = []
-        seen: set[str] = set()
-        for city, names in self.city_candidate_rows(normalized_query, country_code=normalized_country):
-            seen.add(city.geoname_id)
+        candidates = self.city_candidate_rows(normalized_query, country_code=normalized_country)
+        for city, names in candidates:
             _score_city_row(scored, normalized_query, city, names)
-        if len(scored) < max(1, limit):
-            for city, names in self._search_rows:
-                if city.geoname_id in seen:
-                    continue
-                if normalized_country and city.country_code != normalized_country:
-                    continue
-                _score_city_row(scored, normalized_query, city, names)
         scored.sort()
-        return [city for _, _, _, _, city in scored[: max(1, limit)]]
+        limit = max(1, limit)
+        if len(scored) < limit or scored[limit - 1][0] == 2:
+            floor = -scored[limit - 1][1] if len(scored) >= limit else None
+            seen = {city.geoname_id for city, _ in candidates}
+            rows = self._city_country_rows.get(normalized_country, []) if normalized_country else self._search_rows
+            for city, names in rows:
+                if floor is not None and city.population < floor:
+                    continue
+                if city.geoname_id not in seen and any(normalized_query in name for name in names):
+                    scored.append((2, -city.population, city.name, city.geoname_id, city))
+            scored.sort()
+        return [city for _, _, _, _, city in scored[:limit]]
 
     def city_candidate_rows(
         self,
@@ -249,14 +281,34 @@ class CityCatalog:
         return self._by_id.get(str(geoname_id))
 
     def nearest_timezone(self, latitude: float, longitude: float) -> str | None:
-        nearest = min(
-            self._cities,
-            key=lambda city: _distance_key(latitude, longitude, city.latitude, city.longitude),
-            default=None,
-        )
-        if nearest is None:
-            return None
-        return nearest.timezone
+        """Find the same nearest city as a full scan; break exact ties by original position."""
+        cities = self._cities
+        order = self._latitude_order
+        if not order or not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            nearest = min(
+                cities, key=lambda city: _distance_key(latitude, longitude, city.latitude, city.longitude), default=None
+            )
+            return nearest.timezone if nearest is not None else None
+
+        pivot = bisect_left(order, latitude, key=lambda index: cities[index].latitude)
+        best_index = 0
+        best_distance = _distance_key(latitude, longitude, cities[0].latitude, cities[0].longitude)
+        for offsets in (range(pivot, len(order)), range(pivot - 1, -1, -1)):
+            for offset in offsets:
+                index = order[offset]
+                city = cities[index]
+                delta = latitude - city.latitude
+                if delta * delta > best_distance:
+                    break
+                distance = _distance_key(latitude, longitude, city.latitude, city.longitude)
+                if distance < best_distance or (distance == best_distance and index < best_index):
+                    best_distance, best_index = distance, index
+        return cities[best_index].timezone
+
+
+def fixed_city_shortcuts(country_code: str) -> tuple[tuple[str, CityRecord], ...]:
+    """Reuse only shipped shortcuts from this catalog; never cache user-entered places."""
+    return _catalog()._fixed_city_shortcuts(country_code) if country_code in NATAL_PLACE_SHORTCUTS else ()
 
 
 def search_cities(query: str, limit: int = 8, country_code: str | None = None) -> list[CityRecord]:
@@ -358,11 +410,11 @@ def _score_city_row(
     best_score = _match_score(query, names)
     if best_score is None:
         return
-    primary_name = _normalize_token(city.name)
-    if query == primary_name:
-        best_score = -1
-    if city.admin1_name and query == _normalize_token(f"{city.name}, {city.admin1_name}"):
-        best_score = -2
+    if best_score == 0:
+        if city.admin1_name and query == _normalize_token(f"{city.name}, {city.admin1_name}"):
+            best_score = -2
+        elif query == _normalize_token(city.name):
+            best_score = -1
     scored.append((best_score, -city.population, city.name, city.geoname_id, city))
 
 
@@ -375,15 +427,15 @@ def _city_search_names(city: CityRecord) -> set[str]:
     return names
 
 
-def _build_prefix_index(
-    rows: list[tuple[CityRecord, set[str]]],
-) -> dict[str, list[tuple[CityRecord, set[str]]]]:
-    indexed: dict[str, list[tuple[CityRecord, set[str]]]] = {}
-    for city, names in rows:
-        keys = {token[0] for name in names for token in name.split()}
-        for key in keys:
-            indexed.setdefault(key, []).append((city, names))
-    return indexed
+def _build_city_indexes(rows: list[tuple[CityRecord, set[str]]]) -> tuple[_CityIndex, _CityIndex]:
+    by_initial: _CityIndex = {}
+    by_country: _CityIndex = {}
+    for row in rows:
+        city, names = row
+        by_country.setdefault(city.country_code, []).append(row)
+        for key in {token[0] for name in names for token in name.split()}:
+            by_initial.setdefault(key, []).append(row)
+    return by_initial, by_country
 
 
 def _normalize_token(value: str) -> str:

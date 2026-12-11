@@ -22,10 +22,10 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 10
 
 _inflight_memory_tasks: set[asyncio.Task] = set()
-_inflight_memory_tasks_by_user: dict[int, set[asyncio.Task]] = {}
+_inflight_memory_tasks_by_user: dict[int, dict[asyncio.Task, int | None]] = {}
 
 
-def register_memory_task(task: asyncio.Task, user_id: int | None = None) -> None:
+def register_memory_task(task: asyncio.Task, user_id: int | None = None, *, expected_epoch: int | None = None) -> None:
     """Register a background memory write task for shutdown draining.
 
     Called from ai_chat._store_memory_in_background() so that
@@ -34,38 +34,40 @@ def register_memory_task(task: asyncio.Task, user_id: int | None = None) -> None
     _inflight_memory_tasks.add(task)
     task.add_done_callback(_inflight_memory_tasks.discard)
     if user_id is not None:
-        user_tasks = _inflight_memory_tasks_by_user.setdefault(user_id, set())
-        user_tasks.add(task)
+        user_tasks = _inflight_memory_tasks_by_user.setdefault(user_id, {})
+        user_tasks[task] = expected_epoch
 
         def _discard_user_task(done: asyncio.Task) -> None:
             tasks = _inflight_memory_tasks_by_user.get(user_id)
             if tasks is None:
                 return
-            tasks.discard(done)
+            tasks.pop(done, None)
             if not tasks:
                 _inflight_memory_tasks_by_user.pop(user_id, None)
 
         task.add_done_callback(_discard_user_task)
 
 
-def submit_memory_task(user_id: int, factory, *, retry: int = 3) -> asyncio.Task:
+def submit_memory_task(user_id: int, factory, *, expected_epoch: int | None = None, retry: int = 3) -> asyncio.Task:
     """Submit and track a retryable LTM mutation for one user."""
     from app.utils.background_tasks import submit_retryable
 
     task = submit_retryable(factory, retry=retry)
-    register_memory_task(task, user_id)
+    register_memory_task(task, user_id, expected_epoch=expected_epoch)
     return task
 
 
-async def cancel_user_memory_tasks(user_id: int) -> int:
-    """Cancel local queued/in-flight LTM tasks before a user-wide erase.
+async def cancel_user_memory_tasks(user_id: int, *, before_epoch: int | None = None) -> int:
+    """Cancel all local writes on erasure, or only pre-barrier writes on opt-out.
 
     The durable epoch check remains authoritative across processes.  This local
     cancellation only shortens the erase window and avoids wasted API work.
     """
     current = asyncio.current_task()
     tasks = [
-        task for task in _inflight_memory_tasks_by_user.get(user_id, set()) if task is not current and not task.done()
+        task
+        for task, epoch in _inflight_memory_tasks_by_user.get(user_id, {}).items()
+        if task is not current and not task.done() and (before_epoch is None or epoch is None or epoch < before_epoch)
     ]
     if tasks:
         await _cancel_and_await(tasks)

@@ -12,8 +12,8 @@ from __future__ import annotations
 import html
 import re
 import urllib.parse
-
-_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)
+from collections.abc import Mapping
+from types import MappingProxyType
 
 _SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
 _SLUG_NORM_RE = re.compile(r"[\s_]+")
@@ -21,7 +21,6 @@ _SLUG_NORM_RE = re.compile(r"[\s_]+")
 _TOC_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _TOC_ITALIC_RE = re.compile(r"\*(.+?)\*")
 _TOC_CODE_RE = re.compile(r"`(.+?)`")
-_TOC_FENCE_STRIP_RE = re.compile(r"```.*?```", re.DOTALL)
 
 _SKIP_OPEN_RE = re.compile(r"^<(code|pre|b|strong|a)\b", re.IGNORECASE)
 _SKIP_CLOSE_RE = re.compile(r"^</(code|pre|b|strong|a)\b", re.IGNORECASE)
@@ -40,8 +39,6 @@ _BLOCK_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
 _BLOCK_HR_RE = re.compile(r"^[-*_]{3,}\s*$")
 _BLOCK_UL_RE = re.compile(r"^[-*+]\s+")
 _BLOCK_OL_RE = re.compile(r"^\d+\.\s+")
-_BLOCK_UL_STRIP_RE = re.compile(r"^[-*+]\s+")
-_BLOCK_OL_STRIP_RE = re.compile(r"^\d+\.\s+")
 _HEADING_MD_STRIP_RE = re.compile(r"\*+|_+|`+")
 
 
@@ -53,40 +50,71 @@ def _slug(text: str) -> str:
     return urllib.parse.quote(text.strip("-"), safe="")
 
 
-def extract_toc(markdown: str) -> list[dict[str, str]]:
-    """Extract a table of contents from Markdown headings.
+_SHELL_IDS_BEFORE_ARTICLE = frozenset(
+    {
+        "hljs-theme-light",
+        "hljs-theme-dark",
+        "topbar",
+        "btn-bionic",
+        "btn-tts",
+        "copy-btn",
+        "progress-bar-wrap",
+        "progress-bar",
+        "content",
+        "md-body",
+    }
+)
 
-    Returns a list of dicts: {"level": "h1"|"h2"|"h3", "text": str, "anchor": str}
-    Only extracts H1–H3 headings and skips headings inside fenced code blocks.
 
-    Args:
-        markdown: Raw markdown text.
+READER_CONTROL_IDS: Mapping[str, str] = MappingProxyType(
+    {
+        name: name
+        for name in [
+            "toast",
+            "toc-fab",
+            "toc-sheet-overlay",
+            "toc-sheet",
+            "toc-handle",
+            "toc-header",
+            "toc-list",
+            "code-modal-overlay",
+            "code-modal",
+            "code-modal-bar",
+            "code-modal-lang",
+            "code-modal-close",
+            "code-modal-code",
+        ]
+    }
+)
 
-    Returns:
-        Ordered list of TOC entries, or empty list if fewer than 2 headings found.
-    """
-    stripped = _TOC_FENCE_STRIP_RE.sub("", markdown)
 
-    entries: list[dict[str, str]] = []
-    seen_anchors: dict[str, int] = {}
+class _ReaderHeadings:
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.entries: list[dict[str, str]] = []
 
-    for match in _HEADING_RE.finditer(stripped):
-        level = len(match.group(1))
-        text = match.group(2).strip()
-        text = _TOC_BOLD_RE.sub(r"\1", text)
-        text = _TOC_ITALIC_RE.sub(r"\1", text)
-        text = _TOC_CODE_RE.sub(r"\1", text)
-        anchor = _slug(text)
-
-        if anchor in seen_anchors:
-            seen_anchors[anchor] += 1
-            anchor = f"{anchor}-{seen_anchors[anchor]}"
+    def register(self, text: str, depth: int, *, listed: bool) -> str:
+        """Natural slugs never contain ~, so generated fragments cannot displace a literal title."""
+        base = _slug(_HEADING_MD_STRIP_RE.sub("", text).strip()) or "~heading"
+        occurrence = self.counts.get(base, 0) + 1
+        self.counts[base] = occurrence
+        if occurrence == 1:
+            anchor = f"~h-{base}" if base in _SHELL_IDS_BEFORE_ARTICLE else base
         else:
-            seen_anchors[anchor] = 0
+            anchor = f"{base}~{occurrence}"
+        if listed and depth <= 3:
+            label = _TOC_BOLD_RE.sub(r"\1", text)
+            label = _TOC_ITALIC_RE.sub(r"\1", label)
+            label = _TOC_CODE_RE.sub(r"\1", label)
+            self.entries.append({"level": f"h{depth}", "text": label, "anchor": anchor})
+        return anchor
 
-        entries.append({"level": f"h{level}", "text": text, "anchor": anchor})
 
-    return entries if len(entries) >= 2 else []
+def extract_toc(markdown: str) -> list[dict[str, str]]:
+    """Return the article's H1–H3 menu when at least two headings qualify."""
+    if "#" not in markdown:
+        return []
+    return _read_article(markdown, include_body=False)[1]
 
 
 def apply_bionic_reading(html_text: str) -> str:
@@ -165,59 +193,74 @@ _HR_RE = re.compile(r"^[-*_]{3,}\s*$", re.MULTILINE)
 _HEADING_HTML_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 
 
+def render_reader_article(markdown: str) -> tuple[str, list[dict[str, str]]]:
+    """Render the body and its matching outline together in document order."""
+    body, toc, _ = _read_article(markdown, include_body=True)
+    return body, toc
+
+
+def render_reader_page_data(markdown: str) -> tuple[str, list[dict[str, str]], Mapping[str, str]]:
+    """Keep late controls at their historical IDs unless a real title already owns one."""
+    body, toc, bases = _read_article(markdown, include_body=True)
+    collisions = READER_CONTROL_IDS.keys() & bases.keys() if bases else set()
+    if collisions:
+        return body, toc, {**READER_CONTROL_IDS, **{name: f"R-{name}" for name in collisions}}
+    return body, toc, READER_CONTROL_IDS
+
+
 def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
-    """Convert Markdown to full-featured HTML for the Reader Mini App.
+    """Render the full body even if the caller omitted the optional navigation menu."""
+    return render_reader_article(markdown)[0]
 
-    This is a richer renderer than ``text_format.markdown_to_html()`` which
-    targets Telegram's restricted tag set.  For the standalone Mini App we
-    can emit ``<h1>``–``<h3>`` tags, ``<hr>``, ``<table>`` stubs, and inject
-    anchor ``id`` attributes matching the TOC entries so jump-links work.
 
-    Flow:
-        1. Extract fenced code blocks (``​```lang … ```​``) first so later
-           passes never touch code content.
-        2. Process block-level elements (headings with anchors, blockquotes,
-           HR, unordered/ordered lists).
-        3. Process inline markup on remaining text runs.
-        4. Reassemble with code block placeholders substituted back.
+def _read_article(markdown: str, *, include_body: bool) -> tuple[str, list[dict[str, str]], dict[str, int]]:
+    out: list[str] | None = [] if include_body else None
+    headings = _ReaderHeadings()
+    start = 0
+    for fence in _FENCE_RE.finditer(markdown):
+        if start < fence.start():
+            _append_reader_prose(markdown[start : fence.start()], out, headings)
+        end = markdown.find("\n", fence.end())
+        if end < 0:
+            end = len(markdown)
+        if out is not None:
+            suffix = markdown[fence.end() : end].rstrip()
+            out.append(_fence_html(fence) + html.escape(suffix, quote=False))
+        start = end + 1
+    if start < len(markdown):
+        _append_reader_prose(markdown[start:], out, headings)
+    toc = headings.entries if len(headings.entries) >= 2 else []
+    return ("\n".join(out) if out else ""), toc, headings.counts
 
-    Args:
-        markdown: Raw Markdown text from the AI.
-        toc: TOC entries produced by :func:`extract_toc` (used to attach
-             ``id`` attributes to heading tags for in-page navigation).
 
-    Returns:
-        Rendered HTML string safe for injection via ``innerHTML``.
-    """
+def _fence_html(m: re.Match[str]) -> str:
+    lang = m.group(1).strip() or "plaintext"
+    code = html.escape(m.group(2))
+    lang_display = html.escape(lang)
+    return (
+        f'<div class="code-block" data-lang="{lang_display}">'
+        f'<div class="code-header">'
+        f'<span class="code-lang">{lang_display}</span>'
+        f'<div class="code-actions">'
+        f'<button class="code-action" onclick="expandCode(this)" title="Развернуть">⛶</button>'
+        f'<button class="code-action" onclick="downloadCode(this)" data-lang="{lang_display}">↓</button>'
+        f'<button class="code-action" onclick="copyCode(this)">Копия</button>'
+        f"</div></div>"
+        f'<pre><code class="language-{lang_display}" data-code="{code}">'
+        f"{code}"
+        f"</code></pre>"
+        f"</div>"
+    )
 
-    placeholders: list[str] = []
 
-    def _replace_fence(m: re.Match) -> str:  # type: ignore[type-arg]
-        lang = m.group(1).strip() or "plaintext"
-        code = html.escape(m.group(2))
-        lang_display = html.escape(lang)
-        rendered = (
-            f'<div class="code-block" data-lang="{lang_display}">'
-            f'<div class="code-header">'
-            f'<span class="code-lang">{lang_display}</span>'
-            f'<div class="code-actions">'
-            f'<button class="code-action" onclick="expandCode(this)" title="Развернуть">⛶</button>'
-            f'<button class="code-action" onclick="downloadCode(this)" data-lang="{lang_display}">↓</button>'
-            f'<button class="code-action" onclick="copyCode(this)">Копия</button>'
-            f"</div></div>"
-            f'<pre><code class="language-{lang_display}" data-code="{html.escape(m.group(2))}">'
-            f"{code}"
-            f"</code></pre>"
-            f"</div>"
-        )
-        idx = len(placeholders)
-        placeholders.append(rendered)
-        return f"\x00CODE{idx}\x00"
-
-    text = _FENCE_RE.sub(_replace_fence, markdown)
-
+def _append_reader_prose(text: str, out_lines: list[str] | None, headings: _ReaderHeadings) -> None:
+    if out_lines is None:
+        if "#" in text:
+            for raw in text.split("\n"):
+                if "#" in raw and (heading := _BLOCK_HEADING_RE.match(raw.strip())):
+                    headings.register(heading[2].strip(), len(heading[1]), listed=raw.startswith("#"))
+        return
     lines = text.split("\n")
-    out_lines: list[str] = []
     i = 0
     para_buf: list[str] = []
 
@@ -236,11 +279,9 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
         if h_match:
             _flush_para()
             level = len(h_match.group(1))
-            level = min(level, 3)
-            tag = f"h{level}"
+            tag = f"h{min(level, 3)}"
             heading_text = h_match.group(2).strip()
-            heading_text_clean = _HEADING_MD_STRIP_RE.sub("", heading_text).strip()
-            anchor = _slug(heading_text_clean)
+            anchor = headings.register(heading_text, level, listed=raw.startswith("#"))
             id_attr = f' id="{html.escape(anchor)}"'
             display = _inline_markup(html.escape(heading_text))
             out_lines.append(f"<{tag}{id_attr}>{display}</{tag}>")
@@ -265,24 +306,20 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
             out_lines.append(f"<blockquote>{bq_html}</blockquote>")
             continue
 
-        if _BLOCK_UL_RE.match(stripped):
+        item = _BLOCK_UL_RE.match(stripped) or _BLOCK_OL_RE.match(stripped)
+        if item:
             _flush_para()
+            pattern = item.re
+            tag = "ul" if pattern is _BLOCK_UL_RE else "ol"
             items: list[str] = []
-            while i < len(lines) and _BLOCK_UL_RE.match(lines[i].strip()):
-                item_text = _BLOCK_UL_STRIP_RE.sub("", lines[i].strip(), count=1)
-                items.append(f"<li>{_inline_markup(html.escape(item_text))}</li>")
+            while item:
+                items.append(f"<li>{_inline_markup(html.escape(stripped[item.end() :]))}</li>")
                 i += 1
-            out_lines.append("<ul>" + "".join(items) + "</ul>")
-            continue
-
-        if _BLOCK_OL_RE.match(stripped):
-            _flush_para()
-            items = []
-            while i < len(lines) and _BLOCK_OL_RE.match(lines[i].strip()):
-                item_text = _BLOCK_OL_STRIP_RE.sub("", lines[i].strip(), count=1)
-                items.append(f"<li>{_inline_markup(html.escape(item_text))}</li>")
-                i += 1
-            out_lines.append("<ol>" + "".join(items) + "</ol>")
+                if i == len(lines):
+                    break
+                stripped = lines[i].strip()
+                item = pattern.match(stripped)
+            out_lines.append(f"<{tag}>" + "".join(items) + f"</{tag}>")
             continue
 
         if not stripped:
@@ -290,37 +327,26 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
             i += 1
             continue
 
-        if "\x00CODE" in stripped:
-            _flush_para()
-            out_lines.append(stripped)
-            i += 1
-            continue
-
-        if stripped:
-            para_buf.append(stripped)
+        para_buf.append(stripped)
         i += 1
 
     _flush_para()
 
-    result = "\n".join(out_lines)
-    for idx, rendered in enumerate(placeholders):
-        result = result.replace(f"\x00CODE{idx}\x00", rendered)
-
-    return result
-
 
 def _inline_markup(text: str) -> str:
-    """Apply inline Markdown markup to an already-HTML-escaped string.
-
-    ⚡ Perf: all regex patterns pre-compiled at module level to avoid
-    6× re._cache lookups per call (this fires per paragraph/list item).
-    """
-    text = _INLINE_CODE_SUB_RE.sub(lambda m: f"<code>{m.group(1)}</code>", text)
-    text = _INLINE_BOLD_SUB_RE.sub(r"<b>\1</b>", text)
-    text = _INLINE_ITALIC_STAR_RE.sub(r"<i>\1</i>", text)
-    text = _INLINE_ITALIC_UNDER_RE.sub(r"<i>\1</i>", text)
-    text = _INLINE_STRIKE_RE.sub(r"<s>\1</s>", text)
-    text = _INLINE_LINK_RE.sub(_render_link, text)
+    """Format escaped prose, skipping only patterns whose required literal is absent."""
+    if "`" in text:
+        text = _INLINE_CODE_SUB_RE.sub(lambda m: f"<code>{m.group(1)}</code>", text)
+    if "**" in text:
+        text = _INLINE_BOLD_SUB_RE.sub(r"<b>\1</b>", text)
+    if "*" in text:
+        text = _INLINE_ITALIC_STAR_RE.sub(r"<i>\1</i>", text)
+    if "_" in text:
+        text = _INLINE_ITALIC_UNDER_RE.sub(r"<i>\1</i>", text)
+    if "~~" in text:
+        text = _INLINE_STRIKE_RE.sub(r"<s>\1</s>", text)
+    if "](" in text:
+        text = _INLINE_LINK_RE.sub(_render_link, text)
     return text
 
 

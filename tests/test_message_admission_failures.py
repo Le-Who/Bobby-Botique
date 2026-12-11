@@ -118,8 +118,8 @@ async def admission(monkeypatch):
         owner = asyncio.create_task(messages.handle_request(item, context))
         owners.append(owner)
         if kind in {"text", "draw"}:
-            await checkpoint_until(lambda: uid in debounce._debounce_slots, owner)
-            debounce._debounce_slots[uid].ready_event.set()
+            await checkpoint_until(lambda: (uid, uid, None) in debounce._debounce_slots, owner)
+            debounce._debounce_slots[uid, uid, None].ready_event.set()
         return owner
 
     try:
@@ -173,7 +173,7 @@ async def test_failed_placeholder_releases_reservation_and_next_request_runs(adm
     assert not state.get_user_lock(admission.uid).locked()
     assert admission.uid not in state._ACTIVE_TASKS
     assert not heartbeat._HEARTBEAT_EVENTS
-    assert not debounce.has_open_slot(admission.uid)
+    assert (admission.uid, admission.uid, None) not in debounce._debounce_slots
     assert not state.get_user_state(admission.uid).is_processing, "failed admission must release its busy reservation"
 
     placeholder = SimpleNamespace(message_id=202, edit_text=AsyncMock(), delete=AsyncMock())

@@ -1129,10 +1129,14 @@ def _word_rarity_band(word: str) -> str:
     return "rare" if score >= 9 else "common"
 
 
+def _word_lemma(word: str) -> str:
+    return _normalise_word_diversity_key(word) or _normalise_word_pick_key(word)
+
+
 def describe_word_bank_entry(word: str, *, topic_id: str = "") -> dict[str, str]:
     return {
         "word": word,
-        "normalized_lemma": _normalise_word_diversity_key(word) or _normalise_word_pick_key(word),
+        "normalized_lemma": _word_lemma(word),
         "difficulty_band": _word_difficulty_band(word),
         "rarity_band": _word_rarity_band(word),
         "source_topic_id": topic_id,
@@ -1143,24 +1147,21 @@ def _filter_words_by_difficulty(words: list[str], *, topic_id: str, preferred_di
     if preferred_difficulty not in {"easy", "hard"}:
         return list(words)
 
-    scored = [(word, describe_word_bank_entry(word, topic_id=topic_id)) for word in words]
     if preferred_difficulty == "easy":
-        filtered = [
-            word for word, meta in scored if meta["difficulty_band"] == "easy" and meta["rarity_band"] == "common"
-        ]
+        filtered = [w for w in words if _word_difficulty_band(w) == "easy" and _word_rarity_band(w) == "common"]
+        if not filtered:
+            filtered = [w for w in words if _word_difficulty_band(w) in ("easy", "medium")]
         if filtered:
             return filtered
-        filtered = [word for word, meta in scored if meta["difficulty_band"] in ("easy", "medium")]
+        pool = [w for w in words if _word_difficulty_band(w) != "hard"] or words
+    else:
+        filtered = [w for w in words if _word_difficulty_band(w) == "hard" or _word_rarity_band(w) == "rare"]
         if filtered:
             return filtered
-        non_hard = [word for word, meta in scored if meta["difficulty_band"] != "hard"]
-        pool = non_hard or words
-        return sorted(pool, key=lambda item: (len(item.replace(" ", "")), item))[: max(1, len(pool) // 2)]
-
-    filtered = [word for word, meta in scored if meta["difficulty_band"] == "hard" or meta["rarity_band"] == "rare"]
-    if filtered:
-        return filtered
-    return sorted(words, key=lambda item: (len(item.replace(" ", "")), item), reverse=True)[: max(1, len(words) // 2)]
+        pool = words
+    return sorted(pool, key=lambda word: (len(word.replace(" ", "")), word), reverse=preferred_difficulty == "hard")[
+        : max(1, len(pool) // 2)
+    ]
 
 
 def _pick_rotating_word(topic_id: str, words: list[str], used: set[str] | None = None) -> str:
@@ -1178,40 +1179,17 @@ def _pick_rotating_word(topic_id: str, words: list[str], used: set[str] | None =
 
     _, order, cursor = existing
     order_len = len(order)
-    available_keys = {
-        describe_word_bank_entry(word, topic_id=topic_id)["normalized_lemma"] or _normalise_word_pick_key(word)
-        for word in words
-    }
+    available_keys = {_word_lemma(word) for word in words}
     if used:
-        available_keys -= {
-            describe_word_bank_entry(word, topic_id=topic_id)["normalized_lemma"] or _normalise_word_pick_key(word)
-            for word in used
-        }
+        available_keys = available_keys.difference(map(_word_lemma, used)) or available_keys
 
-    if not available_keys:
-        available_keys = {
-            describe_word_bank_entry(word, topic_id=topic_id)["normalized_lemma"] or _normalise_word_pick_key(word)
-            for word in words
-        }
-
-    chosen = order[cursor % order_len]
-    chosen_key = describe_word_bank_entry(chosen, topic_id=topic_id)["normalized_lemma"] or _normalise_word_pick_key(
-        chosen
-    )
-    if chosen_key not in available_keys:
-        for step in range(order_len):
-            candidate = order[(cursor + step) % order_len]
-            candidate_key = describe_word_bank_entry(candidate, topic_id=topic_id)[
-                "normalized_lemma"
-            ] or _normalise_word_pick_key(candidate)
-            if candidate_key in available_keys:
-                chosen = candidate
-                cursor += step
-                break
-
-    next_cursor = (cursor + 1) % order_len
-    _TOPIC_ROTATION[topic_id] = (bank_hash, order, next_cursor)
-    return chosen
+    for step in range(order_len):
+        index = (cursor + step) % order_len
+        if _word_lemma(order[index]) in available_keys:
+            cursor = index
+            break
+    _TOPIC_ROTATION[topic_id] = (bank_hash, order, (cursor + 1) % order_len)
+    return order[cursor % order_len]
 
 
 def _normalise_generated_words(words: list[object]) -> list[str]:
@@ -1398,8 +1376,8 @@ async def clear_generated_category(
     *,
     lang: str = "ru",
     topic_id: str | None = None,
-) -> None:
-    """Clear cached AI-generated words for a category from Memory & Persistent Cache."""
+) -> bool:
+    """Clear the generated bank for the active settings and report the storage acknowledgement."""
     from app.games.judgement_cache import clear_cached_generated_words
 
     category_norm = category.strip()
@@ -1414,7 +1392,7 @@ async def clear_generated_category(
 
     _GENERATED_CACHE.pop(cache_key, None)
 
-    await clear_cached_generated_words(lang, category_norm, topic_id=topic_id_norm)
+    return await clear_cached_generated_words(lang, category_norm, topic_id=topic_id_norm)
 
 
 register_controlled_text(

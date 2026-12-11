@@ -290,3 +290,45 @@ async def test_default_delayed_status_keeps_cancel_generation_action():
 
     actions = session.status_calls[0][1]
     assert actions.inline_keyboard[0][0].callback_data == "cancel_generation"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admission_uncertain", [None, False, True])
+async def test_terminal_notices_keep_the_same_owner_actions_and_receipt_in_both_delivery_modes(admission_uncertain):
+    from app.response_delivery.delivery import (
+        DeferredGeneration,
+        GenerationFailure,
+        TelegramResponseDelivery,
+        TelegramTarget,
+    )
+
+    failure_actions = InlineKeyboardMarkup([[InlineKeyboardButton("Повторить", callback_data="retry")]])
+    if admission_uncertain is None:
+        direct = GenerationFailure(ErrorCode.TIMEOUT)
+        event = StreamFailed(
+            ErrorCode.TIMEOUT,
+            FailurePhase.BEFORE_TEXT,
+            RetryDisposition.DO_NOT_RETRY,
+            KeyDisposition.UNCHANGED,
+            "upstream",
+        )
+    else:
+        direct = DeferredGeneration("task-held", admission_uncertain)
+        event = StreamDeferred("task-held", admission_uncertain)
+
+    router = FakeRouter([event])
+    delivery = TelegramResponseDelivery(router)
+    bot = MagicMock()
+    bot.send_message = AsyncMock(return_value=TelegramMessageRef(chat_id=10, message_id=91))
+    target = TelegramTarget(bot=bot, chat_id=10)
+    presentation = FixedPresentation(failure_actions=failure_actions)
+
+    first = await delivery.deliver(target, direct, presentation=presentation)
+    second = await delivery.stream(target, _request(), presentation=presentation)
+
+    assert router.closed and first == second
+    assert first.receipt.final_message == TelegramMessageRef(chat_id=10, message_id=91)
+    assert first.content_text == ""
+    calls = [call.kwargs for call in bot.send_message.await_args_list]
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert calls[0]["chat_id"] == 10 and calls[0]["reply_markup"] == (None if admission_uncertain else failure_actions)

@@ -27,10 +27,16 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
+    if (['setup_backoff', 'go_away', 'meter_recovery'].includes(payload.scenario) || payload.scenario.startsWith('cancel_')) {
+      await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    }
     await page.addInitScript(({ scenario }) => {
-      window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0 };
+      if (scenario === 'setup_backoff' || scenario === 'meter_recovery') Math.random = () => 0.25;
+      window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0, meterReads: 0 };
       if (scenario === 'manual_stop') localStorage.setItem('liveTurnMode', 'manual');
       if (scenario === 'rejected_resume') sessionStorage.setItem('liveResumptionToken', 'expired-handle');
+      if (scenario.startsWith('cancel_first_')) sessionStorage.setItem('liveResumptionToken', 'kept-handle');
       window.pendingPermissions = [];
       window.pendingModules = [];
       class Socket {
@@ -78,7 +84,11 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
           } };
         }
         createMediaStreamSource() { return node(); }
-        createAnalyser() { return { ...node(), frequencyBinCount: 128, getByteFrequencyData() {} }; }
+        createAnalyser() {
+          return { ...node(), frequencyBinCount: 128, getByteFrequencyData(bins) {
+            if (scenario === 'meter_recovery') { bins.fill(128); metrics.meterReads++; }
+          } };
+        }
         createGain() { return { ...node(), gain: { value: 1 } }; }
         close() { this.closeCount++; return Promise.resolve(); }
       };
@@ -110,6 +120,214 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       releaseSettings();
     }
     await page.locator(`[data-live-connection-mode="${initialConnectionMode}"].active`).waitFor({ state: 'attached' });
+    if (payload.scenario === 'go_away') {
+      await page.locator('#mic-btn').press('Enter');
+      const count = () => page.evaluate(() => metrics.sockets.length);
+      for (const [seconds, delay] of [[0, 1000], [0.25, 1000], [12.5, 7500], [60, 55000], [null, 55000], [undefined, 55000], ['invalid', 55000]]) {
+        const before = await count();
+        await page.evaluate(value => {
+          const socket = metrics.sockets.at(-1);
+          socket.receive({ type: 'connected' });
+          socket.receive({ type: 'resumption_token', token: 'test-go-away-handle' });
+          socket.receive(value === undefined ? { type: 'go_away' } : { type: 'go_away', time_left_seconds: value });
+        }, seconds);
+        await page.clock.fastForward(delay - 1);
+        assert.equal(await count(), before);
+        await page.clock.fastForward(1);
+        assert.equal(await count(), before + 1);
+        assert.equal(await page.evaluate(() => new URL(metrics.sockets.at(-1).url).searchParams.get('resumptionToken')), 'test-go-away-handle');
+      }
+      await page.evaluate(() => metrics.sockets.at(-1).receive({ type: 'go_away', time_left_seconds: 0 }));
+      await page.locator('#end-btn').press('Enter');
+      const ended = await count();
+      await page.clock.fastForward(60000);
+      assert.equal(await count(), ended);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'meter_recovery') {
+      const mic = page.locator('#mic-btn');
+      const emit = message => page.evaluate(value => metrics.sockets.at(-1).receive(value), message);
+      const frames = async expected => {
+        await page.evaluate(() => {
+          window.frameSamples = [];
+          function sample() {
+            frameSamples.push(metrics.meterReads);
+            if (frameSamples.length < 5) requestAnimationFrame(sample);
+          }
+          requestAnimationFrame(sample);
+        });
+        await page.clock.runFor(100);
+        const result = await page.evaluate(() => {
+          const canvas = document.getElementById('visualizer');
+          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          return { counts: frameSamples.slice(1).map((value, i) => value - frameSamples[i]),
+            visible: pixels.some((value, i) => i % 4 === 3 && value > 0) };
+        });
+        assert.deepEqual(result, { counts: Array(4).fill(expected), visible: expected === 1 });
+      };
+      await mic.press('Enter');
+      await emit({ type: 'connected' });
+      await frames(1);
+      await page.evaluate(() => metrics.sockets.at(-1).close());
+      await page.clock.runFor(625);
+      assert.equal(await page.evaluate(() => metrics.sockets.length), 2);
+      await frames(0);
+      await emit({ type: 'connected' });
+      await frames(1);
+      await emit({ type: 'connected' });
+      await frames(1);
+      await emit({ type: 'go_away', time_left_seconds: 0 });
+      await page.clock.runFor(1000);
+      assert.equal(await page.evaluate(() => metrics.sockets.length), 3);
+      await frames(1);
+      await emit({ type: 'connected' });
+      await frames(1);
+      assert.deepEqual(await page.evaluate(() => [metrics.permissionCalls, metrics.worklets.length]), [1, 1]);
+      await mic.press('Enter');
+      await frames(0);
+      await page.locator('#end-btn').press('Enter');
+      await frames(0);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'setup_backoff') {
+      const count = () => page.evaluate(() => metrics.sockets.length);
+      const failedSetup = () => page.evaluate(() => {
+        const socket = metrics.sockets.at(-1);
+        socket.receive({ type: 'error', reason: 'connect_failed', message: 'Provider setup failed' });
+        socket.close();
+      });
+      const retry = async delay => {
+        const before = await count();
+        await page.clock.runFor(delay - 1);
+        assert.equal(await count(), before, 'socket reopened before the retry deadline');
+        await page.clock.runFor(1);
+        assert.equal(await count(), before + 1, 'no new socket at the deadline');
+      };
+      await page.locator('#mic-btn').press('Enter');
+      for (const delay of [625, 1125, 2125, 4125, 8125, 8125]) {
+        await failedSetup();
+        await retry(delay);
+      }
+      await page.evaluate(() => {
+        const ready = metrics.sockets.at(-1);
+        ready.receive({ type: 'connected' });
+        ready.close();
+      });
+      await retry(625);
+      await failedSetup();
+      await retry(1125);
+
+      await page.evaluate(() => metrics.sockets.at(-1).receive({
+        type: 'fatal', reason: 'model_unavailable', message: 'Unavailable'
+      }));
+      const terminal = await count();
+      await page.clock.runFor(20000);
+      assert.equal(await count(), terminal, 'terminal error must not retry');
+      await page.locator('#mic-btn').press('Enter');
+      await failedSetup();
+      await retry(625);
+      await failedSetup();
+      await page.locator('#end-btn').press('Enter');
+      const ended = await count();
+      await page.clock.runFor(20000);
+      assert.equal(await count(), ended, 'ending the call must cancel pending recovery');
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'end_transcript') {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const rows = page.locator('#transcript-area p');
+      const receive = (input, output, first) => page.evaluate(({input, output, first}) => {
+        const socket = metrics.sockets.at(-1);
+        if (first) socket.receive({ type: 'connected' });
+        socket.receive({ type: 'input_transcript', text: input, finished: false });
+        socket.receive({ type: 'output_transcript', text: output });
+      }, {input, output, first});
+      const oldRows = ['Вы: Первый вопрос', 'AI: Первый ответ'];
+      await mic.press('Enter');
+      await receive('Первый вопрос', 'Первый ответ', true);
+      await page.waitForFunction(() => recording);
+      assert.deepEqual(await rows.allTextContents(), oldRows);
+      await page.evaluate(() => {
+        const s = metrics.sockets[0], onclose = s.onclose;
+        s.onclose = event => { window.deliverOldClose = () => onclose(event); };
+      });
+      await end.press('Enter');
+      assert.deepEqual(await rows.allTextContents(), oldRows);
+      await mic.press('Enter');
+      await receive('Новый', 'Начало', true);
+      await page.evaluate(() => window.deliverOldClose());
+      await receive('Новый вопрос', 'Начало ответа', false);
+      assert.deepEqual(await rows.allTextContents(), [...oldRows, 'Вы: Новый вопрос', 'AI: Начало ответа']);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'cancel_transcript') {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const rows = page.locator('#transcript-area .t-ai');
+      const deliver = text => page.evaluate(text => {
+        const socket = metrics.sockets.at(-1);
+        socket.receive({ type: 'connected' });
+        socket.receive({ type: 'output_transcript', text });
+      }, text);
+      await mic.press('Enter');
+      await deliver('Прежний ответ');
+      await page.waitForFunction(() => recording);
+      assert.deepEqual(await rows.allTextContents(), ['AI: Прежний ответ']);
+      await page.evaluate(() => {
+        const first = metrics.sockets[0], onclose = first.onclose;
+        first.onclose = event => queueMicrotask(() => onclose(event));
+      });
+      await end.press('Enter');
+      await mic.press('Enter');
+      assert.equal(await mic.getAttribute('aria-label'), 'Отменить подключение микрофона');
+      await mic.press('Enter');
+      await mic.press('Enter');
+      await deliver('Новый ответ');
+      assert.deepEqual(await rows.allTextContents(), ['AI: Прежний ответ', 'AI: Новый ответ']);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario.startsWith('cancel_first_')) {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const counts = () => page.evaluate(() => [metrics.sockets.length, metrics.permissionCalls]);
+      await mic.press('Enter');
+      if (payload.scenario === 'cancel_first_backoff') {
+        await page.evaluate(() => metrics.sockets[0].close());
+      } else if (payload.scenario === 'cancel_first_restart') {
+        await page.evaluate(() => {
+          metrics.sockets[0].close = function() { this.readyState = 2; this.closeCount++; };
+        });
+      }
+      assert.equal(await mic.getAttribute('aria-label'), 'Отменить подключение микрофона');
+      await mic.press('Enter');
+      if (payload.scenario !== 'cancel_first_restart') {
+        await page.clock.runFor(20000);
+        assert.deepEqual(await counts(), [1, 0], 'cancelled session reopened without a new user action');
+      }
+      assert.equal(await mic.getAttribute('aria-label'), 'Начать запись');
+      assert(await end.isDisabled());
+      assert(!(await state()).status.includes('Восстанавливаем'));
+      await mic.press('Enter');
+      if (payload.scenario === 'cancel_first_restart') {
+        await page.evaluate(() => {
+          const old = metrics.sockets[0];
+          old.receive({ type: 'connected' });
+          old.onclose({ code: 1000 });
+        });
+      }
+      assert.deepEqual(await counts(), [2, 0]);
+      assert.equal(await page.evaluate(() => new URL(metrics.sockets[1].url).searchParams.get('resumptionToken')), 'kept-handle');
+      await page.evaluate(() => metrics.sockets[1].receive({ type: 'connected' }));
+      await page.waitForFunction(() => document.getElementById('mic-btn').classList.contains('recording'));
+      if (payload.scenario === 'cancel_first_restart') await page.clock.runFor(1001);
+      assert.deepEqual(await counts(), [2, 1], 'the intentional new session must remain the only active owner');
+      await end.press('Enter');
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (payload.scenario === 'rejected_resume') {
       await page.locator('#mic-btn').click();
       const attempts = await page.evaluate(() => {
@@ -136,6 +354,32 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       assert.deepEqual(value.stops, payload.scenario === 'permission_denied' ? [] : [1]);
       assert.deepEqual(value.closes, payload.scenario === 'worklet_failure' ? [1] : []);
       assert.deepEqual(value.events, []);
+    } else if (payload.scenario.startsWith('pcm_wire_')) {
+      await page.waitForFunction(() => recording);
+      const mode = payload.scenario.slice('pcm_wire_'.length);
+      const result = await page.evaluate(mode => {
+        const send = data => metrics.worklets.at(-1).port.onmessage({ data });
+        const sock = metrics.sockets.at(-1);
+        const original = Uint8Array.prototype.toBase64;
+        const native = original || function() { return btoa(String.fromCharCode(...this)); };
+        let calls = 0;
+        try {
+          Uint8Array.prototype.toBase64 = mode === 'missing' ? undefined : function() {
+            calls++;
+            if (mode === 'failed') throw Error('codec unavailable');
+            return native.call(this);
+          };
+          send(Uint8Array.of(13, 251, 255, 25).subarray(1, 3));
+          send(new ArrayBuffer(0));
+          send(Uint8Array.of(255).buffer);
+          return { calls, frames: sock.sent };
+        } finally { Uint8Array.prototype.toBase64 = original; }
+      }, mode);
+      assert.equal(result.calls, { native: 3, missing: 0, failed: 1 }[mode]);
+      assert.deepEqual(result.frames, ['+/8=', '', '/w=='].map(data => ({
+        type: 'realtime_input', mime_type: 'audio/pcm;rate=16000', data,
+      })));
+      await page.locator('#mic-btn').click();
     } else if (payload.scenario === 'automatic_turns') {
       await page.waitForFunction(() => document.getElementById('mic-btn').classList.contains('recording'));
       const result = await page.evaluate(() => {

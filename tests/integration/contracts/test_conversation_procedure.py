@@ -50,3 +50,48 @@ async def test_export_procedure_cannot_append_to_another_users_conversation(db_c
 
     assert await conversations.get_conversation_messages(conversation_id, test_user_id) == []
     assert await conversations.get_conversation_messages(conversation_id, other_user_id) is None
+
+
+async def test_independent_snapshot_does_not_join_or_commit_the_callers_transaction(db_conn_with_user, test_user_id):
+    actor = db_conn_with_user
+    await actor.execute("INSERT INTO chats(user_id) VALUES($1)", test_user_id)
+    await actor.execute(
+        "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','committed')", test_user_id
+    )
+    await actor.execute(
+        """ALTER TABLE conversations ADD CHECK (current_setting('transaction_isolation') = 'repeatable read')"""
+    )
+
+    tx = actor.transaction(isolation="read_committed")
+    await tx.start()
+    try:
+        assert await actor.fetchval("SHOW transaction_isolation") == "read committed"
+        await actor.execute(
+            "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'model','not committed')", test_user_id
+        )
+        saved = await conversations.save_conversation(test_user_id, None)
+        assert saved is not None
+        assert (
+            await actor.fetchval("SELECT title FROM conversations WHERE id=$1 AND user_id=$2", saved, test_user_id)
+            == "committed"
+        )
+    finally:
+        await tx.rollback()
+    assert [row["content"] for row in await conversations.get_conversation_messages(saved, test_user_id)] == [
+        "committed"
+    ]
+    assert await actor.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", test_user_id) == 1
+
+
+async def test_failed_copy_rolls_back_header_and_turns_without_erasing_sources(db_conn_with_user, test_user_id):
+    db = db_conn_with_user
+    await db.execute("INSERT INTO chats(user_id) VALUES($1)", test_user_id)
+    await db.execute(
+        "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','visible'),($1,'model','reject copy')",
+        test_user_id,
+    )
+    await db.execute("ALTER TABLE conversation_messages ADD CHECK (content <> 'reject copy')")
+    assert await conversations.save_conversation(test_user_id, "cannot copy") is None
+    assert await db.fetchval("SELECT count(*) FROM conversations WHERE user_id=$1", test_user_id) == 0
+    assert await db.fetchval("SELECT count(*) FROM conversation_messages WHERE owner_user_id=$1", test_user_id) == 0
+    assert await db.fetchval("SELECT count(*) FROM active_chat_messages WHERE user_id=$1", test_user_id) == 2

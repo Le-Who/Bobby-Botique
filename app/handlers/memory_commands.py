@@ -10,6 +10,7 @@ import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
+from app.errors import DatabaseConnectionError
 from app.handlers.callback_input import is_inaccessible_message
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
@@ -42,21 +43,25 @@ async def _send_memory_page(target, user_id: int, page: int = 0) -> None:
 
     page = max(0, page)
     offset = page * MEMORIES_PER_PAGE
-    memories, stats = await asyncio.gather(
-        list_memories(user_id, offset=offset, limit=MEMORIES_PER_PAGE), get_memory_stats(user_id)
-    )
-    total = stats.get("total_memories", 0) if stats else 0
-    total_pages = max(1, (total + MEMORIES_PER_PAGE - 1) // MEMORIES_PER_PAGE)
-
-    clamped_page = min(page, total_pages - 1)
-    if clamped_page != page:
-        page = clamped_page
-        offset = page * MEMORIES_PER_PAGE
-        memories = await list_memories(
-            user_id,
-            offset=offset,
-            limit=MEMORIES_PER_PAGE,
+    try:
+        memories, stats = await asyncio.gather(
+            list_memories(user_id, offset=offset, limit=MEMORIES_PER_PAGE), get_memory_stats(user_id)
         )
+        total = stats.get("total_memories", 0) if stats else 0
+        total_pages = max(1, (total + MEMORIES_PER_PAGE - 1) // MEMORIES_PER_PAGE)
+
+        clamped_page = min(page, total_pages - 1)
+        if clamped_page != page:
+            page = clamped_page
+            offset = page * MEMORIES_PER_PAGE
+            memories = await list_memories(
+                user_id,
+                offset=offset,
+                limit=MEMORIES_PER_PAGE,
+            )
+    except DatabaseConnectionError:
+        await target.reply_text("Не удалось загрузить воспоминания. Попробуйте ещё раз.")
+        return
 
     if not memories and page == 0:
         empty_text = "📭 У вас больше нет сохранённых воспоминаний."

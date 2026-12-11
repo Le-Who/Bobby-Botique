@@ -85,6 +85,7 @@ EXPECTED_TABLES = frozenset(
 )
 
 EXPECTED_COLUMNS = {
+    "conversations": frozenset({"role_snapshot"}),
     "broadcast_batches": frozenset({"batch_id", "operation_id", "task_id", "mode", "state", "unknown_delivery"}),
     "broadcast_recipients": frozenset({"batch_id", "recipient_id", "privacy_epoch", "state", "owner_token"}),
     "broadcast_delivery_attempts": frozenset({"attempt_id", "batch_id", "operation_id", "outcome", "message_id"}),
@@ -108,6 +109,7 @@ EXPECTED_COLUMNS = {
         {"attempt_id", "delivery_id", "owner_token", "sequence", "outcome", "message_id"}
     ),
     "brief_subscriptions": frozenset({"id", "user_id", "is_active", "delivery_revision"}),
+    "user_reminders": frozenset({"id", "user_id", "is_delivered", "delivery_attempted"}),
     "tarot_daily_generation": frozenset({"reading_date", "language", "revision", "token", "updated_at"}),
     "crocodile_daily_puzzles": frozenset({"puzzle_date", "difficulty", "content_revision", "generation_token"}),
     "daily_2048_puzzles": frozenset({"puzzle_date", "revision"}),

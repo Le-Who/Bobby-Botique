@@ -223,21 +223,50 @@ async def test_fallback_cannot_reset_pages_or_usage():
     assert budget.tokens_known == 20
 
 
-async def test_tool_batch_cancelled_before_synthesis():
-    stopped = asyncio.Event()
+async def test_tool_batch_cancelled_before_synthesis(observed_timeouts):
+    phases = []
+    cleanup_started = asyncio.Event()
+    finish_cleanup = asyncio.Event()
     search = types.FunctionCall(name="search_web", args={"queries": ["test"]})
-    budget = ResearchBudget(timeout_seconds=0.3)
-    agent = agent_with(AsyncMock(side_effect=[response(call=search), response(text="Limited answer")]), budget)
+    now = [0.0]
+    budget = ResearchBudget(timeout_seconds=30, clock=lambda: now[0])
+
+    async def generate(**kwargs):
+        if kwargs["config"].tools:
+            phases.append("iteration")
+            now[0] = 25.0
+            return response(call=search)
+        phases.append("synthesis")
+        return response(text="Limited answer")
 
     async def tool(*args, **kwargs):
+        phases.append("tool started")
         try:
             await asyncio.Event().wait()
-        finally:
-            stopped.set()
+        except asyncio.CancelledError:
+            phases.append("tool cancelled")
+            cleanup_started.set()
+            await finish_cleanup.wait()
+            phases.append("cleanup finished")
+            raise
 
+    agent = agent_with(generate, budget)
     with patch.object(agent, "_execute_tool", side_effect=tool):
-        result = await agent.run("query", AsyncMock())
-    assert stopped.is_set()
+        run = asyncio.create_task(agent.run("query", AsyncMock()))
+        try:
+            await asyncio.wait_for(cleanup_started.wait(), 5)
+            assert phases == ["iteration", "tool started", "tool cancelled"]
+            assert not run.done()
+            finish_cleanup.set()
+            result = await asyncio.wait_for(run, 5)
+        finally:
+            finish_cleanup.set()
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+
+    assert phases == ["iteration", "tool started", "tool cancelled", "cleanup finished", "synthesis"]
+    assert observed_timeouts[1] == [30, 25, 5]
+    assert budget.remaining_seconds(synthesis=False) == 0
     assert result.answer == "Limited answer"
     assert result.budget_reason == "deadline"
 

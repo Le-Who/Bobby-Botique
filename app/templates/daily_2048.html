@@ -997,6 +997,7 @@
     let activeMotion = null;
     let motionEpoch = 0;
     let motionRate = 1;
+    let burstCursor = null;
     let pendingOverlay = null;
     let overlayWait = null;
     const SLIDE_MS = 110;
@@ -1199,6 +1200,7 @@
       motionEpoch++;
       activeMotion = null;
       motionRate = 1;
+      burstCursor = null;
       cancelPendingOverlay();
       visualQueue.length = 0;
       $('tiles').getAnimations({ subtree: true }).forEach(animation => animation.cancel());
@@ -1215,6 +1217,7 @@
       if (activeMotion) return;
       if (!visualQueue.length) {
         motionRate = 1;
+        burstCursor = null;
         presentOverlayWhenIdle();
         return;
       }
@@ -1227,7 +1230,7 @@
           { x: spawned.x, y: spawned.y, value: task.board[spawned.y]?.[spawned.x] }, spawned)) {
           current[spawned.y][spawned.x] = spawned.value;
           if (boardsEqual(current, task.board)) {
-            liveTiles.push(createTile(spawned.x, spawned.y, spawned.value, true));
+            liveTiles.push(createTile(spawned.x, spawned.y, spawned.value, !task.elapsed));
           } else {
             resetVisualBoard(task.board);
           }
@@ -1238,6 +1241,16 @@
         runVisualQueue();
         return;
       }
+      const now = document.timeline.currentTime;
+      const receipt = visualQueue[0];
+      let startAt = now, elapsed = false;
+      if (burstCursor !== null && receipt?.confirmedAt != null) {
+        startAt = Math.min(now, Math.max(burstCursor, receipt.confirmedAt));
+        burstCursor = startAt + SLIDE_MS / motionRate;
+        elapsed = receipt.elapsed = burstCursor <= now;
+      } else {
+        burstCursor = null;
+      }
       const models = buildTileModels(task.direction);
       const run = { epoch: motionEpoch, animations: [] };
       activeMotion = run;
@@ -1246,12 +1259,12 @@
           const from = tileTranslation(tile.x, tile.y);
           const moved = tile.x !== model.x || tile.y !== model.y;
           positionTile(tile, model.x, model.y);
-          if (moved && !reducedMotion.matches) {
+          if (moved && !elapsed && !reducedMotion.matches) {
             const animation = tile.el.animate([
               { transform: from }, { transform: tileTranslation(model.x, model.y) }
             ], { duration: SLIDE_MS, easing: SLIDE_EASING, fill: 'both' });
             animation.playbackRate = motionRate;
-            animation.startTime = document.timeline.currentTime;
+            animation.startTime = startAt;
             run.animations.push(animation);
           }
         }
@@ -1269,19 +1282,24 @@
             tile.value = model.value;
             tile.el.classList.add(tileClass(tile.value));
             tile.number.textContent = tile.value;
-            animateTileFeedback(tile, 'merged');
+            if (elapsed) tile.feedback?.finish();
+            else animateTileFeedback(tile, 'merged');
           }
           return tile;
         });
         runVisualQueue();
       };
-      if (!run.animations.length) finish();
+      if (elapsed) queueMicrotask(finish);
+      else if (!run.animations.length) finish();
       else Promise.all(run.animations.map(animation => animation.finished)).then(finish).catch(() => {});
     }
 
     function accelerateVisualQueue() {
       if (!activeMotion) return;
       const queuedMoves = visualQueue.filter(task => task.direction).length;
+      if (burstCursor === null && queuedMoves >= 4) {
+        burstCursor = visualQueue.find(task => task.confirmedAt != null)?.confirmedAt ?? null;
+      }
       motionRate = Math.max(motionRate, Math.min(32, 1 + queuedMoves));
       activeMotion.animations.forEach(animation => animation.updatePlaybackRate(motionRate));
     }
@@ -1292,7 +1310,7 @@
       if (!hasRenderedBoard || options.instant) resetVisualBoard(nextBoard);
       else {
         visualQueue.push({ board: nextBoard, direction: options.optimistic ? lastMoveDirection : null,
-          spawned: options.spawned, gainedScore: options.gainedScore });
+          spawned: options.spawned, gainedScore: options.gainedScore, confirmedAt: options.confirmedAt });
         accelerateVisualQueue();
         runVisualQueue();
       }
@@ -1535,7 +1553,8 @@
         if (msg.status) status = msg.status;
         if (msg.start_board) startBoard = cloneBoard(msg.start_board);
         setGoal(msg.goal);
-        renderBoard(msg.board, { spawned: msg.spawned, instant: corrected, gainedScore: msg.gained_score });
+        renderBoard(msg.board, { spawned: msg.spawned, instant: corrected, gainedScore: msg.gained_score,
+          confirmedAt: document.timeline.currentTime });
         setMetrics(msg);
         if (msg.daily2048_completed || msg.game_over) queueOverlay(msg);
         else drainMoveQueue();

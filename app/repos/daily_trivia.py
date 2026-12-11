@@ -9,6 +9,7 @@ from typing import Any, cast
 
 from app import database as db
 from app.games.trivia_similarity import FactIdentity
+from app.repos.daily_prompt_addresses import PromptAddresses
 from app.utils.json_compat import json
 
 logger = logging.getLogger(__name__)
@@ -341,28 +342,30 @@ def normalize_questions(raw: Any) -> list[TriviaQuestion]:
     return result
 
 
+def player_question_payload(q: TriviaQuestion) -> dict[str, Any]:
+    return {
+        "id": q.id,
+        "topic": q.topic,
+        "question": q.question,
+        "options": q.options,
+        "correct_index": q.correct_index,
+        "explanation": q.explanation,
+    }
+
+
+def editor_question_payload(q: TriviaQuestion) -> dict[str, Any]:
+    row = player_question_payload(q)
+    fact = q.identity
+    row["identity"] = (
+        {"subject": fact.subject, "relation": fact.relation, "answer": fact.answer, "identity_hash": fact.identity_hash}
+        if fact
+        else None
+    )
+    return row
+
+
 def questions_to_dict_list(questions: list[TriviaQuestion]) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": q.id,
-            "topic": q.topic,
-            "question": q.question,
-            "options": q.options,
-            "correct_index": q.correct_index,
-            "explanation": q.explanation,
-            "identity": (
-                {
-                    "subject": q.identity.subject,
-                    "relation": q.identity.relation,
-                    "answer": q.identity.answer,
-                    "identity_hash": q.identity.identity_hash,
-                }
-                if q.identity
-                else None
-            ),
-        }
-        for q in questions
-    ]
+    return [editor_question_payload(q) for q in questions]
 
 
 def _row_to_puzzle(row: Any) -> DailyTriviaPuzzle:
@@ -379,61 +382,44 @@ def _row_to_puzzle(row: Any) -> DailyTriviaPuzzle:
     )
 
 
-def _row_to_result(row: Any) -> DailyTriviaResult:
+def _common_result_fields(row: Any) -> dict[str, Any]:
     started_at = _row_get(row, "started_at") or datetime.now(tz=UTC)
     if started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=UTC)
-    answers_raw = _row_get(row, "answers", [])
-    if isinstance(answers_raw, str):
+    answers = _row_get(row, "answers", [])
+    if isinstance(answers, str):
         try:
-            answers_raw = json.loads(answers_raw)
+            answers = json.loads(answers)
         except Exception:
-            answers_raw = []
-    super_delta_raw = _row_get(row, "super_delta")
-    super_correct_raw = _row_get(row, "super_correct")
+            answers = []
+    revision = _row_get(row, "puzzle_revision_id")
+    return {
+        "user_id": int(_row_get(row, "user_id") or 0),
+        "puzzle_date": _row_get(row, "puzzle_date"),
+        "status": str(_row_get(row, "status", "active") or "active"),
+        "correct_count": int(_row_get(row, "correct_count") or 0),
+        "elapsed_ms": int(_row_get(row, "elapsed_ms") or 0),
+        "answers": answers if isinstance(answers, list) else [],
+        "started_at": started_at,
+        "finished_at": _row_get(row, "finished_at"),
+        "puzzle_revision_id": int(revision) if revision is not None else None,
+    }
+
+
+def _row_to_result(row: Any) -> DailyTriviaResult:
+    delta = _row_get(row, "super_delta")
+    correct = _row_get(row, "super_correct")
     return DailyTriviaResult(
-        user_id=int(_row_get(row, "user_id") or 0),
-        puzzle_date=_row_get(row, "puzzle_date"),
-        status=str(_row_get(row, "status", "active") or "active"),
-        current_question=int(_row_get(row, "current_question", 0) or 0),
-        correct_count=int(_row_get(row, "correct_count", 0) or 0),
-        final_score=int(_row_get(row, "final_score", 0) or 0),
-        elapsed_ms=int(_row_get(row, "elapsed_ms", 0) or 0),
-        answers=answers_raw if isinstance(answers_raw, list) else [],
-        started_at=started_at,
-        finished_at=_row_get(row, "finished_at"),
-        super_delta=int(super_delta_raw) if super_delta_raw is not None else None,
-        super_correct=int(super_correct_raw) if super_correct_raw is not None else None,
-        puzzle_revision_id=(
-            int(_row_get(row, "puzzle_revision_id")) if _row_get(row, "puzzle_revision_id") is not None else None
-        ),
+        **_common_result_fields(row),
+        current_question=int(_row_get(row, "current_question") or 0),
+        final_score=int(_row_get(row, "final_score") or 0),
+        super_delta=int(delta) if delta is not None else None,
+        super_correct=int(correct) if correct is not None else None,
     )
 
 
 def _row_to_super_result(row: Any) -> DailySuperResult:
-    started_at = _row_get(row, "started_at") or datetime.now(tz=UTC)
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=UTC)
-    answers_raw = _row_get(row, "answers", [])
-    if isinstance(answers_raw, str):
-        try:
-            answers_raw = json.loads(answers_raw)
-        except Exception:
-            answers_raw = []
-    return DailySuperResult(
-        user_id=int(_row_get(row, "user_id") or 0),
-        puzzle_date=_row_get(row, "puzzle_date"),
-        status=str(_row_get(row, "status", "active") or "active"),
-        delta_score=int(_row_get(row, "delta_score", 0) or 0),
-        correct_count=int(_row_get(row, "correct_count", 0) or 0),
-        elapsed_ms=int(_row_get(row, "elapsed_ms", 0) or 0),
-        answers=answers_raw if isinstance(answers_raw, list) else [],
-        started_at=started_at,
-        finished_at=_row_get(row, "finished_at"),
-        puzzle_revision_id=(
-            int(_row_get(row, "puzzle_revision_id")) if _row_get(row, "puzzle_revision_id") is not None else None
-        ),
-    )
+    return DailySuperResult(**_common_result_fields(row), delta_score=int(_row_get(row, "delta_score") or 0))
 
 
 async def get_puzzle(puzzle_date: date, *, conn=None) -> DailyTriviaPuzzle | None:
@@ -862,49 +848,45 @@ async def publish_revision(
         )
 
 
-async def get_result_if_exists(user_id: int, puzzle_date: date, *, conn=None) -> DailyTriviaResult | None:
-    """Return the user's trivia result for today if it exists, else None.
+_MAIN_RESULT = """
+        SELECT user_id, puzzle_date, status, current_question, correct_count,
+               final_score, elapsed_ms, answers, started_at, finished_at,
+               super_delta, super_correct, puzzle_revision_id
+        FROM public.daily_trivia_results
+        WHERE user_id = $1 AND puzzle_date = $2
+        """
 
-    Unlike get_or_create_result this never inserts a row — safe to call on
-    every page load without polluting the results table.
+_SUPER_RESULT = """
+        SELECT user_id, puzzle_date, status, delta_score, correct_count,
+               elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
+        FROM public.daily_trivia_super_results
+        WHERE user_id = $1 AND puzzle_date = $2
+        """
+
+_PLAYER_RESULTS = f"""
+    SELECT false AS is_super, main.*, NULL::integer AS delta_score FROM ({_MAIN_RESULT}) AS main
+    UNION ALL
+    SELECT true, user_id, puzzle_date, status, NULL, correct_count, NULL, elapsed_ms, answers,
+           started_at, finished_at, NULL, NULL, puzzle_revision_id, delta_score
+    FROM ({_SUPER_RESULT}) AS bonus
     """
-    rows = await db.db_query(
-        """
-        SELECT user_id, puzzle_date, status, current_question, correct_count,
-               final_score, elapsed_ms, answers, started_at, finished_at,
-               super_delta, super_correct, puzzle_revision_id
-        FROM public.daily_trivia_results
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
-    return _row_to_result(rows[0]) if rows else None
 
 
-async def get_or_create_result(
-    user_id: int,
-    puzzle_date: date,
-    *,
-    puzzle_revision_id: int | None = None,
-    conn=None,
-) -> DailyTriviaResult:
-    rows = await db.db_query(
-        """
-        SELECT user_id, puzzle_date, status, current_question, correct_count,
-               final_score, elapsed_ms, answers, started_at, finished_at,
-               super_delta, super_correct, puzzle_revision_id
-        FROM public.daily_trivia_results
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
-    if rows:
-        return _row_to_result(rows[0])
+async def get_player_results(
+    user_id: int, puzzle_date: date
+) -> tuple[DailyTriviaResult | None, DailySuperResult | None]:
+    """Read both player lanes from the same PostgreSQL statement snapshot."""
+    main = bonus = None
+    rows = await db.db_query(_PLAYER_RESULTS, (user_id, puzzle_date))
+    for row in rows:
+        if row["is_super"]:
+            bonus = _row_to_super_result(row)
+        else:
+            main = _row_to_result(row)
+    return main, bonus
 
-    rows = await db.db_query(
-        """
+
+_INSERT_MAIN_RESULT = """
         INSERT INTO public.daily_trivia_results (user_id, puzzle_date, puzzle_revision_id)
         SELECT $1, $2, COALESCE(requested.revision_id, p.published_revision_id)
         FROM public.daily_trivia_puzzles p
@@ -915,25 +897,71 @@ async def get_or_create_result(
         RETURNING user_id, puzzle_date, status, current_question, correct_count,
                   final_score, elapsed_ms, answers, started_at, finished_at,
                   super_delta, super_correct, puzzle_revision_id
-        """,
-        (user_id, puzzle_date, puzzle_revision_id),
-        conn=conn,
-    )
-    if rows:
-        return _row_to_result(rows[0])
-
-    res = await db.db_query(
         """
-        SELECT user_id, puzzle_date, status, current_question, correct_count,
-               final_score, elapsed_ms, answers, started_at, finished_at,
-               super_delta, super_correct, puzzle_revision_id
-        FROM public.daily_trivia_results
+
+_INSERT_SUPER_RESULT = """
+        INSERT INTO public.daily_trivia_super_results (user_id, puzzle_date, puzzle_revision_id)
+        SELECT $1, $2, COALESCE(
+            main_result.puzzle_revision_id,
+            requested.revision_id,
+            p.published_revision_id
+        )
+        FROM public.daily_trivia_puzzles p
+        LEFT JOIN public.daily_trivia_results main_result
+          ON main_result.user_id = $1 AND main_result.puzzle_date = $2
+        LEFT JOIN public.daily_trivia_puzzle_revisions requested
+          ON requested.revision_id = $3 AND requested.puzzle_date = $2
+        WHERE p.puzzle_date = $2
+        ON CONFLICT (user_id, puzzle_date) DO NOTHING
+        RETURNING user_id, puzzle_date, status, delta_score, correct_count,
+                  elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
+        """
+
+_UPDATE_SUPER_RESULT = """
+        UPDATE public.daily_trivia_super_results
+        SET delta_score = $3,
+            correct_count = $4,
+            elapsed_ms = $5,
+            answers = $6::jsonb,
+            status = $7,
+            finished_at = CASE WHEN $8::boolean THEN NOW() ELSE finished_at END
         WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
-    return _row_to_result(res[0])
+          AND status <> 'completed'
+          AND finished_at IS NULL
+        RETURNING user_id, puzzle_date, status, delta_score, correct_count,
+                  elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
+        """
+
+
+async def _open_result(read_sql: str, insert_sql: str, user_id: int, puzzle_date: date, revision: int | None, conn):
+    key = (user_id, puzzle_date)
+    rows = await db.db_query(read_sql, key, conn=conn)
+    if not rows:
+        rows = await db.db_query(insert_sql, (*key, revision), conn=conn)
+    if not rows:
+        rows = await db.db_query(read_sql, key, conn=conn)
+    return rows[0]
+
+
+async def get_result_if_exists(user_id: int, puzzle_date: date, *, conn=None) -> DailyTriviaResult | None:
+    """Return the user's trivia result for today if it exists, else None.
+
+    Unlike get_or_create_result this never inserts a row — safe to call on
+    every page load without polluting the results table.
+    """
+    rows = await db.db_query(_MAIN_RESULT, (user_id, puzzle_date), conn=conn)
+    return _row_to_result(rows[0]) if rows else None
+
+
+async def get_or_create_result(
+    user_id: int,
+    puzzle_date: date,
+    *,
+    puzzle_revision_id: int | None = None,
+    conn=None,
+) -> DailyTriviaResult:
+    row = await _open_result(_MAIN_RESULT, _INSERT_MAIN_RESULT, user_id, puzzle_date, puzzle_revision_id, conn)
+    return _row_to_result(row)
 
 
 async def update_result_answer(
@@ -981,16 +1009,7 @@ async def update_result_answer(
 
 
 async def get_super_result_if_exists(user_id: int, puzzle_date: date, *, conn=None) -> DailySuperResult | None:
-    rows = await db.db_query(
-        """
-        SELECT user_id, puzzle_date, status, delta_score, correct_count,
-               elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-        FROM public.daily_trivia_super_results
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
+    rows = await db.db_query(_SUPER_RESULT, (user_id, puzzle_date), conn=conn)
     return _row_to_super_result(rows[0]) if rows else None
 
 
@@ -1001,54 +1020,8 @@ async def get_or_create_super_result(
     puzzle_revision_id: int | None = None,
     conn=None,
 ) -> DailySuperResult:
-    rows = await db.db_query(
-        """
-        SELECT user_id, puzzle_date, status, delta_score, correct_count,
-               elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-        FROM public.daily_trivia_super_results
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
-    if rows:
-        return _row_to_super_result(rows[0])
-
-    rows = await db.db_query(
-        """
-        INSERT INTO public.daily_trivia_super_results (user_id, puzzle_date, puzzle_revision_id)
-        SELECT $1, $2, COALESCE(
-            main_result.puzzle_revision_id,
-            requested.revision_id,
-            p.published_revision_id
-        )
-        FROM public.daily_trivia_puzzles p
-        LEFT JOIN public.daily_trivia_results main_result
-          ON main_result.user_id = $1 AND main_result.puzzle_date = $2
-        LEFT JOIN public.daily_trivia_puzzle_revisions requested
-          ON requested.revision_id = $3 AND requested.puzzle_date = $2
-        WHERE p.puzzle_date = $2
-        ON CONFLICT (user_id, puzzle_date) DO NOTHING
-        RETURNING user_id, puzzle_date, status, delta_score, correct_count,
-                  elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-        """,
-        (user_id, puzzle_date, puzzle_revision_id),
-        conn=conn,
-    )
-    if rows:
-        return _row_to_super_result(rows[0])
-
-    res = await db.db_query(
-        """
-        SELECT user_id, puzzle_date, status, delta_score, correct_count,
-               elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-        FROM public.daily_trivia_super_results
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-        conn=conn,
-    )
-    return _row_to_super_result(res[0])
+    row = await _open_result(_SUPER_RESULT, _INSERT_SUPER_RESULT, user_id, puzzle_date, puzzle_revision_id, conn)
+    return _row_to_super_result(row)
 
 
 async def update_super_result_answer(
@@ -1062,48 +1035,13 @@ async def update_super_result_answer(
     status: str = "active",
     finished: bool = False,
 ) -> DailySuperResult:
-    from app import database as _db
-
-    answers_json = json.dumps(answers)
-
-    if finished and _db.db_manager.pool:
-        async with _db.db_manager.pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                """
-                UPDATE public.daily_trivia_super_results
-                SET delta_score = $3,
-                    correct_count = $4,
-                    elapsed_ms = $5,
-                    answers = $6::jsonb,
-                    status = $7,
-                    finished_at = CASE WHEN $8::boolean THEN NOW() ELSE finished_at END
-                WHERE user_id = $1 AND puzzle_date = $2
-                  AND status <> 'completed'
-                  AND finished_at IS NULL
-                RETURNING user_id, puzzle_date, status, delta_score, correct_count,
-                          elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-                """,
-                user_id,
-                puzzle_date,
-                delta_score,
-                correct_count,
-                elapsed_ms,
-                answers_json,
-                status,
-                finished,
-            )
+    params = (user_id, puzzle_date, delta_score, correct_count, elapsed_ms, json.dumps(answers), status, finished)
+    if finished and db.db_manager.pool:
+        async with db.db_manager.pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(_UPDATE_SUPER_RESULT, *params)
             if not rows:
-                rows = await conn.fetch(
-                    """
-                    SELECT user_id, puzzle_date, status, delta_score, correct_count,
-                           elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-                    FROM public.daily_trivia_super_results
-                    WHERE user_id = $1 AND puzzle_date = $2
-                    """,
-                    user_id,
-                    puzzle_date,
-                )
-                return _row_to_super_result([dict(r) for r in rows][0])
+                rows = await conn.fetch(_SUPER_RESULT, user_id, puzzle_date)
+                return _row_to_super_result(rows[0])
             await conn.execute(
                 """
                 UPDATE public.daily_trivia_results
@@ -1118,31 +1056,15 @@ async def update_super_result_answer(
                 delta_score,
                 correct_count,
             )
-        return _row_to_super_result([dict(r) for r in rows][0])
+        return _row_to_super_result(rows[0])
 
-    rows = await db.db_query(
-        """
-        UPDATE public.daily_trivia_super_results
-        SET delta_score = $3,
-            correct_count = $4,
-            elapsed_ms = $5,
-            answers = $6::jsonb,
-            status = $7,
-            finished_at = CASE WHEN $8::boolean THEN NOW() ELSE finished_at END
-        WHERE user_id = $1 AND puzzle_date = $2
-          AND status <> 'completed'
-          AND finished_at IS NULL
-        RETURNING user_id, puzzle_date, status, delta_score, correct_count,
-                  elapsed_ms, answers, started_at, finished_at, puzzle_revision_id
-        """,
-        (user_id, puzzle_date, delta_score, correct_count, elapsed_ms, answers_json, status, finished),
-    )
-    if not rows:
-        result = await get_super_result_if_exists(user_id, puzzle_date)
-        if result is None:
-            raise ValueError("Daily Trivia super result does not exist")
-        return result
-    return _row_to_super_result(rows[0])
+    rows = await db.db_query(_UPDATE_SUPER_RESULT, params)
+    if rows:
+        return _row_to_super_result(rows[0])
+    result = await get_super_result_if_exists(user_id, puzzle_date)
+    if result is None:
+        raise ValueError("Daily Trivia super result does not exist")
+    return result
 
 
 async def get_question_by_date_and_index(
@@ -1436,58 +1358,9 @@ async def delete_used_keys_for_date(p_date: date, *, conn=None) -> int:
     return len(result) if result else 0
 
 
-async def register_prompt_message(
-    *,
-    user_id: int,
-    puzzle_date: date,
-    chat_id: int,
-    message_id: int,
-) -> None:
-    """Record the Telegram message that was sent as the daily trivia invite.
-
-    Stored so we can edit it in-place when the player finishes the quiz.
-    Uses UPSERT so that re-sends (e.g. /trivia command) replace the old record.
-    """
-    await db.db_query(
-        """
-        INSERT INTO public.daily_trivia_prompt_messages (user_id, puzzle_date, chat_id, message_id)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (user_id, puzzle_date) DO UPDATE SET
-            chat_id    = EXCLUDED.chat_id,
-            message_id = EXCLUDED.message_id,
-            is_active  = TRUE,
-            updated_at = NOW()
-        """,
-        (user_id, puzzle_date, chat_id, message_id),
-    )
-
-
-async def get_active_prompt_message(user_id: int, puzzle_date: date) -> dict[str, Any] | None:
-    """Return the active prompt message for the given user/date, or None."""
-    rows = await db.db_query(
-        """
-        SELECT id, user_id, puzzle_date, chat_id, message_id
-        FROM public.daily_trivia_prompt_messages
-        WHERE user_id = $1 AND puzzle_date = $2 AND is_active = TRUE
-        ORDER BY updated_at DESC, id DESC
-        LIMIT 1
-        """,
-        (user_id, puzzle_date),
-    )
-    return rows[0] if rows else None
-
-
-async def deactivate_prompt_message(user_id: int, puzzle_date: date) -> None:
-    """Mark the prompt message as inactive (edit already done or failed)."""
-    await db.db_query(
-        """
-        UPDATE public.daily_trivia_prompt_messages
-        SET is_active  = FALSE,
-            updated_at = NOW()
-        WHERE user_id = $1 AND puzzle_date = $2
-        """,
-        (user_id, puzzle_date),
-    )
+register_prompt_message = PromptAddresses.TRIVIA.register
+get_active_prompt_message = PromptAddresses.TRIVIA.get_active
+deactivate_prompt_message = PromptAddresses.TRIVIA.deactivate
 
 
 async def mark_prompt_refreshed(user_id: int, puzzle_date: date) -> None:

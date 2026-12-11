@@ -340,6 +340,60 @@ async def test_natal_submit_accepts_form_before_report_is_ready(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_natal_submit_uses_same_canonical_record_for_search_and_selected_city_id(monkeypatch, tmp_path):
+    from app.natal import city_catalog
+
+    shared = {
+        "name": "TestNacreVela",
+        "country_code": "UA",
+        "population": 100,
+        "longitude": 30,
+        "timezone": "Europe/Kyiv",
+    }
+    overrides = [
+        {**shared, "geoname_id": "698740", "latitude": 1, "name": "TestEarlierVela"},
+        {**shared, "geoname_id": "698740", "latitude": 49},
+        {**shared, "geoname_id": "test-second", "latitude": 49},
+    ]
+    path = tmp_path / "city-overrides.json"
+    path.write_text(json.dumps({"cities": overrides}), encoding="utf-8")
+    monkeypatch.setenv("NATAL_CITY_OVERRIDES_PATH", str(path))
+    city_catalog._catalog.cache_clear()
+    captured = AsyncMock()
+    queued = []
+    monkeypatch.setattr("app.web_miniapp._build_and_send_natal_report", captured)
+    monkeypatch.setattr("app.web_miniapp.submit_task", queued.append)
+    monkeypatch.setattr("app.web_miniapp.get_bot", lambda: SimpleNamespace())
+    try:
+        matches = city_catalog.search_cities("TestNacreVela", country_code="UA")
+        assert [match.geoname_id for match in matches] == ["698740", "test-second"]
+        assert not city_catalog.search_cities("TestEarlierVela", country_code="UA")
+        for choice, expected in [
+            ({"city_geoname_id": matches[0].geoname_id}, "698740"),
+            ({"city_geoname_id": matches[1].geoname_id}, "test-second"),
+            ({"birth_place": "TestNacreVela"}, "698740"),
+        ]:
+            response = await quart_app.test_client().post(
+                "/webapp/api/natal/submit",
+                headers=_auth_headers(),
+                json={"birth_date": "2001-02-14", "time_precision": "unknown", "country_code": "UA", **choice},
+            )
+            assert response.status_code == 200
+            assert (await response.get_json())["status"] == "accepted"
+            await queued.pop()
+            birth = captured.await_args_list[-1].args[2]
+            assert birth.birth_place_geoname_id == expected
+            assert birth.birth_place.startswith("TestNacreVela,")
+            assert (birth.birth_place_latitude, birth.birth_place_longitude, birth.birth_place_timezone) == (
+                49,
+                30,
+                "Europe/Kyiv",
+            )
+    finally:
+        city_catalog._catalog.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_natal_submit_matrix_only_requires_only_birth_date(monkeypatch):
     sent = {}
     scheduled = {}

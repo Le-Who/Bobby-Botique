@@ -497,7 +497,8 @@ let sessionEndedIntentionally = false;
 let reconnectTimer = null;
 let liveFatalState = null;
 let plannedReconnect = false;
-let liveSettings = { live_connection_mode: 'standard', live_voice_name: 'Rasalgethi', live_thinking_level: 'low', live_turn_mode: localStorage.getItem('liveTurnMode') === 'manual' ? 'manual' : 'automatic' };
+const savedTurnMode = () => localStorage.getItem('liveTurnMode') === 'manual' ? 'manual' : 'automatic';
+let liveSettings = { live_connection_mode: 'standard', live_voice_name: 'Rasalgethi', live_thinking_level: 'low', live_turn_mode: savedTurnMode() };
 let draftLiveSettings = { ...liveSettings };
 let liveConnectionModes = [];
 let liveVoiceOptions = [];
@@ -510,6 +511,7 @@ let pendingModeFallbackMessage = '';
 let modeFallbackUsed = false;
 let liveSessionEstablished = false;
 let pendingRecordingStart = false;
+let micOwnsPendingSession = false;
 const transcriptDrafts = new Map();
 
 const MIC_BUTTON_PRESENTATION = {
@@ -531,7 +533,6 @@ function setMicState({ isRecording = recording, isConnecting = pendingRecordingS
 
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS  = 8000;
-let reconnectAttempt = 0;
 const LIVE_THINKING_LABELS = {
   off: 'Быстрый',
   low: 'Сбалансированный',
@@ -545,8 +546,8 @@ const LIVE_MODE_LABELS = {
 const PLAYBACK_FADE_MS = 4;
 const PLAYBACK_MIN_LEAD_SEC = 0.12;
 
-function _backoffDelay() {
-  const base = Math.min(BACKOFF_BASE_MS * Math.pow(2, reconnectAttempt), BACKOFF_MAX_MS);
+function _backoffDelay(attempt) {
+  const base = Math.min(BACKOFF_BASE_MS * Math.pow(2, attempt), BACKOFF_MAX_MS);
   return base + Math.random() * 500;
 }
 
@@ -673,7 +674,6 @@ function requestSettingsReconnect() {
     needsFreshFallback: false
   };
   clearTimeout(reconnectTimer);
-  reconnectAttempt = 0;
   sessionEndedIntentionally = false;
   liveFatalState = null;
   flushPlayback();
@@ -691,31 +691,30 @@ function requestSettingsReconnect() {
   connectWS();
 }
 
+function liveSettingsDelta(initial, current) {
+  return Object.fromEntries(Object.entries(current).filter(([key, value]) => value !== initial[key]));
+}
+
 async function saveLiveSettings() {
-  const changed =
-    draftLiveSettings.live_connection_mode !== liveSettings.live_connection_mode ||
-    draftLiveSettings.live_voice_name !== liveSettings.live_voice_name ||
-    draftLiveSettings.live_thinking_level !== liveSettings.live_thinking_level ||
-    draftLiveSettings.live_turn_mode !== liveSettings.live_turn_mode;
-  if (!changed) {
+  const form = draftLiveSettings;
+  const submitted = { ...form };
+  const { live_turn_mode: turnMode, ...changes } = liveSettingsDelta(liveSettings, submitted);
+  const needsServer = Object.keys(changes).length > 0;
+  if (!needsServer && turnMode === undefined) {
     closeLiveSettingsSheet();
     return;
   }
 
   liveSettingsSaveBtn.disabled = true;
   try {
-    const payload = await api('/live-settings', {
-      method: 'PATCH',
-      body: JSON.stringify(draftLiveSettings)
-    });
-    liveSettings = {
-      live_connection_mode: payload.live_settings?.live_connection_mode || draftLiveSettings.live_connection_mode,
-      live_voice_name: payload.live_settings?.live_voice_name || draftLiveSettings.live_voice_name,
-      live_thinking_level: payload.live_settings?.live_thinking_level || draftLiveSettings.live_thinking_level,
-      live_turn_mode: draftLiveSettings.live_turn_mode
-    };
-    localStorage.setItem('liveTurnMode', liveSettings.live_turn_mode);
-    draftLiveSettings = { ...liveSettings };
+    const payload = needsServer
+      ? await api('/live-settings', { method: 'PATCH', body: JSON.stringify(changes) })
+      : {};
+    const sameForm = draftLiveSettings === form;
+    const pending = liveSettingsDelta(sameForm ? submitted : liveSettings, draftLiveSettings);
+    if (turnMode !== undefined) localStorage.setItem('liveTurnMode', turnMode);
+    liveSettings = { ...liveSettings, ...changes, ...payload.live_settings, live_turn_mode: savedTurnMode() };
+    draftLiveSettings = { ...liveSettings, ...pending };
     sessionConnectionModeOverride = null;
     pendingModeFallback = null;
     pendingModeFallbackMessage = '';
@@ -725,7 +724,7 @@ async function saveLiveSettings() {
     sessionStorage.removeItem('liveResumptionToken');
     renderSettingsSummary();
     renderLiveSettingOptions();
-    closeLiveSettingsSheet();
+    if (sameForm && !Object.keys(pending).length) closeLiveSettingsSheet();
     requestSettingsReconnect();
   } catch (err) {
     showError('Не удалось сохранить настройки live');
@@ -756,10 +755,10 @@ function setStatus(text, cls = '') {
 }
 
 let vizAnimId = null;
-let vizAnalyser = null;
 
-function startViz(analyser) {
-  vizAnalyser = analyser;
+function startViz() {
+  const analyser = activeMicCapture?.analyser;
+  if (!analyser || vizAnimId !== null) return;
   const bufLen = analyser.frequencyBinCount;
   const dataArr = new Uint8Array(bufLen);
 
@@ -794,7 +793,7 @@ function startViz(analyser) {
 }
 
 function stopViz() {
-  if (vizAnimId) cancelAnimationFrame(vizAnimId);
+  if (vizAnimId !== null) cancelAnimationFrame(vizAnimId);
   vizAnimId = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
@@ -810,13 +809,9 @@ function enqueueAudio(base64Pcm) {
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const int16 = new Int16Array(bytes.buffer);
-  const float32 = new Float32Array(int16.length);
-  for (let i = 0; i < int16.length; i++) {
-    float32[i] = int16[i] / 32768;
-  }
-
-  const buf = playbackCtx.createBuffer(1, float32.length, 24000);
-  buf.getChannelData(0).set(float32);
+  const buf = playbackCtx.createBuffer(1, int16.length, 24000);
+  const samples = buf.getChannelData(0);
+  for (let i = 0; i < int16.length; i++) samples[i] = int16[i] / 32768;
   
   if (playbackCtx.state !== 'running') {
     playbackCtx.resume();
@@ -905,7 +900,7 @@ function maybeQueueStandardFallback(reason, message) {
   return true;
 }
 
-function connectWS(options = {}) {
+function connectWS({ mode, reconnectAttempt = 0 } = {}) {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
     return;
   }
@@ -916,7 +911,7 @@ function connectWS(options = {}) {
 
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const enc = encodeURIComponent(INIT_DATA);
-  const connectionMode = options.mode || sessionConnectionModeOverride || liveSettings.live_connection_mode || 'standard';
+  const connectionMode = mode || sessionConnectionModeOverride || liveSettings.live_connection_mode || 'standard';
   activeConnectionMode = connectionMode;
   let url = `${proto}://${location.host}${resolveSocketPath(connectionMode)}?initData=${enc}`;
   url += `&turnDetection=${liveSettings.live_turn_mode}`;
@@ -936,7 +931,6 @@ function connectWS(options = {}) {
 
   socket.onopen = () => {
     if (ws !== socket) return;
-    reconnectAttempt = 0;
     vizWrap.classList.remove('connecting');
     if (recording || pendingRecordingStart) {
       setStatus('Подключено к AI. Запускаю микрофон…', '');
@@ -953,6 +947,8 @@ function connectWS(options = {}) {
 
     switch (msg.type) {
       case 'connected':
+        micOwnsPendingSession = false;
+        reconnectAttempt = 0;
         liveSessionEstablished = true;
         pendingModeFallback = null;
         if (pendingRecordingStart && !recording) {
@@ -964,6 +960,7 @@ function connectWS(options = {}) {
           setStatus('Настройки применены. Возвращаю микрофон…', '');
           void startMicCapture();
         } else if (recording && ws && ws.readyState === WebSocket.OPEN) {
+          startViz();
           if (liveSettings.live_turn_mode === 'manual') ws.send(JSON.stringify({ type: 'activity_start' }));
           setStatus('Соединение восстановлено. Продолжайте говорить.', 'active');
         } else if (controlledReconnectState) {
@@ -1008,7 +1005,7 @@ function connectWS(options = {}) {
         break;
 
       case 'go_away': {
-        const leadMs = Math.max((msg.time_left_seconds || 60) - 5, 1) * 1000;
+        const leadMs = Math.max((Number.isFinite(msg.time_left_seconds) ? msg.time_left_seconds : 60) - 5, 1) * 1000;
         console.log(`[live] GoAway: reconnecting proactively in ${leadMs}ms`);
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(() => {
@@ -1135,12 +1132,12 @@ function connectWS(options = {}) {
       stopViz();
     }
     
-    const delay = _backoffDelay();
+    const delay = _backoffDelay(reconnectAttempt);
     reconnectAttempt++;
     console.log(`[live] reconnecting in ${Math.round(delay)}ms (attempt ${reconnectAttempt})`);
     reconnectTimer = setTimeout(() => {
       if (!sessionEndedIntentionally) {
-        connectWS();
+        connectWS({ reconnectAttempt });
       }
     }, delay);
   };
@@ -1197,9 +1194,9 @@ async function startMicCapture() {
     if (capture.context.state === 'suspended') await capture.context.resume();
     if (!isCurrent()) return;
     capture.source = capture.context.createMediaStreamSource(stream);
-    const analyser = capture.context.createAnalyser();
-    analyser.fftSize = 256;
-    capture.source.connect(analyser);
+    capture.analyser = capture.context.createAnalyser();
+    capture.analyser.fftSize = 256;
+    capture.source.connect(capture.analyser);
 
     failureMessage = 'AudioWorklet не поддерживается в этом браузере';
     await capture.context.audioWorklet.addModule('/static/js/audio-processor.js');
@@ -1229,7 +1226,7 @@ async function startMicCapture() {
     }
     setMicState({ isRecording: true, isConnecting: false });
     vizWrap.classList.add('recording');
-    startViz(analyser);
+    startViz();
     setStatus(liveSettings.live_turn_mode === 'manual' ? 'Слушаю… Нажмите ⏸️ в конце реплики.' : 'Слушаю… Можно говорить без нажатий между репликами.', 'active');
     haptic?.impactOccurred('medium');
   } catch (err) {
@@ -1259,17 +1256,20 @@ function startRecording() {
     return;
   }
 
+  micOwnsPendingSession = endBtn.disabled && (!ws || ws.readyState > WebSocket.OPEN);
   setMicState({ isConnecting: true });
   connectWS();
   setStatus('Подключаю микрофон…', '');
   vizWrap.classList.add('connecting');
 }
 
-function stopRecording({ preserveStatus = false } = {}) {
+function stopRecording({ preserveStatus = false, userCancel = false } = {}) {
   const cancelPendingStart = pendingRecordingStart && !recording;
   if (!recording && !cancelPendingStart && !activeMicCapture) {
     return;
   }
+  const abandonSession = userCancel && cancelPendingStart && micOwnsPendingSession;
+  micOwnsPendingSession = false;
   setMicState({ isRecording: false, isConnecting: false });
   vizWrap.classList.remove('recording');
   vizWrap.classList.remove('connecting');
@@ -1286,13 +1286,20 @@ function stopRecording({ preserveStatus = false } = {}) {
   audioCtx = null;
   micStream = null;
 
-  if (cancelPendingStart && ws && !liveSessionEstablished && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+  const socket = ws;
+  if (abandonSession) {
+    clearTimeout(reconnectTimer);
+    finalizeTranscriptDraft();
+    ws = null;
+    endBtn.disabled = true;
+  }
+  if (cancelPendingStart && socket && !liveSessionEstablished && socket.readyState <= WebSocket.OPEN) {
     plannedReconnect = false;
-    ws.close(1000, 'cancel-pending-start');
+    socket.close(1000, 'cancel-pending-start');
   }
 
   if (!preserveStatus) {
-    setStatus('Микрофон на паузе. Нажмите 🎙️ чтобы говорить.', '');
+    setStatus(abandonSession ? 'Подключение микрофона отменено.' : 'Микрофон на паузе. Нажмите 🎙️ чтобы говорить.', '');
   }
 }
 
@@ -1311,8 +1318,8 @@ function endSession() {
   activeConnectionMode = liveSettings.live_connection_mode || 'standard';
   resumptionToken = '';
   sessionStorage.removeItem('liveResumptionToken');
-  reconnectAttempt = 0;
   
+  finalizeTranscriptDraft();
   if (ws) { ws.close(); ws = null; }
   
   flushPlayback();
@@ -1321,8 +1328,15 @@ function endSession() {
   haptic?.notificationOccurred('success');
 }
 
+let useNativeMicBase64 = true;
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
+  if (useNativeMicBase64) {
+    try {
+      if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+    } catch {}
+    useNativeMicBase64 = false;
+  }
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);
@@ -1334,7 +1348,7 @@ micBtn.addEventListener('click', () => {
   if (!recording && !pendingRecordingStart) {
     startRecording();
   } else {
-    stopRecording();
+    stopRecording({ userCancel: true });
   }
 });
 

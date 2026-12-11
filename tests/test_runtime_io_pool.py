@@ -38,7 +38,7 @@ async def test_local_telegram_file_io_runs_outside_event_loop(monkeypatch, tmp_p
     download = AsyncMock()
     result = await tg_file.get_file_bytes(
         SimpleNamespace(local_mode=True),
-        SimpleNamespace(file_path="/var/lib/telegram-bot-api/voice.ogg", download_as_bytearray=download),
+        SimpleNamespace(file_path="/var/lib/telegram-bot-api/voice.ogg", download_to_memory=download),
     )
     assert result == b"synthetic audio"
     assert io_threads and all(thread != loop_thread for thread in io_threads)

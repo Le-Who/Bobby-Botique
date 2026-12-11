@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from io import StringIO
 
 from pydantic import BaseModel
 
@@ -270,21 +271,35 @@ class VisibleTextBuffer:
     """Preserve semantic whitespace without allowing it to win a provider race."""
 
     __slots__ = ("_pending",)
+    _INLINE_PREFIX_CHARS = 64
 
     def __init__(self) -> None:
-        self._pending = ""
+        self._pending: str | StringIO = ""
 
     def push(self, text: str) -> TextDelta | None:
         if not isinstance(text, str):
             raise TypeError("Provider text chunks must be strings")
         if not text:
             return None
-        self._pending += text
-        if not self._pending.strip():
+        pending = self._pending
+        if str.isspace(text):
+            if isinstance(pending, str):
+                if len(pending) < self._INLINE_PREFIX_CHARS:
+                    self._pending = pending + text
+                    return None
+                self._pending = writer = StringIO()
+                writer.write(pending)
+            else:
+                writer = pending
+            writer.write(text)
             return None
-        delta = TextDelta(self._pending)
+        if isinstance(pending, str):
+            text = pending + text
+        else:
+            pending.write(text)
+            text = pending.getvalue()
         self._pending = ""
-        return delta
+        return TextDelta(text)
 
 
 @dataclass(frozen=True, slots=True)

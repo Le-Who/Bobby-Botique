@@ -37,16 +37,19 @@ def allow_private_data_boundaries():
         yield
 
 
-def make_update(user_id=123, chat_id=456, text="Hello AI", photo=False):
+def make_update(user_id=123, chat_id=None, text="Hello AI", photo=False):
     """Creates a realistic Telegram Update mock."""
     update = MagicMock(spec=Update)
     update.update_id = 99
     update.effective_user = MagicMock()
     update.effective_user.id = user_id
     update.effective_chat = MagicMock()
-    update.effective_chat.id = chat_id
+    update.effective_chat.id = user_id if chat_id is None else chat_id
+    update.effective_chat.type = "private"
 
     msg = MagicMock(spec=Message)
+    msg.chat = update.effective_chat
+    msg.chat_id = msg.chat.id
     msg.from_user = update.effective_user
     msg.text = text
     msg.document = None
@@ -54,9 +57,12 @@ def make_update(user_id=123, chat_id=456, text="Hello AI", photo=False):
     msg.photo = [MagicMock()] if photo else []
     msg.caption = "What is this?" if photo else None
     msg.media_group_id = None
+    msg.forward_origin = None
     msg.message_id = 1001
 
     placeholder_msg = MagicMock(spec=Message)
+    placeholder_msg.chat = msg.chat
+    placeholder_msg.chat_id = msg.chat_id
     placeholder_msg.message_id = 1002
     placeholder_msg.edit_text = AsyncMock()
     placeholder_msg.reply_text = AsyncMock()
@@ -217,7 +223,7 @@ async def test_happy_path_text_message(run_background_sync):
             new_callable=AsyncMock,
             return_value=fake_chat_state,
         ),
-        patch("app.handlers.ai_chat.update_user_chat", new_callable=AsyncMock) as m_update_chat,
+        patch("app.handlers.ai_chat.save_chat_turn", new_callable=AsyncMock) as m_update_chat,
         patch(
             "app.handlers.ai_chat._resolve_ai_request",
             new_callable=AsyncMock,
@@ -273,6 +279,7 @@ async def test_happy_path_text_message(run_background_sync):
     saved_state = m_update_chat.call_args[0][1]
 
     assert len(saved_state.history) == 2, "Expected 1 user message + 1 mock response"
+    assert saved_state.history[0] == {"role": "user", "parts": ["Tell me a joke"]}
     assert saved_state.history[-1]["role"] == "model"
     assert "Mocked joke!" in str(saved_state.history[-1]["parts"])
 

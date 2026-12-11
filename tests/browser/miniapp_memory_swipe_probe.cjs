@@ -1,0 +1,66 @@
+const assert=require('node:assert/strict'),{chromium}=require('playwright');
+module.exports=async function verifySwipe({html}){
+  const b=await chromium.launch();
+  try{
+    const c=await b.newContext({viewport:{width:390,height:740},hasTouch:true,isMobile:true}),p=await c.newPage();
+    const writes=[],errors=[],stored=new Set([1,2,3]);p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(3500);
+    const install=()=>{const f=()=>{};window.Telegram={WebApp:{initData:'local-swipe',ready:f,expand:f,onEvent:f,setHeaderColor:f,setBackgroundColor:f,BackButton:{onClick:f,show:f,hide:f},MainButton:{onClick:f,show:f,hide:f,setText:f}}};
+      window.touchEvents=[];for (const name of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture']) document.addEventListener(name,e=>{if(e.pointerType==='touch')window.touchEvents.push([name,e.pointerId,e.isTrusted]);},true);
+    };
+    const serve=r=>{const req=r.request(),url=new URL(req.url());
+      if(url.pathname==='/app')return r.fulfill({body:html,contentType:'text/html'});
+      if(url.pathname.endsWith('/stats'))return r.fulfill({json:{total_memories:stored.size,limit:500}});
+      if(url.pathname.endsWith('/memories'))return r.fulfill({json:{memories:[...stored].map(id=>({id,content:'local fixture '+id,created_at:'2026-10-10T12:00:00Z'}))}});
+      if(req.method()==='DELETE'){assert.equal(req.headers().authorization,'tma local-swipe');writes.push(url.pathname);stored.delete(Number(url.pathname.split('/').at(-1)));return r.fulfill({json:{ok:true}});}
+      if(url.pathname.endsWith('/settings'))return r.fulfill({json:{settings:{model:'model',temperature:null,tts_temperature:null},available_models:[]}});
+      if(url.pathname.endsWith('/voices')||url.pathname.endsWith('/roles'))return r.fulfill({json:{}});
+      return r.fulfill({body:'',contentType:'application/javascript'});
+    };
+    await c.addInitScript(install); await c.route('**/*',serve);
+    await p.clock.install();await p.goto('http://ui.test/app?tab=memories');
+    const el=p.locator('#mem-1 .memory-card-inner');await el.waitFor();
+    const client=await c.newCDPSession(p);
+    const touch=(type,touchPoints)=>client.send('Input.dispatchTouchEvent',{type,touchPoints});
+    const point=(x,y,id=3)=>({x,y,id}), center=async()=>{const q=await el.boundingBox();return Math.round(q.y+q.height/2);};
+    const sweep=async y=>{await touch('touchStart',[point(345,y)]);for(const x of [301,210,65])await touch('touchMove',[point(x,y)]);};
+    const noDelete=async()=>{
+      await p.clock.runFor(6000);
+      assert.equal(await p.locator('.toast-undo:not(:disabled)').count(),0);
+      assert.deepEqual(writes,[]);assert.equal(await p.locator('#mem-1').count(),1);
+      await p.waitForFunction(()=>{const t=getComputedStyle(document.querySelector('#mem-1 .memory-card-inner')).transform;
+        return t==='none'||Math.abs(new DOMMatrix(t).e)<.1;},null,{timeout:2400});
+    };
+    let y=await center();
+    await sweep(y);await touch('touchCancel',[]);await noDelete();
+    const first=await p.evaluate(()=>touchEvents.map(([name,id,trusted])=>[name,trusted]));
+    assert.ok(first.some(([name,t])=>name==='pointercancel'&&t));assert.ok(!first.some(([name])=>name==='pointerup'));
+    await touch('touchStart',[point(345,y)]);await touch('touchMove',[point(230,y)]);
+    await touch('touchStart',[point(230,y),point(300,y+4,4)]);
+    await touch('touchMove',[point(65,y),point(290,y+5,4)]);
+    await touch('touchEnd',[point(290,y+5,4)]);await p.clock.runFor(330);
+    assert.equal(await p.locator('.toast-undo:not(:disabled)').count(),0);
+    await touch('touchEnd',[]);await noDelete();
+    const multi=await p.evaluate(()=>touchEvents.filter(([k])=>k==='pointerdown').slice(-2));
+    assert.equal(new Set(multi.map(e=>e[1])).size,2);assert.ok(multi.every(e=>e[2]));
+    await sweep(y);
+    await el.evaluate(n=>{const [,id]=touchEvents.findLast(([name])=>name==='pointerdown');n.releasePointerCapture(id);});
+    await touch('touchMove',[point(60,y)]);await touch('touchEnd',[]);await noDelete();
+    await touch('touchStart',[point(345,y)]);await touch('touchMove',[point(330,y+45)]);await touch('touchMove',[point(170,y+185)]);await touch('touchEnd',[]);await noDelete();
+    y=await center();await sweep(y);await p.locator('#tab-settings').evaluate(n=>n.click());await touch('touchEnd',[]);
+    await p.locator('#tab-memories').evaluate(n=>n.click());await noDelete();
+    y=await center();await sweep(y);const input=p.locator('#search-input');
+    await input.fill('fixture 2');assert.equal(await p.locator('#mem-1').count(),0);
+    await touch('touchEnd',[]);await input.fill('');await noDelete();
+    y=await center();await sweep(y);await touch('touchEnd',[]);await p.clock.runFor(310);
+    const undo=p.locator('.toast-undo:not(:disabled)');await undo.click();await noDelete();
+    await sweep(y);await touch('touchEnd',[]);await p.clock.runFor(6000);await p.locator('#mem-1').waitFor({state:'detached'});
+    assert.deepEqual(writes,['/webapp/api/memories/1']);assert.equal(await p.locator('.memory-card').count(),2);
+    const desktop=await b.newContext();await desktop.addInitScript(install);await desktop.route('**/*',serve);
+    const d=await desktop.newPage();d.on('pageerror',e=>errors.push(e.message));await d.clock.install();await d.goto('http://ui.test/app?tab=memories');
+    const keyboard=d.locator('#mem-2 button');await keyboard.focus();await keyboard.press('Space');await d.clock.runFor(5600);
+    await d.locator('#mem-2').waitFor({state:'detached'});
+    await d.locator('#mem-3').hover();await d.locator('#mem-3 button').click();await d.clock.runFor(250);
+    await d.locator('.toast-undo:not(:disabled)').focus();await d.locator('.toast-undo:not(:disabled)').press('Enter');await d.clock.runFor(5500);
+    assert.deepEqual(writes,['/webapp/api/memories/1','/webapp/api/memories/2']);assert.equal(await d.locator('#mem-3').count(),1);assert.deepEqual(errors,[]);
+  }finally{await b.close();}
+};

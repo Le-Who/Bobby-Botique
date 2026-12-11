@@ -48,7 +48,7 @@ def _role_update(monkeypatch):
     state = get_user_state(user_id)
     state._loaded_from_db = True
     state.last_custom_role_prompt = "Create a science teacher"
-    progress = SimpleNamespace(edit_text=AsyncMock())
+    progress = SimpleNamespace(message_id=201, edit_text=AsyncMock())
     message = MagicMock(spec=Message)
     message.reply_text = AsyncMock(return_value=progress)
     query = SimpleNamespace(

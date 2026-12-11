@@ -7,12 +7,15 @@ from typing import Any
 
 import httpx
 from google.genai.errors import APIError
-from PIL import Image
 
-from app.errors import ErrorCode, classify_error_from_exception, classify_error_from_status_code, tag_error
+from app.errors import ErrorCode, classify_error_from_exception, tag_error
 from app.metrics import metrics_collector
 from app.observability.provider_events import record_provider_exception, record_provider_validation_failure
+from app.observability.redaction import register_provider_credential, sanitize_event
+from app.observability.schema import ExceptionEvidence, fingerprint
 from app.providers.base import AIResponse, BaseAIProvider
+from app.providers.http_stream_policy import status_failure, stream_failure
+from app.providers.sse import json_sse_events
 from app.providers.stream_types import (
     FailurePhase,
     FinishReason,
@@ -23,19 +26,21 @@ from app.providers.stream_types import (
     RetryDisposition,
     RouteUsed,
     StreamCompleted,
-    StreamFailed,
     ThinkingLevel,
     TokenUsage,
     VisibleTextBuffer,
 )
-from app.providers.typed_payloads import openai_messages
+from app.providers.typed_payloads import anthropic_messages_payload, openai_messages
 from app.request_context import get_request_id
-from app.utils.api_logger import api_logger
-from app.utils.image_utils import TaggedImage, save_image_as_bytes
-from app.utils.json_compat import json
+from app.utils.api_logger import APICallTiming, api_logger
+from app.utils.image_utils import LegacyImage, legacy_history_parts, prepare_legacy_images
 from app.utils.network import NetworkErrorHandler
 
 _openrouter_http_client: httpx.AsyncClient | None = NetworkErrorHandler.create_robust_http_client()
+
+
+def _jpeg_base64(data: bytes) -> str:
+    return base64.b64encode(data).decode("utf-8")
 
 
 def _optional_int_item(source: dict[str, Any], name: str) -> int | None:
@@ -62,6 +67,15 @@ class OpenRouterProvider(BaseAIProvider):
 
     provider_name = "openrouter"
 
+    def __init__(self, api_key: str):
+        super().__init__(api_key)
+        self._key_reference = register_provider_credential(self.api_key)
+
+    def _safe_diagnostic(self, value: str) -> str:
+        """Remove the selected credential before any diagnostic length bound."""
+        scrubbed = value.replace(self.api_key, "[redacted]")
+        return str(sanitize_event({"diagnostic": scrubbed})["diagnostic"])[:500]
+
     def _provider_kind(self) -> ProviderKind:
         if self.provider_name == "opencode":
             return ProviderKind.OPENCODE
@@ -69,236 +83,230 @@ class OpenRouterProvider(BaseAIProvider):
             return ProviderKind.FREETHEAI
         return ProviderKind.OPENROUTER
 
+    def _messages_stream_limit(self, model_name: str) -> int | None:
+        return None
+
+    def _get_url_for_model(self, model_name: str) -> str:
+        return self._get_url()
+
+    def _get_headers_for_model(self, model_name: str) -> dict[str, str]:
+        return self._get_headers()
+
     async def stream(self, request: GenerationRequest, *, model_name: str):
-        """Emit typed events from an OpenAI-compatible chat-completions stream."""
-        route = RouteUsed(
-            provider=self._provider_kind(),
-            requested_model=request.models[0],
-            actual_model=model_name,
-        )
-        messages = await openai_messages(request)
+        route = RouteUsed(self._provider_kind(), request.models[0], model_name)
+        limit = self._messages_stream_limit(model_name)
+        is_messages = limit is not None
+        payload: dict[str, Any]
+        if limit is None:
+            messages = await openai_messages(request)
+        else:
+            payload = await anthropic_messages_payload(
+                request, api_model=self._strip_model_prefix(model_name), max_tokens=limit
+            )
+            messages = payload["messages"]
         if not messages:
             record_provider_validation_failure(
                 provider=self.provider_name,
-                requested_model=request.models[0],
+                requested_model=route.requested_model,
                 actual_model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 validation_code="empty_messages",
             )
-            yield StreamFailed(
-                code=ErrorCode.INVALID_REQUEST,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.DO_NOT_RETRY,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="OpenAI-compatible message conversion produced no messages",
-                route=route,
+            diagnostic = "Opencode message" if is_messages else "OpenAI-compatible message"
+            yield stream_failure(
+                route,
+                False,
+                ErrorCode.INVALID_REQUEST,
+                f"{diagnostic} conversion produced no messages",
+                RetryDisposition.DO_NOT_RETRY,
+                KeyDisposition.UNCHANGED,
             )
             return
-
         client = _openrouter_http_client
         if client is None:
-            yield StreamFailed(
-                code=ErrorCode.NETWORK,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.RETRY_LATER,
-                key=KeyDisposition.UNCHANGED,
-                diagnostic="OpenRouter HTTP client is not initialized",
-                route=route,
+            source = "Opencode" if is_messages else "OpenRouter"
+            yield stream_failure(
+                route,
+                False,
+                ErrorCode.NETWORK,
+                f"{source} HTTP client is not initialized",
+                RetryDisposition.RETRY_LATER,
+                KeyDisposition.UNCHANGED,
             )
             return
-
-        thinking_level = None
-        if request.thinking_level is not None and request.thinking_level is not ThinkingLevel.AUTO:
-            thinking_level = request.thinking_level.value
-        payload: dict[str, Any] = {
-            "model": self._strip_model_prefix(model_name),
-            "messages": messages,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        payload.update(self._extra_payload_params(model_name, thinking_level))
-
+        if is_messages:
+            payload["stream"] = True
+        else:
+            level = request.thinking_level
+            thinking = level.value if level is not None and level is not ThinkingLevel.AUTO else None
+            payload = {
+                "model": self._strip_model_prefix(model_name),
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            payload.update(self._extra_payload_params(model_name, thinking))
         text_emitted = False
         finish_reason = FinishReason.from_raw(None)
         usage = TokenUsage()
         text_buffer = VisibleTextBuffer()
-
         try:
             await metrics_collector.record_api_call(self.provider_name, model_name)
             async with client.stream(
                 "POST",
-                self._get_url(),
+                self._get_url_for_model(model_name) if is_messages else self._get_url(),
                 json=payload,
-                headers=self._get_headers(),
+                headers=self._get_headers_for_model(model_name) if is_messages else self._get_headers(),
                 timeout=request.provider_timeout_seconds,
             ) as response:
                 response.raise_for_status()
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip()
-                    if not line.startswith("data: "):
-                        continue
-                    data_str = line[6:]
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+                if is_messages:
+                    prompt_tokens: int | None = None
+                    completion_tokens: int | None = None
+                    cached_tokens: int | None = None
+                    async for current_event, data in json_sse_events(response.aiter_bytes(), chat_completions=False):
+                        event_type = current_event or data.get("type")
+                        native_usage = data.get("usage")
+                        if not isinstance(native_usage, dict):
+                            message = data.get("message")
+                            native_usage = message.get("usage") if isinstance(message, dict) else None
+                        if isinstance(native_usage, dict):
+                            value = native_usage.get("input_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                prompt_tokens = value
+                            value = native_usage.get("output_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                completion_tokens = value
+                            value = native_usage.get("cache_read_input_tokens")
+                            if isinstance(value, int) and not isinstance(value, bool):
+                                cached_tokens = value
 
-                    if "error" in data:
-                        error = data["error"]
-                        status = error.get("code") if isinstance(error, dict) else None
-                        status = status if isinstance(status, int) and not isinstance(status, bool) else 0
-                        code = classify_error_from_status_code(status)
-                        retry = RetryDisposition.TRY_NEXT_KEY
-                        key = KeyDisposition.TRANSIENT_FAILURE
-                        if status == 429:
-                            key = KeyDisposition.RATE_LIMITED
-                        elif self._is_model_access_denied(status, str(error)):
-                            code = ErrorCode.INVALID_REQUEST
-                            key = KeyDisposition.UNCHANGED
-                            retry = RetryDisposition.TRY_NEXT_MODEL
-                        elif status in {401, 403}:
-                            key = KeyDisposition.INVALID
-                        elif status == 402:
-                            key = KeyDisposition.EXHAUSTED
-                        elif status == 400:
-                            key = KeyDisposition.UNCHANGED
-                            retry = RetryDisposition.DO_NOT_RETRY
-                        yield StreamFailed(
-                            code=code,
-                            phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                            retry=RetryDisposition.DO_NOT_RETRY if text_emitted else retry,
-                            key=KeyDisposition.UNCHANGED if text_emitted else key,
-                            diagnostic=f"OpenAI-compatible SSE error; status={status or 'unknown'}",
-                            route=route,
-                        )
-                        return
+                        if event_type == "content_block_delta":
+                            delta = data.get("delta", {})
+                            if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                                text = delta.get("text")
+                                if isinstance(text, str) and (visible := text_buffer.push(text)) is not None:
+                                    text_emitted = True
+                                    yield visible
+                        elif event_type == "message_delta":
+                            delta = data.get("delta", {})
+                            if isinstance(delta, dict) and delta.get("stop_reason"):
+                                finish_reason = FinishReason.from_raw(str(delta["stop_reason"]))
+                        elif event_type == "error":
+                            error = data.get("error", {})
+                            message = str(error.get("message", "")) if isinstance(error, dict) else str(error)
+                            error_type = str(error.get("type", "")) if isinstance(error, dict) else ""
+                            lowered = f"{error_type} {message}".lower()
+                            if "rate" in lowered or "limit" in lowered:
+                                code = ErrorCode.RATE_LIMIT
+                                key = KeyDisposition.RATE_LIMITED
+                            elif "overload" in lowered:
+                                code = ErrorCode.OVERLOADED
+                                key = KeyDisposition.TRANSIENT_FAILURE
+                            else:
+                                code = ErrorCode.GENERIC
+                                key = KeyDisposition.TRANSIENT_FAILURE
+                            yield stream_failure(
+                                route, text_emitted, code, f"Opencode SSE error; reason={code.value}", key=key
+                            )
+                            return
+                else:
+                    async for _, data in json_sse_events(response.aiter_bytes(), chat_completions=True):
+                        if "error" in data:
+                            error = data["error"]
+                            status = error.get("code") if isinstance(error, dict) else None
+                            status = status if isinstance(status, int) and not isinstance(status, bool) else 0
+                            yield status_failure(
+                                route,
+                                text_emitted,
+                                status,
+                                str(error),
+                                f"OpenAI-compatible SSE error; status={status or 'unknown'}",
+                                messages=False,
+                                model_denied=self._is_model_access_denied,
+                                embedded=True,
+                            )
+                            return
 
-                    native_usage = data.get("usage")
-                    if isinstance(native_usage, dict):
-                        usage = TokenUsage(
-                            prompt=_optional_int_item(native_usage, "prompt_tokens"),
-                            completion=_optional_int_item(native_usage, "completion_tokens"),
-                            total=_optional_int_item(native_usage, "total_tokens"),
-                            cached=_optional_int_item(native_usage, "cached_tokens"),
-                        )
+                        native_usage = data.get("usage")
+                        if isinstance(native_usage, dict):
+                            usage = TokenUsage(
+                                prompt=_optional_int_item(native_usage, "prompt_tokens"),
+                                completion=_optional_int_item(native_usage, "completion_tokens"),
+                                total=_optional_int_item(native_usage, "total_tokens"),
+                                cached=_optional_int_item(native_usage, "cached_tokens"),
+                            )
 
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    choice = choices[0]
-                    raw_finish = choice.get("finish_reason")
-                    if raw_finish:
-                        finish_reason = FinishReason.from_raw(str(raw_finish))
-                    text = choice.get("delta", {}).get("content", "")
-                    delta = text_buffer.push(text) if isinstance(text, str) else None
-                    if delta is not None:
-                        text_emitted = True
-                        yield delta
-
-        except asyncio.CancelledError:
-            raise
-        except httpx.HTTPStatusError as exc:
-            error_id = record_provider_exception(
-                exc,
-                provider=self.provider_name,
-                model=model_name,
-                api_key=self.api_key,
-                failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
-            )
-            body_error_type: str | None
-            response_text = ""
-            try:
-                await exc.response.aread()
-                response_text = exc.response.text
-                response_chars = len(response_text)
-            except Exception as body_error:
-                response_chars = None
-                body_error_type = type(body_error).__name__
-            else:
-                body_error_type = None
-            status = exc.response.status_code
-            if status == 429:
-                code = ErrorCode.RATE_LIMIT
-                key = KeyDisposition.RATE_LIMITED
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif self._is_model_access_denied(status, response_text):
-                code = ErrorCode.INVALID_REQUEST
-                key = KeyDisposition.UNCHANGED
-                retry = RetryDisposition.TRY_NEXT_MODEL
-            elif status in {401, 403}:
-                code = ErrorCode.INVALID_KEY
-                key = KeyDisposition.INVALID
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status == 402:
-                code = ErrorCode.QUOTA_EXCEEDED
-                key = KeyDisposition.EXHAUSTED
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status in {502, 503, 504}:
-                code = classify_error_from_status_code(status)
-                key = KeyDisposition.TRANSIENT_FAILURE
-                retry = RetryDisposition.TRY_NEXT_KEY
-            elif status == 400:
-                code = ErrorCode.INVALID_REQUEST
-                key = KeyDisposition.UNCHANGED
-                retry = RetryDisposition.DO_NOT_RETRY
-            else:
-                code = ErrorCode.GENERIC
-                key = KeyDisposition.TRANSIENT_FAILURE
-                retry = RetryDisposition.TRY_NEXT_KEY
-            if text_emitted:
-                retry = RetryDisposition.DO_NOT_RETRY
-                key = KeyDisposition.UNCHANGED
-            yield StreamFailed(
-                code=code,
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=retry,
-                key=key,
-                diagnostic=(
-                    f"HTTP {status}; response_chars={response_chars}; body_error_type={body_error_type or 'none'}"
-                ),
-                route=route,
-                error_id=error_id,
-            )
-            return
+                        choices = data.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        raw_finish = choice.get("finish_reason")
+                        if raw_finish:
+                            finish_reason = FinishReason.from_raw(str(raw_finish))
+                        text = choice.get("delta", {}).get("content", "")
+                        delta = text_buffer.push(text) if isinstance(text, str) else None
+                        if delta is not None:
+                            text_emitted = True
+                            yield delta
+            if is_messages and text_emitted:
+                total = (
+                    prompt_tokens + completion_tokens
+                    if prompt_tokens is not None and completion_tokens is not None
+                    else None
+                )
+                usage = TokenUsage(
+                    prompt=prompt_tokens, completion=completion_tokens, total=total, cached=cached_tokens
+                )
         except Exception as exc:
             error_id = record_provider_exception(
-                exc,
+                ExceptionEvidence.capture(exc),
                 provider=self.provider_name,
                 model=model_name,
-                api_key=self.api_key,
+                key_reference=self._key_reference,
                 failure_phase=(FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT).value,
             )
-            diagnostic = f"{type(exc).__name__}: {exc}"[:500].replace(self.api_key, "[redacted]")
-            yield StreamFailed(
-                code=classify_error_from_exception(exc),
-                phase=FailurePhase.AFTER_TEXT if text_emitted else FailurePhase.BEFORE_TEXT,
-                retry=(RetryDisposition.DO_NOT_RETRY if text_emitted else RetryDisposition.TRY_NEXT_KEY),
-                key=(KeyDisposition.UNCHANGED if text_emitted else KeyDisposition.TRANSIENT_FAILURE),
-                diagnostic=diagnostic,
-                route=route,
-                error_id=error_id,
-            )
+            if isinstance(exc, httpx.HTTPStatusError):
+                body = ""
+                response_chars = None
+                body_error_type = "none"
+                try:
+                    await exc.response.aread()
+                    body = exc.response.text
+                    response_chars = len(body)
+                except Exception as body_error:
+                    body_error_type = type(body_error).__name__
+                status = exc.response.status_code
+                prefix = "Opencode " if is_messages else ""
+                diagnostic = (
+                    f"{prefix}HTTP {status}; response_chars={response_chars}; body_error_type={body_error_type}"
+                )
+                yield status_failure(
+                    route,
+                    text_emitted,
+                    status,
+                    body,
+                    diagnostic,
+                    messages=is_messages,
+                    model_denied=self._is_model_access_denied,
+                    error_id=error_id,
+                )
+            else:
+                yield stream_failure(
+                    route,
+                    text_emitted,
+                    classify_error_from_exception(exc),
+                    self._safe_diagnostic(f"{type(exc).__name__}: {exc}"),
+                    error_id=error_id,
+                )
             return
-
         if not text_emitted:
-            yield StreamFailed(
-                code=ErrorCode.EMPTY_RESPONSE,
-                phase=FailurePhase.BEFORE_TEXT,
-                retry=RetryDisposition.TRY_NEXT_KEY,
-                key=KeyDisposition.TRANSIENT_FAILURE,
-                diagnostic="OpenAI-compatible stream completed without visible text",
-                route=route,
+            source = "Opencode messages" if is_messages else "OpenAI-compatible"
+            yield stream_failure(
+                route, False, ErrorCode.EMPTY_RESPONSE, f"{source} stream completed without visible text"
             )
             return
-
-        yield StreamCompleted(
-            finish_reason=finish_reason,
-            usage=usage,
-            grounding=GroundingReport(),
-            route=route,
-        )
+        yield StreamCompleted(finish_reason, usage, GroundingReport(), route)
 
     def _is_model_access_denied(self, status: int, response_text: str) -> bool:
         """Allow compatible endpoints to distinguish model access from bad auth."""
@@ -361,6 +369,124 @@ class OpenRouterProvider(BaseAIProvider):
             )
         return tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {status}")
 
+    def _legacy_failure(self, model: str, diagnostic: str, text: str) -> AIResponse:
+        return AIResponse(
+            text=text, token_count=0, success=False, error_message=diagnostic, provider=self.provider_name, model=model
+        )
+
+    async def _post_legacy_json(
+        self,
+        model: str,
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        start_time: APICallTiming,
+        user_id: int | None,
+        chat_id: int | None,
+        *,
+        messages: bool,
+    ) -> Any:
+        label = "Opencode Messages" if messages else "OpenRouter"
+        metric = "opencode" if messages else "openrouter"
+        try:
+            client = _openrouter_http_client
+            if client is None:
+                raise RuntimeError("OpenRouter HTTP client not initialized")
+            await metrics_collector.record_api_call(self.provider_name, model)
+            response = await asyncio.wait_for(client.post(url, json=payload, headers=headers), timeout=90.0)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as exc:
+            return await self._handle_http_error(exc, model, start_time, user_id, chat_id)
+        except TimeoutError as exc:
+            self._record_legacy_error(exc, model)
+            diagnostic = f"{label} API request timed out for model {model}"
+            category = "timeout"
+            text = tag_error(ErrorCode.TIMEOUT, "⏰ Превышено время ожидания ответа от API. Попробуйте позже.")
+        except (APIError, httpx.HTTPError) as exc:
+            if messages and not isinstance(exc, httpx.HTTPError):
+                raise
+            self._record_legacy_error(exc, model)
+            diagnostic = self._safe_diagnostic(f"{label} API error: {type(exc).__name__}: {exc}")
+            category = "api"
+            text = tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {diagnostic}")
+        logging.error(diagnostic)
+        await metrics_collector.record_error(f"{metric}_{category}", diagnostic)
+        self._log_failure(start_time, model, diagnostic, user_id, chat_id)
+        return self._legacy_failure(model, diagnostic, text)
+
+    async def _run_unary(self, model, user_id, chat_id, prepare, decode, *, messages=False) -> AIResponse:
+        label, metric = ("Opencode Messages", "opencode") if messages else ("OpenRouter", "openrouter")
+        trace_name = "opencode" if messages else self.provider_name
+        handled_errors = Exception if messages else (APIError, httpx.HTTPError)
+        start = None
+        try:
+            start = api_logger.log_request(
+                trace_name,
+                model=model,
+                key_reference=self._key_reference,
+                transport="messages" if messages else "chat_completions",
+            )
+            request = await prepare()
+            if request is None:
+                msg = f"Failed to create valid messages for {label} API"
+                logging.error(msg)
+                await metrics_collector.record_error(f"{metric}_content_creation", msg)
+                return self._legacy_failure(model, msg, f"❌ {msg}")
+            url, headers, payload = request
+            body = await self._post_legacy_json(
+                model, url, headers, payload, start, user_id, chat_id, messages=messages
+            )
+            if isinstance(body, AIResponse):
+                return body
+            reply = decode(body)
+            if reply is None or not reply[0]:
+                kind, code, human = (
+                    ("invalid", ErrorCode.INVALID_RESPONSE, "некорректный")
+                    if reply is None
+                    else ("empty", ErrorCode.EMPTY_RESPONSE, "пустой")
+                )
+                msg = f"{label} API returned {kind} response"
+                if messages:
+                    logging.error(
+                        msg,
+                        extra={
+                            "_event_name": "provider.response_invalid",
+                            "provider": "opencode",
+                            "model": model,
+                            "response_type": type(body).__name__,
+                            "response_field_count": len(body) if isinstance(body, dict) else 0,
+                        },
+                    )
+                else:
+                    logging.error(msg)
+                await metrics_collector.record_error(f"{metric}_{kind}_response", msg)
+                self._log_failure(start, model, msg, user_id, chat_id)
+                return self._legacy_failure(
+                    model, msg, tag_error(code, f"❌ API вернул {human} ответ. Попробуйте еще раз.")
+                )
+            text, tokens, cached = reply
+            if cached:
+                logging.debug(
+                    "%s prompt cache hit: model=%s cached=%d total=%d",
+                    "Opencode" if messages else self.provider_name,
+                    model,
+                    cached,
+                    tokens,
+                )
+            if start is not None:
+                api_logger.log_response(trace_name, start, model=model, response_length=len(text), token_count=tokens)
+            return AIResponse(text=text, token_count=tokens, success=True, provider=self.provider_name, model=model)
+        except handled_errors as exc:
+            self._record_legacy_error(exc, model)
+            msg = self._safe_diagnostic(str(exc))
+            logging.error("%s API generic error: %s", label, msg)
+            await metrics_collector.record_error(f"{metric}_api", msg)
+            self._log_failure(start, model, msg, user_id, chat_id)
+            return self._legacy_failure(
+                model, msg, tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {msg}")
+            )
+
     async def _execute_request(
         self,
         history: list[dict[str, Any]],
@@ -374,170 +500,37 @@ class OpenRouterProvider(BaseAIProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
     ) -> AIResponse:
-        start_time = None
-
-        try:
-            start_time = api_logger.log_request(
-                self.provider_name,
-                model=model_name,
-                api_key=self.api_key,
-                transport="chat_completions",
-            )
-
+        async def prepare():
             messages = await self._build_messages(history, system_instruction)
             if not messages:
-                msg = "Failed to create valid messages for OpenRouter API"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_content_creation", msg)
-                return AIResponse(
-                    text=f"❌ {msg}",
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            url = self._get_url()
-            headers = self._get_headers()
+                return None
+            url, headers = self._get_url(), self._get_headers()
             api_model = self._strip_model_prefix(model_name)
-            payload: dict = {"model": api_model, "messages": messages}
+            payload = {"model": api_model, "messages": messages}
             payload.update(self._extra_payload_params(model_name, thinking_level))
             if tools:
                 payload["tools"] = tools
                 if tool_choice:
                     payload["tool_choice"] = tool_choice
             logging.debug(
-                "%s: sending %d messages to %s (api_model=%s)",
-                self.provider_name,
-                len(messages),
-                model_name,
-                api_model,
+                "%s: sending %d messages to %s (api_model=%s)", self.provider_name, len(messages), model_name, api_model
             )
+            return url, headers, payload
 
-            try:
-                if _openrouter_http_client is None:
-                    raise RuntimeError("OpenRouter HTTP client not initialized")
-                await metrics_collector.record_api_call(self.provider_name, model_name)
-                response = await asyncio.wait_for(
-                    _openrouter_http_client.post(url, json=payload, headers=headers),
-                    timeout=90.0,
-                )
-                response.raise_for_status()
-                response_data = response.json()
-            except httpx.HTTPStatusError as e:
-                return await self._handle_http_error(e, model_name, start_time, user_id, chat_id)
-            except TimeoutError as error:
-                self._record_legacy_error(error, model_name)
-                msg = f"OpenRouter API request timed out for model {model_name}"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_timeout", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.TIMEOUT,
-                        "⏰ Превышено время ожидания ответа от API. Попробуйте позже.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-            except (APIError, httpx.HTTPError) as e:
-                self._record_legacy_error(e, model_name)
-                msg = f"OpenRouter API error: {e!r}"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_api", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(ErrorCode.GENERIC, f"❌ Ошибка API: {msg}"),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            if not response_data or "choices" not in response_data or not response_data["choices"]:
-                msg = "OpenRouter API returned invalid response"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_invalid_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.INVALID_RESPONSE,
-                        "❌ API вернул некорректный ответ. Попробуйте еще раз.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            response_text = response_data["choices"][0].get("message", {}).get("content", "")
-            if not response_text:
-                msg = "OpenRouter API returned empty response"
-                logging.error(msg)
-                await metrics_collector.record_error("openrouter_empty_response", msg)
-                self._log_failure(start_time, model_name, msg, user_id, chat_id)
-                return AIResponse(
-                    text=tag_error(
-                        ErrorCode.EMPTY_RESPONSE,
-                        "❌ API вернул пустой ответ. Попробуйте еще раз.",
-                    ),
-                    token_count=0,
-                    success=False,
-                    error_message=msg,
-                    provider=self.provider_name,
-                    model=model_name,
-                )
-
-            usage_data = response_data.get("usage") or {}
-            token_count = usage_data.get("total_tokens", 0)
-            cached_tokens = usage_data.get("prompt_tokens_details", {}).get("cached_tokens", 0) or usage_data.get(
+        def decode(data):
+            if not data or "choices" not in data or not data["choices"]:
+                return None
+            text = data["choices"][0].get("message", {}).get("content", "")
+            if not text:
+                return "", 0, 0
+            usage = data.get("usage") or {}
+            tokens = usage.get("total_tokens", 0)
+            cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or usage.get(
                 "cache_read_input_tokens", 0
             )
-            if cached_tokens:
-                logging.debug(
-                    "%s prompt cache hit: model=%s cached=%d total=%d",
-                    self.provider_name,
-                    model_name,
-                    cached_tokens,
-                    token_count,
-                )
+            return text, tokens, cached
 
-            if start_time is not None:
-                api_logger.log_response(
-                    "openrouter",
-                    start_time,
-                    model=model_name,
-                    response_length=len(response_text),
-                    token_count=token_count,
-                )
-
-            return AIResponse(
-                text=response_text,
-                token_count=token_count,
-                success=True,
-                provider=self.provider_name,
-                model=model_name,
-            )
-
-        except (APIError, httpx.HTTPError) as e:
-            self._record_legacy_error(e, model_name)
-            logging.error("OpenRouter API generic error: %s", e, exc_info=True)
-            await metrics_collector.record_error("openrouter_api", str(e))
-            self._log_failure(start_time, model_name, str(e), user_id, chat_id)
-            return AIResponse(
-                text=tag_error(ErrorCode.GENERIC, f"❌ Произошла непредвиденная ошибка API: {e}"),
-                token_count=0,
-                success=False,
-                error_message=str(e),
-                provider=self.provider_name,
-                model=model_name,
-            )
+        return await self._run_unary(model_name, user_id, chat_id, prepare, decode)
 
     async def _build_messages(self, history: list, system_instruction: str | None) -> list:
         """Convert Gemini-format history → OpenAI-format messages."""
@@ -547,28 +540,7 @@ class OpenRouterProvider(BaseAIProvider):
             if content:
                 messages.append({"role": "system", "content": content})
 
-        image_tasks = []
-        for item in history:
-            if not isinstance(item, dict):
-                continue
-            parts = item.get("parts", [])
-            if not isinstance(parts, list):
-                parts = [parts] if parts is not None else []
-
-            for part in parts:
-                if isinstance(part, TaggedImage) and not part.pre_compressed:
-                    image_tasks.append(
-                        save_image_as_bytes(part.data, cache_key=part.cache_key, task_type=part.task_type)
-                    )
-                elif isinstance(part, (bytes, bytearray, Image.Image)):
-                    image_data = bytes(part) if isinstance(part, bytearray) else part
-                    image_tasks.append(save_image_as_bytes(image_data))
-
-        processed_images = []
-        if image_tasks:
-            processed_images = await asyncio.gather(*image_tasks, return_exceptions=True)
-
-        img_idx = 0
+        resolve_image = await prepare_legacy_images(history)
         for item in history:
             if not isinstance(item, dict):
                 continue
@@ -576,41 +548,16 @@ class OpenRouterProvider(BaseAIProvider):
             if role == "model":
                 role = "assistant"
 
-            parts = item.get("parts", [])
-            if not isinstance(parts, list):
-                parts = [parts] if parts is not None else []
+            parts = legacy_history_parts(item)
 
             content_parts = []
             for part in parts:
-                img_bytes: bytes | None = None
-
-                if isinstance(part, TaggedImage):
-                    if part.pre_compressed:
-                        img_bytes = part.data
-                    else:
-                        res = processed_images[img_idx]
-                        img_idx += 1
-                        img_bytes = res if not isinstance(res, BaseException) else None
-
+                if isinstance(part, LegacyImage):
+                    img_bytes = resolve_image(part)
                     if img_bytes:
-                        img_b64 = await asyncio.to_thread(lambda b=img_bytes: base64.b64encode(b).decode("utf-8"))  # type: ignore[misc]
+                        encoded = await asyncio.to_thread(_jpeg_base64, img_bytes)
                         content_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                            }
-                        )
-                elif isinstance(part, (bytes, bytearray, Image.Image)):
-                    res = processed_images[img_idx]
-                    img_idx += 1
-                    img_bytes = res if not isinstance(res, BaseException) else None
-                    if img_bytes:
-                        img_b64 = await asyncio.to_thread(lambda b=img_bytes: base64.b64encode(b).decode("utf-8"))  # type: ignore[misc]
-                        content_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                            }
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
                         )
                 else:
                     text = str(part)
@@ -634,6 +581,7 @@ class OpenRouterProvider(BaseAIProvider):
         chat_id,
     ) -> AIResponse:
         error_id = self._record_legacy_error(e, model)
+        request_id = e.response.headers.get("x-request-id")
         msg = f"OpenRouter API HTTP error: {e.response.status_code}"
         logging.error(
             "OpenRouter API HTTP error",
@@ -643,7 +591,7 @@ class OpenRouterProvider(BaseAIProvider):
                 "model": model,
                 "status_code": e.response.status_code,
                 "response_chars": len(e.response.text),
-                "provider_request_id": e.response.headers.get("x-request-id"),
+                "provider_request_id_fingerprint": fingerprint(request_id.encode("utf-8")) if request_id else None,
                 "error_id": error_id,
             },
         )
@@ -653,21 +601,14 @@ class OpenRouterProvider(BaseAIProvider):
         status = e.response.status_code
         text = self._build_http_error_tag(status, e.response.text, model)
 
-        return AIResponse(
-            text=text,
-            token_count=0,
-            success=False,
-            error_message=msg,
-            provider=self.provider_name,
-            model=model,
-        )
+        return self._legacy_failure(model, msg, text)
 
     def _record_legacy_error(self, error: Exception, model: str) -> str:
         return api_logger.log_error(
             self.provider_name,
-            error,
+            ExceptionEvidence.capture(error),
             context={
-                "api_key": self.api_key,
+                "key_reference": self._key_reference,
                 "model": model,
                 "failure_phase": "request",
             },
@@ -690,8 +631,6 @@ def _has_multimodal_content(history: list) -> bool:
     for message in history:
         parts = message.get("parts", [])
         for part in parts:
-            if isinstance(part, (Image.Image, TaggedImage)):
-                return True
-            if isinstance(part, (bytes, bytearray)):
+            if isinstance(part, LegacyImage):
                 return True
     return False

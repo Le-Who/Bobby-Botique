@@ -386,9 +386,42 @@ async def test_key_rotation_does_not_restart_model_first_text_budget(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["initial_lookup", "initial_quota", "rotation_lookup", "rotation_quota"])
+@pytest.mark.parametrize(
+    "stage", ["initial_lookup", "initial_quota", "rotation_lookup", "rotation_quota", "before_rotation"]
+)
 async def test_key_preparation_obeys_model_deadline_and_awaits_cleanup(monkeypatch, stage):
+    from contextlib import asynccontextmanager
+
+    now, budget = 0.0, 0.03
+    active_deadlines = {}
+    entries = []
+    before_rotation = stage == "before_rotation"
     blocked_closed = asyncio.Event()
+
+    def advance(value):
+        nonlocal now
+        now = value
+        for scope, deadline in active_deadlines.items():
+            if deadline is not None and deadline <= now:
+                scope.reschedule(asyncio.get_running_loop().time())
+
+    @asynccontextmanager
+    async def clock_timeout(delay):
+        async with asyncio.timeout(0 if delay == 0 else None) as scope:
+            active_deadlines[scope] = None if delay is None else now + delay
+            try:
+                yield
+            finally:
+                del active_deadlines[scope]
+
+    async def wait_for(awaitable, *, timeout):
+        if timeout == 0:
+            return await asyncio.wait_for(awaitable, timeout=0)
+        async with clock_timeout(timeout):
+            item = await awaitable
+        if now == 0 and isinstance(item[1], StreamFailed):
+            advance(budget if before_rotation else budget / 2)
+        return item
 
     async def script(key, pool, closed):
         yield StreamFailed(
@@ -399,12 +432,19 @@ async def test_key_preparation_obeys_model_deadline_and_awaits_cleanup(monkeypat
             diagnostic="synthetic overload",
         )
 
-    router, request, pool, started, closed, tasks = install(monkeypatch, script, budget=0.03)
+    router, request, pool, started, closed, tasks = install(monkeypatch, script, budget=budget)
+    clock = SimpleNamespace(**vars(asyncio))
+    clock.get_running_loop = lambda: SimpleNamespace(time=lambda: now)
+    clock.timeout, clock.wait_for = clock_timeout, wait_for
+    monkeypatch.setattr("app.providers.router.asyncio", clock)
     monkeypatch.setattr("app.providers.router.KEY_RACE_HEDGE_DELAY_SECONDS", 1.0)
     resolve = pool.resolve_exact_ai_request
     reserve = pool.reserve_key_usage
 
     async def block():
+        deadlines = (value for value in active_deadlines.values() if value is not None)
+        entries.append((now, min(deadlines, default=None)))
+        advance(budget)
         try:
             await asyncio.Event().wait()
         finally:
@@ -419,19 +459,25 @@ async def test_key_preparation_obeys_model_deadline_and_awaits_cleanup(monkeypat
         return await resolve(model, excluded_key_hashes=excluded_key_hashes)
 
     async def quota(key, model, provider):
-        if stage == "initial_quota" or (stage == "rotation_quota" and key == "reserve"):
+        if stage == "initial_quota" or (stage in {"rotation_quota", "before_rotation"} and key == "reserve"):
             await block()
         return await reserve(key, model, provider)
 
     monkeypatch.setattr(pool, "resolve_exact_ai_request", lookup)
     monkeypatch.setattr(pool, "reserve_key_usage", quota)
-    events = await asyncio.wait_for(collect(router.stream(request)), 0.5)
+    stream = ((event, blocked_closed.is_set()) async for event in router.stream(request))
+    [(event, cleaned_at_delivery)] = await asyncio.wait_for(collect(stream), 0.5)
 
-    assert len(events) == 1 and isinstance(events[0], StreamFailed)
-    assert events[0].code is ErrorCode.TIMEOUT
-    assert events[0].key is KeyDisposition.UNCHANGED
-    assert blocked_closed.is_set()
-    assert started == (["first", "second"] if stage.startswith("rotation") else [])
+    assert isinstance(event, StreamFailed)
+    assert event.code is ErrorCode.TIMEOUT
+    assert event.key is KeyDisposition.UNCHANGED
+    assert cleaned_at_delivery is not before_rotation
+    assert entries == (
+        [] if before_rotation else [(budget / 2 if stage.startswith("rotation") else 0, pytest.approx(budget))]
+    )
+    if before_rotation:
+        assert not pool.reserve_checked.is_set()
+    assert started == ([] if stage.startswith("initial") else ["first", "second"])
     assert closed == set(started)
     assert all(task.done() for task in tasks)
 

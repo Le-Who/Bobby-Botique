@@ -51,6 +51,21 @@ def isolated_summary_settings(monkeypatch):
     )
 
 
+async def typed_text_cost(ctx) -> int:
+    from app.providers.request_factory import generation_request_from_history
+    from app.providers.stream_types import TextPart
+
+    request = await generation_request_from_history(
+        models=("gemini-fixture",), history=ctx.history, system_instruction=ctx.system_instruction
+    )
+    return sum(
+        estimate_tokens_cyrillic(part.text)
+        for turn in request.turns
+        for part in turn.parts
+        if isinstance(part, TextPart)
+    )
+
+
 def make_msg(role: str, text: str) -> dict:
     """Create a message dict."""
     return {"role": role, "parts": [text]}
@@ -85,7 +100,38 @@ def test_summary_context_uses_controlled_preamble_and_ack_without_reexpanding_da
     ]
 
 
-def test_edited_summary_wrapper_counts_toward_provider_context_budget():
+@pytest.mark.parametrize("cost", [29_999, 30_000, 30_001])
+async def test_dropped_tokens_and_digest_measure_different_views_of_the_turn(cost):
+    import hashlib
+
+    history = [make_msg("user", "Q" * (3 * cost)), *(make_msg("model", "ю") for _ in range(4))]
+    result = ContextAssembler().assemble(history, " 🐈 ", "system|user:🛠", token_budget=12_000)
+    assert result.dropped_tokens == cost and result.messages_dropped == 1
+    assert result.llm_summarization_scheduled is (cost >= LLM_SUMMARY_TOKEN_THRESHOLD)
+    text = [" ".join(m["parts"]) for m in result.history]
+    full = result.system_instruction + "".join(f"|{m['role']}:{t}" for m, t in zip(result.history, text, strict=True))
+    assert result.audit_hash == hashlib.sha256(full.encode()).hexdigest()[:12]
+    assert result.budget.history + result.budget.summary + result.budget.user_message == await typed_text_cost(result)
+    assert result.retained_history == history[1:] and len(result.history) < len(result.retained_history) + 3
+
+
+def test_summary_keeps_last_nonempty_snippets_per_role_in_chronological_order():
+    history = [
+        *(make_msg("user", str(i)) for i in range(12)),
+        make_msg("tool", "must not appear"),
+        make_msg("user", ""),
+        *(make_msg("model", f"answer {i}") for i in range(7)),
+        make_msg("model", "я" * 151),
+        *(make_msg("model", "retained") for _ in range(4)),
+    ]
+    result = ContextAssembler().assemble(history, "?", "s", existing_summary=" prior ", token_budget=12_000)
+    assert result.summary == (
+        "prior\nТемы пользователя: 7 | 8 | 9 | 10 | 11\nКлючевые ответы: answer 5 | answer 6 | " + "я" * 150 + "..."
+    )
+    assert result.retained_history == history[-4:]
+
+
+async def test_edited_summary_wrapper_counts_toward_provider_context_budget():
     from app.prompt_registry import prompt_scope
 
     assembler = ContextAssembler()
@@ -97,9 +143,7 @@ def test_edited_summary_wrapper_counts_toward_provider_context_budget():
             system_instruction="Assist.",
             token_budget=18_000,
         )
-    final_tokens = estimate_tokens_cyrillic(result.system_instruction) + sum(
-        estimate_tokens_cyrillic(assembler._extract_text(message)) for message in result.history
-    )
+    final_tokens = estimate_tokens_cyrillic(result.system_instruction) + await typed_text_cost(result)
     assert final_tokens + result.budget.response_reserve <= 18_000
     assert result.budget.used == final_tokens + result.budget.response_reserve
 
@@ -333,6 +377,104 @@ class TestRoleAlternation:
             assert result.history[i]["role"] != result.history[i - 1]["role"], (
                 f"Consecutive same roles at index {i - 1} and {i}: {result.history[i - 1]['role']}"
             )
+
+    def test_assembled_groups_preserve_boundaries_parts_and_caller_owned_lists(self):
+        shared = ["ещё 🐈", {"text": "общая часть"}]
+        opaque = {"inline_data": {"data": b"\x00\xa0", "mime_type": "image/png"}}
+        user_parts = [opaque, "последний"]
+        original = [
+            {"role": "user", "parts": shared, "marker": 1},
+            {"role": "user", "parts": []},
+            {"role": "user", "parts": shared, "marker": 2},
+            {"role": "model", "parts": ["ответ"]},
+            {"role": "tool", "parts": ["событие"]},
+            {"role": "tool", "parts": ["результат"]},
+            {"role": "user", "parts": ["первый"]},
+        ]
+        expected = [
+            {"role": "user", "parts": shared * 2, "marker": 1},
+            {"role": "model", "parts": ["ответ"]},
+            {"role": "tool", "parts": ["событие", "результат"]},
+            {"role": "user", "parts": ["первый", *user_parts]},
+        ]
+
+        result = self.assembler.assemble(original, "последний", "system", user_parts=user_parts)
+
+        assert result.history == expected
+        assert result.retained_history == original
+        assert result.history[-1]["parts"][1] is opaque
+        result.history[0]["parts"].append("новое")
+        result.history[-1]["parts"].clear()
+        assert shared == ["ещё 🐈", {"text": "общая часть"}]
+        assert user_parts == [opaque, "последний"]
+        assert result.retained_history[0]["parts"] == shared
+        assert original[-1]["parts"] == ["первый"]
+
+    @pytest.mark.asyncio
+    async def test_precounted_text_uses_the_emitted_role_groups_and_untrimmed_unicode_for_audit(self):
+        import hashlib
+
+        history = [
+            make_msg("user", "   "),
+            make_msg("model", " ёж "),
+            make_msg("model", "🫐"),
+            make_msg("user", "конец"),
+        ]
+        result = self.assembler.assemble(history, " потом ", "роль")
+        assert result.budget.history + result.budget.user_message == await typed_text_cost(result)
+        expected = "роль|user:|model: ёж  🫐|user:конец потом"
+        assert result.audit_hash == hashlib.sha256(expected.encode()).hexdigest()[:12]
+
+    @pytest.mark.asyncio
+    async def test_merging_custom_parts_can_change_source_after_history_was_counted(self):
+        history = [make_msg("user", "а"), make_msg("user", "б")]
+
+        class ReplacingParts(list):
+            def __radd__(self, other):
+                history[1]["parts"] = ["б"]
+                return other + ["добавленный текст " * 41]
+
+        history[1]["parts"] = ReplacingParts(["б"])
+        result = self.assembler.assemble(history, "с", "система")
+        assert result.budget.history + result.budget.user_message == await typed_text_cost(result)
+        assert result.history[0]["parts"][1] == "добавленный текст " * 41
+
+    def test_assembled_adjacent_parts_preserve_custom_addition_dispatch(self):
+        class LoggedParts(list):
+            def __add__(self, other):
+                return [*self, "left dispatch", *other]
+
+        class ExportParts(list):
+            def __radd__(self, other):
+                return LoggedParts([*other, "right dispatch", *self])
+
+        history = [
+            make_msg("user", "first"),
+            {"role": "user", "parts": ExportParts(["second"])},
+        ]
+        result = self.assembler.assemble(history, "third", "S")
+        assert result.history == [
+            {"role": "user", "parts": ["first", "right dispatch", "second", "left dispatch", "third"]},
+        ]
+        assert history[0]["parts"] == ["first"]
+        assert history[1]["parts"] == ["second"]
+
+    def test_custom_addition_can_return_caller_owned_plain_list(self):
+        shared = ["owned elsewhere"]
+
+        class BorrowedParts(list):
+            def __radd__(self, other):
+                return shared
+
+        history = [make_msg("user", "first"), {"role": "user", "parts": BorrowedParts(["second"])}]
+        result = self.assembler.assemble(history, "third", "S")
+        assert result.history == [{"role": "user", "parts": ["owned elsewhere", "third"]}]
+        assert shared == ["owned elsewhere"]
+
+    @pytest.mark.parametrize("invalid_parts", ["not-parts", ("part",), {"text": "not a parts list"}])
+    def test_adjacent_invalid_parts_do_not_silently_turn_into_elements(self, invalid_parts):
+        with pytest.raises(TypeError):
+            self.assembler.assemble([make_msg("user", "first"), {"role": "user", "parts": invalid_parts}], "new", "S")
 
     def test_proper_alternation_with_summary(self):
         result = self.assembler.assemble(
@@ -653,7 +795,7 @@ class TestBudgetAccounting:
         assert result.budget.user_message > 0
         assert result.budget.user_message == estimate_tokens_cyrillic(msg)
 
-    def test_first_local_summary_cannot_push_prompt_over_budget(self):
+    async def test_first_local_summary_cannot_push_prompt_over_budget(self):
         history = [make_msg("user" if index % 2 == 0 else "model", "Ж" * 300) for index in range(40)]
         token_budget = 18_000
 
@@ -664,9 +806,7 @@ class TestBudgetAccounting:
             token_budget=token_budget,
         )
 
-        final_prompt_tokens = estimate_tokens_cyrillic(result.system_instruction) + sum(
-            estimate_tokens_cyrillic(self.assembler._extract_text(message)) for message in result.history
-        )
+        final_prompt_tokens = estimate_tokens_cyrillic(result.system_instruction) + await typed_text_cost(result)
         assert result.was_truncated
         assert result.budget.used <= token_budget
         assert final_prompt_tokens + result.budget.response_reserve <= token_budget

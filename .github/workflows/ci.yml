@@ -134,6 +134,7 @@ jobs:
       DATABASE_URL: "postgresql://test:test@localhost:5432/test"
       TEST_DATABASE_URL: "postgresql://test:test@localhost:5432/test"
       GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL: "true"
+      GEMAIBOT_REQUIRE_BROWSER_TESTS: "1"
       ADMIN_ID: "123456"
       GEMINI_API_KEYS: "test-key"
       TAVILY_API_KEYS: "test-key"
@@ -145,6 +146,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
       - name: Set up pinned uv with dependency cache
         uses: astral-sh/setup-uv@v7
         with:
@@ -155,9 +161,16 @@ jobs:
         run: uv sync --locked --link-mode copy
       - name: Require isolated test services
         run: >-
-          python -c "import os; assert os.environ.get('TEST_DATABASE_URL'),
-          'TEST_DATABASE_URL must be set';
-          assert os.environ.get('TEST_REDIS_URL'), 'TEST_REDIS_URL must be set'"
+          python -c "import os, sys;
+          required = {'DATABASE_URL': None, 'TEST_DATABASE_URL': None, 'TEST_REDIS_URL': None,
+          'GEMAIBOT_TEST_DATABASE_IS_EPHEMERAL': 'true', 'GEMAIBOT_REQUIRE_BROWSER_TESTS': '1'};
+          invalid = [k for k, v in required.items() if not os.getenv(k) or (v is not None and os.getenv(k) != v)];
+          sys.exit('Missing or invalid CI prerequisites: ' + ', '.join(invalid) if invalid else 0)"
+      - name: Install locked Chromium for browser and database contracts
+        working-directory: tests/browser
+        run: |
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright install --with-deps --only-shell chromium
       - name: Apply migrations
         run: |
           uv run --locked python scripts/migrate.py
@@ -198,7 +211,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Run required browser regressions
         run: >-
-          uv run --locked pytest tests/ -m browser -n 0
+          uv run --locked pytest tests/ -m "browser and not integration" -n 0
           --override-ini="addopts=" --timeout=30 -v
 
   container-smoke:

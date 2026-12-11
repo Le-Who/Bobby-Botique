@@ -13,6 +13,7 @@ from app import state
 from app.handlers import menus
 from app.handlers.callback_input import callback_argument, callback_integer, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
+from app.handlers.interaction_work import begin_text_input_intent, pending_rename_id, prepare_rename_input
 from app.metrics import role_conv_metrics
 from app.repos.conversations import (
     delete_conversation,
@@ -206,8 +207,6 @@ async def conv_delete_ask_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def conv_rename_ask_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Спрашивает новое название беседы"""
-    from app.handlers.interaction_work import begin_text_input_intent, bind_context_text_input, prepare_text_input
-
     query = await editable_callback(update)
     if query is None:
         return
@@ -218,16 +217,13 @@ async def conv_rename_ask_callback(update: Update, context: ContextTypes.DEFAULT
     input_intent = begin_text_input_intent(query.from_user.id)
     await query.answer()
 
-    if not await prepare_text_input(
-        query.from_user.id, query.message, query.answer, context.user_data, input_intent=input_intent
-    ):
+    owner = await prepare_rename_input(
+        query.from_user.id, query, context.user_data, input_intent, "rename_conv_id", conv_id
+    )
+    if owner is None:
         return
-    owner = state.begin_interaction(query.from_user.id, "rename")
-    bind_context_text_input(owner, context.user_data)
-    if context.user_data is not None:
-        context.user_data["rename_conv_id"] = conv_id
 
-    keyboard = [[InlineKeyboardButton("↩️ Отмена", callback_data="conv_rename_cancel")]]
+    keyboard = [[InlineKeyboardButton("↩️ Отмена", callback_data=f"conv_rename_cancel:{owner.token}")]]
 
     await query.edit_message_text(
         f"✏️ Введите новое название для беседы {conv_id} (одной строкой):",
@@ -240,10 +236,15 @@ async def conv_rename_cancel_callback(update: Update, context: ContextTypes.DEFA
     query = await editable_callback(update)
     if query is None:
         return
+    data = context.user_data
+    if (
+        data is None
+        or pending_rename_id(data, "rename_conv_id", query.message, cancel_token=callback_argument(query)) is None
+    ):
+        await query.answer("Запрос уже устарел.")
+        return
+    data.pop("rename_conv_id", None)
     await query.answer("❌ Переименование отменено")
-
-    if context.user_data is not None:
-        context.user_data.pop("rename_conv_id", None)
 
     await send_conversation_selection(
         query,

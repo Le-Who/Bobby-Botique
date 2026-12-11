@@ -7,7 +7,7 @@ Validates that:
 """
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -178,28 +178,25 @@ class TestMetricsSnapshotAtomicity:
 
     @pytest.mark.asyncio
     async def test_api_only_interval_is_persisted(self, metrics_collector):
-        today = datetime.now(time_utils.get_kyiv_tz()).date().isoformat()
-        metrics_collector._process_event(
-            {
-                "type": "api_call",
-                "api_name": "gemini",
-                "model": "flash",
-                "user_id": 42,
-                "timestamp": "2026-10-23T10:00:00",
-                "request_id": "test",
-            }
-        )
+        instant = datetime(2026, 10, 23, 23, 59, 59, 999000, tzinfo=time_utils.get_kyiv_tz())
+        event_day = instant.date()
         with (
+            patch("app.metrics.datetime", wraps=datetime) as clock,
             patch("app.metrics.db.db_query", new_callable=AsyncMock) as query,
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock) as execute_many,
             patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
+            clock.now.side_effect = lambda tz: instant.astimezone(tz)
+            await metrics_collector.record_api_call("gemini", "flash", request_id="test", user_id=42)
+            instant += timedelta(milliseconds=2)
             await metrics_collector._save_metrics_to_db()
         assert query.await_count == 2
+        assert [entry.args[1][0] for entry in query.await_args_list] == [event_day, event_day]
         assert query.await_args_list[0].args[1][7] == {"gemini": 1}
         assert query.await_args_list[1].args[1][2] == 1
-        assert execute_many.await_args.args[1] == [(42, datetime.now(time_utils.get_kyiv_tz()).date(), 0, {"flash": 1})]
-        assert metrics_collector._user_daily[today][42]["model_usage"] == {}
+        assert execute_many.await_count == 1
+        assert execute_many.await_args.args[1] == [(42, event_day, 0, {"flash": 1})]
+        assert metrics_collector._user_daily[event_day.isoformat()][42]["model_usage"] == {}
 
     @pytest.mark.asyncio
     async def test_cache_only_failed_interval_is_restored(self, metrics_collector):
@@ -223,8 +220,6 @@ class TestMetricsSnapshotAtomicity:
 
     @pytest.mark.asyncio
     async def test_previous_day_pending_metrics_are_saved(self, metrics_collector):
-        from datetime import timedelta
-
         previous_day = datetime.now(time_utils.get_kyiv_tz()).date() - timedelta(days=1)
         day_key = previous_day.isoformat()
         metrics_collector.daily_metrics[day_key].request_count = 2

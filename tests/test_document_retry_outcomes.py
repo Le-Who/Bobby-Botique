@@ -1,5 +1,6 @@
 """Only proven transient failures before storage starts permit an upload retry."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import asyncpg
@@ -141,3 +142,18 @@ async def test_invalid_document_does_not_become_retryable(monkeypatch):
     monkeypatch.setattr(repository, "_find_duplicate_document", AsyncMock(return_value=None))
     outcome = await TaskQueue()._handle_document_processing(file_data=b"invalid", filename="synthetic.pdf", user_id=1)
     assert outcome.outcome is JobOutcome.PERMANENT_FAILURE
+
+
+@pytest.mark.parametrize("error", [asyncpg.InterfaceError, asyncpg.PostgresError, TimeoutError, asyncio.CancelledError])
+async def test_metadata_lookup_preserves_soft_contract_and_exposes_failure_to_strict_callers(monkeypatch, error):
+    failure = error("metadata unavailable")
+    read = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(repository.database, "db_query_for_owner", read)
+    for strict in (False, True):
+        if not strict and isinstance(failure, (asyncpg.PostgresError, asyncpg.InterfaceError)):
+            assert await repository.get_document_by_id(3, 17) is None
+        else:
+            with pytest.raises(error) as caught:
+                await repository.get_document_by_id(3, 17, raise_on_error=strict)
+            assert caught.value is failure
+    assert read.await_count == 2

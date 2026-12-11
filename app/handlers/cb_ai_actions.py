@@ -32,16 +32,18 @@ from app.handlers.callbacks import (
     _HEAVY_CALLBACK_SEMAPHORE,
     _background_tasks,
 )
+from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import t
-from app.repos.chats import get_user_chat
+from app.repos.chats import get_photo_append_origin, get_user_chat
 from app.request_context import ensure_request_id as set_request_id
 from app.request_context import set_user_context
+from app.response_delivery.renderer import TelegramFloodWait
 from app.runtime_settings.additional_prompts import render_additional_prompt
 from app.utils.background_tasks import try_submit_task
 from app.utils.metrics_middleware import MetricsMiddleware
 
 _CODE_BLOCK_STRIP_RE = re.compile(r"```.*?```", flags=re.DOTALL)
-_STALE_CONTINUATION_TOAST = "Этот ответ уже изменён или устарел. Продолжите актуальный ответ."
+_STALE_CONTINUATION_TOAST = "Этот ответ уже изменён или устарел. Отправьте исходный запрос ещё раз."
 
 
 def _callback_language(query: CallbackQuery) -> str:
@@ -80,6 +82,9 @@ def _callback_source(query, context):
             source.response_ref != response_ref or source.source_ref != _message_ref(original, response_ref[1])
         ):
             return None
+    scope = shared_audience(query.message, query.from_user.id)
+    if scope is not None and (scope[0] is None or shared_audience(original, query.from_user.id) != scope):
+        return None
     if getattr(getattr(original, "from_user", None), "id", None) != query.from_user.id:
         return None
     return original
@@ -93,6 +98,11 @@ def _continuation_request(query):
     last = state.get_last_bot_message(user_id)
     source = message_request(user_id)
     request = current_request(user_id)
+    audience = shared_audience(query.message, user_id)
+    if audience is not None and (
+        audience[0] is None or request is None or request.audience != audience or not request.shared_partial
+    ):
+        raise StaleRetryRequest("The original shared turn is unavailable here")
     if last is None and source is None and request is None:
         return None
     if clicked is None or request is None or request.response_ref != clicked:
@@ -234,15 +244,26 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
     set_user_context(query.from_user.id, getattr(placeholder_message.chat, "id", None))
 
+    from app.handlers.retry_requests import pending_photo_choice
+
     parts = (query.data or "").split(":", 2)
     action = parts[1] if len(parts) > 1 else ""
+    direct = parts[2:] == ["direct"]
+    clicked = _message_ref(placeholder_message)
+    user_id = query.from_user.id
+    pending = pending_photo_choice(user_id, clicked) if direct else None
+    if direct and (pending is None or action not in ("cancel", "vision_only", "confirm")):
+        await query.answer("Этот выбор уже закрыт. Отправьте фото ещё раз.")
+        return
 
     if action == "cancel":
+        if pending is not None:
+            pending.photo_choice = None
         await query.answer()
         await placeholder_message.delete()
         return
 
-    original_message = _callback_source(query, context)
+    original_message = pending.photo_choice if pending is not None else _callback_source(query, context)
 
     if not original_message:
         from app.utils.keyboards import error_with_back_keyboard
@@ -254,19 +275,30 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
         )
         return
 
-    user_id = query.from_user.id
-    admission = await _admit_callback(query, original_message)
+    async def claim() -> bool:
+        if pending is None or pending_photo_choice(user_id, clicked) is not pending:
+            return False
+        pending.photo_choice = None
+        return True
+
+    admission = await _admit_callback(query, original_message, validate=claim if direct else None)
     if admission is None:
         return
     try:
         task_to_run = None
         if action == "vision_only":
             await placeholder_message.edit_text(t("processing.describing_image"))
-            chat_state = await get_user_chat(user_id)
-            task_to_run = agent._handle_photo(placeholder_message, original_message, chat_state)  # type: ignore[arg-type]
+            chat = await get_photo_append_origin(user_id) if direct else await get_user_chat(user_id)
+            if chat is not None:
+                task_to_run = agent._handle_photo(placeholder_message, original_message, chat)
         elif action == "confirm":
             search_prefix = "??" if (original_message.caption and original_message.caption.startswith("??")) else "?"
-            task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)
+            if direct and search_prefix == "?":
+                task_to_run = agent._handle_complex_agent_search(
+                    placeholder_message, original_message, search_prefix, direct_quick=True
+                )
+            else:
+                task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)
 
         if task_to_run:
 
@@ -279,6 +311,8 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
                         MetricsMiddleware("complex_search_callback", user_id=user_id),
                     ):
                         await task_to_run
+                except TelegramFloodWait:
+                    return
                 except Exception as e:
                     logging.error("complex_search task failed: %s", e, exc_info=True)
                     with contextlib.suppress(Exception):
@@ -337,7 +371,8 @@ async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                         from app.voice_intent import detect_tts_intent
 
                         chat_state, voice_decision = await asyncio.gather(
-                            get_user_chat(user_id), detect_tts_intent(user_text=user_message)
+                            state_for_turn(user_id, placeholder_message, get_user_chat),
+                            detect_tts_intent(user_text=user_message),
                         )
 
                         async with MetricsMiddleware("fallback_callback", user_id=user_id):
@@ -347,8 +382,11 @@ async def fallback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                                 user_message,
                                 chat_state,
                                 model_override=model_override,
+                                user_parts=shared_reply_parts(original_message, user_id, user_message),
                                 reply_with_voice=voice_decision.explicit_tts,
                             )
+            except TelegramFloodWait:
+                return
             except Exception as e:
                 logging.error("fallback task failed: %s", e, exc_info=True)
                 with contextlib.suppress(Exception):
@@ -446,7 +484,8 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     await ensure_state_loaded(user_id)
     identity = (query.data or "").partition(":")[2]
-    legacy_text = get_last_sent_message(user_id) if not identity else None
+    owner_dm = shared_audience(message, user_id) is None
+    legacy_text = get_last_sent_message(user_id) if not identity and owner_dm else None
     if not identity and current_request(user_id) is None and not legacy_text:
         from app.utils.keyboards import error_with_back_keyboard
 
@@ -470,8 +509,12 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     handed_off = False
     request = None
     try:
-        chat_state = await get_user_chat(user_id)
         request = current_request(user_id)
+        chat_state = (
+            await get_user_chat(user_id)
+            if request is not None and request.kind == "search"
+            else await state_for_turn(user_id, message, get_user_chat)
+        )
         source_ref = (message.message_id, message.chat.id)
         if identity:
             if request is None or request.identity != identity or request.response_ref != source_ref:
@@ -488,7 +531,7 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await query.answer(_BUSY_TOAST)
             return
         if request.kind == "chat":
-            retry_history(request, chat_state.history)
+            retry_history(request, chat_state)
         request.running = True
         await query.answer()
         reply_text = getattr(message, "reply_text", None)
@@ -537,6 +580,8 @@ async def retry_last_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                             reply_with_voice=replay.reply_with_voice,
                             user_parts=list(replay.text_parts) if replay.text_parts is not None else None,
                         )
+            except TelegramFloodWait:
+                return
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -603,6 +648,11 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     break
 
     if not response_text or len(response_text.strip()) < 5:
+        await query.answer(
+            "Нет текста для озвучивания."
+            if not (response_text or "").strip()
+            else "Ответ слишком короткий для озвучки."
+        )
         return
 
     response_text = _strip_tts_code_blocks(response_text)
@@ -611,10 +661,10 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     message_id = message.message_id
 
     try:
-        from app.repos.chats import get_user_chat
+        from app.repos.chats import get_voice_reply_settings
 
-        chat_state = await get_user_chat(query.from_user.id)
-        from app.voice_engine import fire_voice_reply
+        chat_state = await get_voice_reply_settings(query.from_user.id)
+        from app.voice_engine import fire_voice_reply, voice_enqueue_feedback
         from app.voice_intent import build_voice_source_key
 
         enqueue_result = await fire_voice_reply(
@@ -627,21 +677,11 @@ async def tts_reply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             tts_temperature=chat_state.tts_temperature,
             source_key=build_voice_source_key("tts_button", chat_id, message_id),
         )
-        if enqueue_result.deduped:
-            feedback = "🔊 Озвучка уже в очереди"
-        elif enqueue_result.queued:
-            feedback = "🔊 Генерирую голос..."
-        else:
-            feedback = {
-                "capacity": "⏳ Очередь озвучки заполнена. Попробуйте позже.",
-                "user_capacity": "⏳ Дождитесь завершения вашей очереди озвучки.",
-                "text_too_large": "❌ Текст слишком длинный для озвучки.",
-                "closed": "⏳ Озвучка временно недоступна. Попробуйте позже.",
-            }.get(enqueue_result.reason_code or "", "❌ Озвучка недоступна. Обновите ответ и попробуйте снова.")
-        await query.answer(feedback)
+        feedback = voice_enqueue_feedback(enqueue_result)
     except Exception as e:
         logging.error("TTS reply callback failed: %s", e)
-        await query.answer("❌ Ошибка озвучки")
+        feedback = "Не удалось подтвердить озвучку. Попробуйте позже."
+    await query.answer(feedback)
 
 
 _INTERRUPTION_FOOTERS = (
@@ -670,13 +710,6 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
     user_id = query.from_user.id
     set_user_context(user_id, getattr(message.chat, "id", None))
 
-    partial_text = message.text
-    if not partial_text or len(partial_text.strip()) < 10:
-        await query.answer("❌")
-        return
-
-    clean_partial = _strip_interruption_footer(partial_text)
-
     from app.handlers.retry_requests import StaleRetryRequest, current_request, message_request, scope_matches
 
     try:
@@ -684,12 +717,18 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
     except StaleRetryRequest:
         await query.answer(_STALE_CONTINUATION_TOAST)
         return
+    shared = request is not None and request.audience is not None
+    partial_text = message.text or ""
+    if not shared and len(partial_text.strip()) < 10:
+        await query.answer("❌")
+        return
+    clean_partial = _strip_interruption_footer(partial_text)
     chat_state = None
     legacy_scope: tuple[int, object | None] | None = None
 
     async def validate_continuation() -> bool:
         nonlocal chat_state, legacy_scope
-        current = await get_user_chat(user_id)
+        current = await state_for_turn(user_id, message, get_user_chat)
         if current is None or current_request(user_id) is not request:
             return False
         if request is not None:
@@ -736,8 +775,13 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                         return
                     _chat_state = chat_state
                     assert _chat_state is not None
-                    last_turn = _chat_state.history[-1] if _chat_state.history else None
-                    if not last_turn or last_turn.get("role") != "model":
+                    if shared:
+                        assert request is not None and request.shared_partial is not None
+                        _chat_state.history = [
+                            {"role": "user", "parts": list(request.text_parts or (request.user_text,))},
+                            {"role": "model", "parts": [request.shared_partial]},
+                        ]
+                    elif not _chat_state.history or _chat_state.history[-1].get("role") != "model":
                         _chat_state.history.append({"role": "model", "parts": [_clean_partial]})
                     submit_task(role_conv_metrics.record_stream_recovery())
 
@@ -747,7 +791,10 @@ async def continue_stream_callback(update: Update, context: ContextTypes.DEFAULT
                             user_id,
                             _continuation_prompt,
                             _chat_state,
+                            **({"continuation": request} if shared else {}),
                         )
+            except TelegramFloodWait:
+                return
             except Exception as e:
                 logging.error("continue_stream_callback failed: %s", e, exc_info=True)
                 try:

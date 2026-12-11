@@ -147,3 +147,111 @@ async def test_exact_openrouter_resolution_cannot_expand_an_explicit_model_plan(
 
     assert result == (None, None, "all_exhausted")
     assert lookups == ["vendor/selected"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "role", "streaming"),
+    [
+        ("opencode-go/glm-5", "RESEARCH_MODEL", False),
+        ("opencode-go/glm-5", "RESEARCH_MODEL", True),
+        ("cat/test", "DEFAULT_MODEL", False),
+    ],
+    ids=["opencode-unary", "opencode-stream", "freetheai-unary"],
+)
+async def test_exhausted_provider_uses_live_role_through_real_sdk(monkeypatch, source, role, streaming):
+    import hashlib
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    import httpx2 as httpx
+    from google import genai
+
+    from app import agent_use_cases as keys
+    from app import config
+    from app.providers import gemini
+    from app.providers import router as routing
+    from app.providers.stream_types import RequestScope
+
+    key = "synthetic-exhausted-provider"
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+    pool = "freetheai" if source.startswith("cat/") else "opencode"
+    monkeypatch.setattr(keys, f"get_{pool}_keys", lambda: [key])
+    monkeypatch.setattr(keys, f"_{pool}_key_health", {digest: datetime.now(UTC) + timedelta(days=1)})
+    monkeypatch.setattr(keys, "get_use_openrouter", lambda: False)
+    lookups = AsyncMock(return_value={"api_key": "synthetic-fallback", "key_hash": "test-key"})
+    reservations = AsyncMock(return_value=True)
+    monkeypatch.setattr(keys, "get_available_gemini_key", lookups)
+    monkeypatch.setattr(keys, "reserve_gemini_key_usage", reservations)
+    monkeypatch.setattr("app.repos.keys.get_key_status_manager", lambda: AsyncMock())
+    roles = config.Settings.model_construct(TELEGRAM_BOT_TOKEN="synthetic", DATABASE_URL="unused", ADMIN_ID=1)
+    monkeypatch.setattr(config, "settings", roles)
+    monkeypatch.setattr(config, "_settings_instance", roles)
+    monkeypatch.setattr(config, "get_settings_safe", lambda: roles)
+    monkeypatch.setattr(routing, "settings", roles)
+    manager = config.ConfigManager()
+    router = ProviderRouter()
+    admitted = AsyncMock(return_value=True)
+    monkeypatch.setattr(router._rate_limiter, "check_rate_limit", admitted)
+    sent = []
+
+    def reply(request):
+        sent.append((request.method, request.url.path))
+        body = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "ready"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 2, "totalTokenCount": 3},
+        }
+        if streaming:
+            return httpx.Response(
+                200, text="data: " + json.dumps(body) + "\n\n", headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=body)
+
+    models = ("gemini-route-one", "gemini-route-two")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply), trust_env=False) as transport:
+        real_client = genai.Client
+        clients = []
+
+        def offline_client(*, api_key, http_options):
+            assert api_key == "synthetic-fallback"
+            http_options.httpx_async_client = transport
+            client = real_client(api_key=api_key, http_options=http_options)
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(gemini, "_gemini_clients_cache", {})
+        monkeypatch.setattr(genai, "Client", offline_client)
+        try:
+            for model in models:
+                next_settings = roles.model_copy(update={role: model})
+                monkeypatch.setattr(config, "load_settings", lambda incoming=next_settings: incoming)
+                await manager.force_reload()
+                if streaming:
+                    request = GenerationRequest(
+                        models=(source,),
+                        turns=(PromptTurn(PromptRole.USER, (TextPart("synthetic"),)),),
+                        scope=RequestScope(user_id=22),
+                        route_strategy="sequential",
+                        workload=Workload.INLINE,
+                        allow_deferred=False,
+                        allow_key_race=False,
+                    )
+                    head, end = [event async for event in router.stream(request)]
+                    assert head == TextDelta("ready") and isinstance(end, StreamCompleted)
+                    assert (end.route.actual_model, end.usage.total) == (model, 3)
+                else:
+                    reported = []
+                    assert await router.get_response(
+                        source, [{"role": "user", "parts": ["synthetic"]}], user_id=22, on_model_used=reported.append
+                    ) == ("ready", 3)
+                    assert reported == [model]
+        finally:
+            for client in clients:
+                await client.aio.aclose()
+                client.close()
+
+    suffix = "streamGenerateContent" if streaming else "generateContent"
+    assert sent == [("POST", f"/v1beta/models/{model}:{suffix}") for model in models]
+    assert [call.args[0] for call in lookups.await_args_list] == list(models)
+    assert [call.args for call in reservations.await_args_list] == [("test-key", model) for model in models]
+    assert [call.args for call in admitted.await_args_list] == [(22,)] * (2 if streaming else 4)

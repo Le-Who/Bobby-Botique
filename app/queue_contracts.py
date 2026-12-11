@@ -213,6 +213,14 @@ class QueueUnavailable(QueueError):
     pass
 
 
+class QueueStatusReconciling(QueueUnavailable):
+    """The job kind is known; its current status and actions are not."""
+
+    def __init__(self, kind: str | None):
+        self.kind = kind
+        super().__init__("status_reconciling")
+
+
 class QueueConflict(QueueError):
     pass
 

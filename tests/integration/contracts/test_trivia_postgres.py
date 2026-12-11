@@ -1,7 +1,7 @@
 """ST-09: immutable publication, result pins, rollback and score idempotence."""
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 import asyncpg
 import pytest
@@ -323,3 +323,109 @@ async def test_legacy_completed_main_starts_super_on_legacy_snapshot(db_conn):
     )
     assert accepted.result.puzzle_revision_id == original.published_revision_id
     assert accepted.result.delta_score == 500
+
+
+@pytest.mark.parametrize("super_round", [False, True], ids=["main", "super"])
+async def test_contended_result_open_reads_the_winning_pin(contract_pool, db_conn, super_round):
+    await db_conn.execute("INSERT INTO users(user_id) VALUES(81001),(81002)")
+    first = await publish("first")
+    second = await publish("second", expected_revision=1)
+    read = trivia.get_super_result_if_exists if super_round else trivia.get_result_if_exists
+    open_result = trivia.get_or_create_super_result if super_round else trivia.get_or_create_result
+    assert await read(81001, DAY) is None
+
+    async with contract_pool.acquire() as other, asyncio.TaskGroup() as group:
+        writer_pid = await db_conn.fetchval("SELECT pg_backend_pid()")
+        other_pid = await other.fetchval("SELECT pg_backend_pid()")
+        async with db_conn.transaction():
+            winner = await open_result(81001, DAY, puzzle_revision_id=first.published_revision_id, conn=db_conn)
+            pending = group.create_task(
+                open_result(81001, DAY, puzzle_revision_id=second.published_revision_id, conn=other)
+            )
+            async with asyncio.timeout(8):
+                while not await db_conn.fetchval("SELECT $1::int = ANY(pg_blocking_pids($2))", writer_pid, other_pid):
+                    await asyncio.sleep(0.01)
+
+    assert winner.puzzle_revision_id == first.published_revision_id
+    assert pending.result() == winner == await read(81001, DAY)
+    assert await read(81002, DAY) is None
+
+
+async def test_player_results_preserve_each_independent_lane(db_conn):
+    await db_conn.execute("INSERT INTO users(user_id) VALUES(81001),(81002),(81003),(81004)")
+    original = await publish("first-pair")
+    await publish("replacement-pair", expected_revision=1)
+    for offset in range(4):
+        uid = 81001 + offset
+        if offset & 1:
+            await trivia.get_or_create_result(uid, DAY, puzzle_revision_id=original.published_revision_id)
+        if offset & 2:
+            await trivia.get_or_create_super_result(uid, DAY, puzzle_revision_id=original.published_revision_id)
+        expected = (await trivia.get_result_if_exists(uid, DAY), await trivia.get_super_result_if_exists(uid, DAY))
+        assert await trivia.get_player_results(uid, DAY) == expected
+        assert await trivia.get_player_results(uid, DAY + timedelta(days=1)) == (None, None)
+    for table in ("daily_trivia_results", "daily_trivia_super_results"):
+        assert await db_conn.fetchval(f"SELECT count(*) FROM {table}") == 2
+
+
+async def test_signed_reload_during_bonus_completion_is_one_snapshot(db_conn, monkeypatch):
+    from app import web_miniapp
+    from app.repos import crocodile_daily
+    from app.web import quart_app
+    from tests.factories import make_valid_init_data
+
+    uid = 81001
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", uid)
+    original = await publish("signed-pair")
+    for index, (choice, ms) in enumerate(((0, 0), (0, 7500), (1, 18000), (0, 15000), (0, 25500))):
+        await trivia.submit_answer(uid, DAY, question_index=index, selected_index=choice, elapsed_ms=ms)
+    for index, (choice, ms) in enumerate(((1, 0), (0, 7500))):
+        await trivia.submit_answer(uid, DAY, question_index=index, selected_index=choice, elapsed_ms=ms, is_super=True)
+
+    monkeypatch.setattr(crocodile_daily, "today_puzzle_date", lambda: DAY)
+    monkeypatch.setattr(web_miniapp, "get_bot", lambda: None)
+    header = {"X-TG-INIT-DATA": make_valid_init_data(web_miniapp.settings.TELEGRAM_BOT_TOKEN, user_id=uid)}
+    endpoint = "/webapp/api/miniapp/trivia"
+    sampled, resume = asyncio.Event(), asyncio.Event()
+    original_query = trivia.db.db_query
+
+    async def after_first_result_read(sql, params=(), *args, **kwargs):
+        rows = await original_query(sql, params, *args, **kwargs)
+        if not sampled.is_set() and "FROM public.daily_trivia_results" in sql and params == (uid, DAY):
+            sampled.set()
+            await resume.wait()
+        return rows
+
+    monkeypatch.setattr(trivia.db, "db_query", after_first_result_read)
+    async with asyncio.TaskGroup() as group:
+        pending = group.create_task(quart_app.test_client().get(endpoint + "/today", headers=header))
+        try:
+            async with asyncio.timeout(5):
+                await sampled.wait()
+                done = await quart_app.test_client().post(
+                    endpoint + "/submit_super_answer",
+                    headers=header,
+                    json={
+                        "question_index": 2,
+                        "selected_index": 1,
+                        "elapsed_ms": 15000,
+                        "revision_id": original.published_revision_id,
+                    },
+                )
+                assert done.status_code == 200 and not (await done.get_json())["already_completed"]
+        finally:
+            resume.set()
+
+    async def state(response):
+        assert response.status_code == 200
+        payload = await response.get_json()
+        main, bonus = payload["user_result"], payload["user_super_result"]
+        return main["final_score"], main["super_delta"], bonus["status"], bonus["delta_score"]
+
+    assert await state(pending.result()) == (950, None, "active", -100)
+    assert await state(await quart_app.test_client().get(endpoint + "/today", headers=header)) == (
+        450,
+        -500,
+        "completed",
+        -500,
+    )

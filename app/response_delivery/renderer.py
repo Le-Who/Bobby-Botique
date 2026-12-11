@@ -3,24 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import random
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from telegram.error import RetryAfter
 
 from app.observability.events import emit, record_exception
-from app.observability.request_metrics import observe_transport, record_first_visible_text
+from app.observability.request_metrics import (
+    observe_transport,
+    record_first_visible_text,
+)
+from app.response_delivery.cooldown import TelegramWriteCooldown, write_was_rejected
 from app.response_delivery.normalization import strip_hallucinated_tool_trace
 from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
-from app.utils.text_format import fits_telegram_html, sanitize_html_tags, split_text_safe
+from app.utils.text_format import MAX_MESSAGE_LENGTH, fits_telegram_html, sanitize_html_tags, split_text_safe
 from app.utils.ux_improvements import wrap_in_expandable_blockquote
+
+_DRAFT_MARKDOWN = re.compile(r"[#*`_~>\\\[]|---")
 
 
 class DeliveryKind(StrEnum):
@@ -38,6 +48,19 @@ class RendererProtocolError(RuntimeError):
 
 class TelegramDeliveryError(RuntimeError):
     pass
+
+
+class TelegramWriteUnconfirmed(TelegramDeliveryError):
+    pass
+
+
+class TelegramFloodWait(TelegramDeliveryError):
+    pass
+
+
+@dataclass(slots=True)
+class _FloodWaitBudget:
+    remaining: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,8 +101,18 @@ class TelegramTransport(Protocol):
 class TelegramMessageTransport:
     """Private python-telegram-bot transport used by the renderer."""
 
-    def __init__(self, message, *, bot=None, chat_id: int | None = None):
+    def __init__(
+        self,
+        message,
+        *,
+        bot=None,
+        chat_id: int | None = None,
+        editable: bool = True,
+        no_replay: bool = False,
+    ):
         self._message = message
+        self._editable = editable
+        self._no_replay = no_replay
         self._bot = bot
         self._chat_id = chat_id or getattr(message, "chat_id", None) or message.chat.id
         self.current_ref = self._ref(message)
@@ -95,15 +128,27 @@ class TelegramMessageTransport:
             message_thread_id=getattr(message, "message_thread_id", None),
         )
 
+    async def _write[T](self, operation: Awaitable[T]) -> T:
+        try:
+            return await operation
+        except Exception as exc:
+            if self._no_replay and not write_was_rejected(exc):
+                raise TelegramWriteUnconfirmed("Telegram did not confirm the write") from exc
+            raise
+
     @observe_transport
     async def edit(self, text, *, parse_mode, reply_markup) -> None:
         from telegram import LinkPreviewOptions
 
-        await self._message.edit_text(
-            text,
-            parse_mode=parse_mode,
-            reply_markup=reply_markup,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        if not self._editable:
+            raise RuntimeError("No bot reply exists to edit")
+        await self._write(
+            self._message.edit_text(
+                text,
+                parse_mode=parse_mode,
+                reply_markup=reply_markup,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
         )
 
     @observe_transport
@@ -118,18 +163,21 @@ class TelegramMessageTransport:
             "link_preview_options": LinkPreviewOptions(is_disabled=True),
         }
         try:
-            message = await self._message.reply_text(**kwargs)
+            message = await self._write(self._message.reply_text(**kwargs))
         except Exception as exc:
             lowered = str(exc).lower()
             if "not found" not in lowered and "message to be replied" not in lowered:
                 raise
             bot = self._bot or self._message.get_bot()
-            message = await bot.send_message(
-                chat_id=self._chat_id,
-                message_thread_id=getattr(self._message, "message_thread_id", None),
-                **kwargs,
+            message = await self._write(
+                bot.send_message(
+                    chat_id=self._chat_id,
+                    message_thread_id=getattr(self._message, "message_thread_id", None),
+                    **kwargs,
+                )
             )
         self._message = message
+        self._editable = True
         self.current_ref = self._ref(message)
         return self.current_ref
 
@@ -222,6 +270,7 @@ class TelegramRenderer:
         private_content: bool = False,
         debounce_seconds: float = 0.6,
         min_chunk_size: int = 24,
+        cooldown: TelegramWriteCooldown | None = None,
     ) -> None:
         self._transport = transport
         self._message_limit = message_limit
@@ -241,14 +290,45 @@ class TelegramRenderer:
         self._private_content = private_content
         self._debounce_seconds = debounce_seconds
         self._min_chunk_size = min_chunk_size
+        self._cooldown = cooldown or TelegramWriteCooldown()
 
     def open(self) -> TelegramRenderSession:
         return TelegramRenderSession(self)
 
-    @staticmethod
-    def _is_rate_limited(error: Exception) -> bool:
-        message = str(error).lower()
-        return any(marker in message for marker in ("429", "flood", "too many requests", "retry_after"))
+    async def _wait_for_flood(self, budget: _FloodWaitBudget | None) -> None:
+        while self._cooldown.until > (now := time.monotonic()):
+            delay = self._cooldown.until - now
+            if budget is None or delay > budget.remaining:
+                raise TelegramFloodWait("Telegram flood wait exceeds the remaining delivery budget")
+            try:
+                await asyncio.sleep(delay)
+            finally:
+                budget.remaining = max(0.0, budget.remaining - (time.monotonic() - now))
+
+    async def _write_with_retry[T](
+        self, write: Callable[[], Awaitable[T]], budget: _FloodWaitBudget | None, *, legacy_edit: bool = False
+    ) -> T:
+        attempts = 0
+        while True:
+            await self._wait_for_flood(budget)
+            try:
+                return await write()
+            except Exception as error:
+                if isinstance(error, RetryAfter):
+                    delay: float | timedelta = error.retry_after
+                else:
+                    message = str(error).lower()
+                    if not legacy_edit or not any(
+                        x in message for x in ("429", "flood", "too many requests", "retry_after")
+                    ):
+                        raise
+                    explicit = re.search(r"\bretry_after\s*[:=]\s*(\d+(?:\.\d+)?)", message)
+                    delay = float(explicit[1]) if explicit else 0.5 * 2**attempts + random.uniform(0, 0.3)
+                self._cooldown.extend(delay, now=time.monotonic())
+                self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
+                attempts += 1
+                if budget is None or attempts == 3:
+                    raise TelegramFloodWait("Telegram did not accept this write before the retry limit") from error
 
     async def _edit_with_retry(
         self,
@@ -256,31 +336,24 @@ class TelegramRenderer:
         *,
         parse_mode: str | None,
         reply_markup: InlineKeyboardMarkup | None,
-        max_attempts: int = 3,
+        budget: _FloodWaitBudget | None = None,
     ) -> None:
-        """Bounded retry for Telegram flood control; other failures stay recoverable."""
-        last_error: Exception | None = None
-        for attempt in range(max_attempts):
-            try:
-                await self._transport.edit(
-                    text,
-                    parse_mode=parse_mode,
-                    reply_markup=reply_markup,
-                )
-                return
-            except asyncio.CancelledError:
+        try:
+            await self._write_with_retry(
+                lambda: self._transport.edit(text, parse_mode=parse_mode, reply_markup=reply_markup),
+                budget,
+                legacy_edit=True,
+            )
+        except Exception as error:
+            if "not modified" not in str(error).lower():
                 raise
-            except Exception as error:
-                if "not modified" in str(error).lower():
-                    return
-                last_error = error
-                if not self._is_rate_limited(error) or attempt == max_attempts - 1:
-                    raise
-                backoff = (0.5 * (2**attempt)) + random.uniform(0, 0.3)
-                self._debounce_seconds = min(self._debounce_seconds * 1.5, 3.0)
-                await asyncio.sleep(backoff)
-        assert last_error is not None
-        raise last_error
+
+    async def _send_with_retry(
+        self, text: str, *, parse_mode: str | None, reply_markup: InlineKeyboardMarkup | None, budget: _FloodWaitBudget
+    ) -> TelegramMessageRef:
+        return await self._write_with_retry(
+            lambda: self._transport.send(text, parse_mode=parse_mode, reply_markup=reply_markup), budget
+        )
 
     async def _replace_or_send(
         self,
@@ -288,6 +361,7 @@ class TelegramRenderer:
         *,
         parse_mode: str | None,
         reply_markup: InlineKeyboardMarkup | None,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> tuple[TelegramMessageRef, bool]:
         try:
@@ -295,11 +369,12 @@ class TelegramRenderer:
                 text,
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
+                budget=budget,
             )
             if on_visible_text is not None:
                 on_visible_text()
             return self._transport.current_ref, False
-        except asyncio.CancelledError:
+        except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
             raise
         except Exception as edit_error:
             edit_error_id = record_exception(
@@ -319,28 +394,29 @@ class TelegramRenderer:
                 error_id=edit_error_id,
             )
             try:
-                ref = await self._transport.send(
+                ref = await self._send_with_retry(
                     text,
                     parse_mode=parse_mode,
                     reply_markup=reply_markup,
+                    budget=budget,
                 )
                 if on_visible_text is not None:
                     on_visible_text()
                 return ref, True
-            except asyncio.CancelledError:
+            except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
                 raise
             except Exception as send_error:
                 raise TelegramDeliveryError(f"Telegram edit and send recovery failed: {send_error}") from send_error
 
     async def _split(
         self,
-        displayed_text: str,
+        formatted: str,
         actions: InlineKeyboardMarkup | None,
         *,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt:
-        html = _formatted_html(displayed_text)
-        parts = split_text_safe(html, max_length=self._message_limit)
+        parts = split_text_safe(formatted, max_length=self._message_limit)
         if not parts:
             raise TelegramDeliveryError("Telegram split produced no deliverable parts")
 
@@ -350,18 +426,20 @@ class TelegramRenderer:
             parts[0],
             parse_mode="HTML",
             reply_markup=first_markup,
+            budget=budget,
             on_visible_text=on_visible_text,
         )
         refs.append(first_ref)
         for index, part in enumerate(parts[1:], start=1):
             markup = actions if index == len(parts) - 1 else None
             try:
-                ref = await self._transport.send(
+                ref = await self._send_with_retry(
                     part,
                     parse_mode="HTML",
                     reply_markup=markup,
+                    budget=budget,
                 )
-            except asyncio.CancelledError:
+            except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
                 raise
             except Exception as exc:
                 raise TelegramDeliveryError(f"Telegram split failed on part {index + 1}: {exc}") from exc
@@ -387,6 +465,7 @@ class TelegramRenderer:
         displayed_text: str,
         actions: InlineKeyboardMarkup | None,
         title: str,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt | None:
         try:
@@ -420,8 +499,11 @@ class TelegramRenderer:
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
+        except TelegramFloodWait, TelegramWriteUnconfirmed:
+            raise
         except TelegramDeliveryError as exc:
             logging.warning("Reader presentation failed for uid=%s: %s", uid, exc)
             return None
@@ -456,6 +538,7 @@ class TelegramRenderer:
         displayed_text: str,
         actions: InlineKeyboardMarkup | None,
         title: str,
+        budget: _FloodWaitBudget,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt | None:
         if not self._telegraph_publication_enabled:
@@ -480,8 +563,11 @@ class TelegramRenderer:
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
+        except TelegramFloodWait, TelegramWriteUnconfirmed:
+            raise
         except TelegramDeliveryError as exc:
             logging.warning("Telegraph presentation failed: %s", exc)
             return None
@@ -500,12 +586,15 @@ class TelegramRenderer:
         actions: InlineKeyboardMarkup | None,
         on_visible_text: Callable[[], None] | None = None,
     ) -> DeliveryReceipt:
+        budget = _FloodWaitBudget()
+        await self._wait_for_flood(budget)
         formatted = _formatted_html(displayed_text)
         if fits_telegram_html(formatted, self._message_limit):
             ref, _ = await self._replace_or_send(
                 formatted,
                 parse_mode="HTML",
                 reply_markup=actions,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             return DeliveryReceipt(
@@ -528,6 +617,7 @@ class TelegramRenderer:
                 displayed_text=displayed_text,
                 actions=actions,
                 title=title,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             if reader is not None:
@@ -546,6 +636,7 @@ class TelegramRenderer:
                 displayed_text=displayed_text,
                 actions=actions,
                 title=title,
+                budget=budget,
                 on_visible_text=on_visible_text,
             )
             if telegraph is not None:
@@ -558,14 +649,22 @@ class TelegramRenderer:
             reason_code="private_or_publication_unavailable",
             private_content=self._private_content,
         )
-        return await self._split(displayed_text, actions, on_visible_text=on_visible_text)
+        return await self._split(formatted, actions, budget=budget, on_visible_text=on_visible_text)
 
 
 class TelegramRenderSession:
+    """Without Markdown or trace markers the formatter is exactly HTML escaping.
+
+    A three-dash rule can start up to two characters before a new provider delta.
+    """
+
     def __init__(self, renderer: TelegramRenderer):
         self._renderer = renderer
         self._state = "open"
         self._draft_text = ""
+        self._literal_draft = True
+        self._literal_chars: int | None = 0
+        self._literal_has_content = False
         self._pending_chars = 0
         self._last_edit = 0.0
         self._long_read_pending = False
@@ -580,11 +679,27 @@ class TelegramRenderSession:
         if self._long_read_pending:
             return
 
-        visible_draft = strip_hallucinated_tool_trace(self._draft_text)
-        if not visible_draft.strip():
-            return
-        formatted = _formatted_html(visible_draft)
-        if not fits_telegram_html(formatted, self._renderer._message_limit):
+        if self._literal_draft:
+            start = max(0, len(self._draft_text) - len(text) - 2)
+            self._literal_draft = _DRAFT_MARKDOWN.search(self._draft_text, start) is None
+        limit = self._renderer._message_limit
+        if type(text) is not str or limit > MAX_MESSAGE_LENGTH:
+            self._literal_chars = None
+        if self._literal_draft and self._literal_chars is not None:
+            self._literal_chars += len(html.escape(text))
+            self._literal_has_content = self._literal_has_content or bool(text.strip())
+            if not self._literal_has_content:
+                return
+            visible_draft = self._draft_text
+            formatted = None
+            fits = self._literal_chars <= limit
+        else:
+            visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
+            if not visible_draft.strip():
+                return
+            formatted = html.escape(visible_draft) if self._literal_draft else _formatted_html(visible_draft)
+            fits = fits_telegram_html(formatted, limit)
+        if not fits:
             self._long_read_pending = True
             frozen = self._renderer._summary(visible_draft)
             frozen += "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
@@ -606,7 +721,7 @@ class TelegramRenderSession:
         ):
             try:
                 await self._renderer._edit_with_retry(
-                    formatted + " ▌",
+                    (formatted if formatted is not None else html.escape(visible_draft)) + " ▌",
                     parse_mode="HTML",
                     reply_markup=None,
                 )
@@ -659,6 +774,8 @@ __all__ = [
     "DeliveryReceipt",
     "RendererProtocolError",
     "TelegramDeliveryError",
+    "TelegramFloodWait",
+    "TelegramWriteUnconfirmed",
     "TelegramBotTransport",
     "TelegramMessageRef",
     "TelegramMessageTransport",

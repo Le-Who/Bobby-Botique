@@ -1,6 +1,8 @@
 import inspect
 import os
 import sys
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import asyncpg
@@ -140,7 +142,7 @@ async def test_user_context_is_transaction_local_for_pgbouncer_pooling():
         pytest.param("app.repos.keys.get_available_openrouter_key", id="openrouter-key"),
         pytest.param("app.repos.metrics_repo.get_active_key_info", id="active-key-info"),
         pytest.param("app.documents.repository.get_user_documents", id="documents-list"),
-        pytest.param("app.documents.repository.get_document_content", id="document-content"),
+        pytest.param("app.documents.repository._read_document_field", id="document-field-transaction"),
         pytest.param("app.web.api_key_health", id="key-health-endpoint"),
     ],
 )
@@ -151,6 +153,53 @@ def test_rls_repository_scope_keeps_local_context_inside_transaction(repository_
     source = inspect.getsource(inspect.unwrap(getattr(module, function_name)))
 
     assert "pool.acquire() as conn, conn.transaction()" in source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "projection", "value"),
+    [("get_document_content", "content", "own text"), ("has_document_content", "available", True)],
+)
+async def test_public_document_fields_read_once_in_the_owner_transaction(monkeypatch, method, projection, value):
+    from app.documents import repository
+
+    events = []
+
+    @asynccontextmanager
+    async def transaction():
+        events.append("begin")
+        yield
+        events.append("commit")
+
+    async def fetch(sql, *params):
+        if "set_config('app.user_id', $1, true)" in sql:
+            events.append(("set", params))
+            return []
+        if "set_config('app.user_id', '', true)" in sql:
+            events.append(("clear", params))
+            return []
+        assert "WHERE id = $1 AND user_id = $2" in sql
+        assert ("octet_length(content) > 0" in sql) is (projection == "available")
+        events.append(("read", params))
+        return [{projection: value}]
+
+    @asynccontextmanager
+    async def acquire():
+        events.append("acquire")
+        yield SimpleNamespace(fetch=fetch, transaction=transaction)
+        events.append("release")
+
+    monkeypatch.setattr(database.db_manager, "pool", SimpleNamespace(acquire=acquire, _closed=False))
+    assert await getattr(repository, method)(71, 42) == value
+    assert events == [
+        "acquire",
+        "begin",
+        ("set", ("42", "false")),
+        ("read", (71, 42)),
+        ("clear", ()),
+        "commit",
+        "release",
+    ]
 
 
 @pytest.mark.asyncio

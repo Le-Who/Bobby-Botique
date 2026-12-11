@@ -1,6 +1,10 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from telegram.error import BadRequest
+
+from app.handlers import cb_roles
 
 
 class ChatState:
@@ -46,22 +50,23 @@ def run_patched():
         custom_roles_full=None,
         custom_role_count=0,
     ):
+        async def snapshot(uid, view, index, detail, *, use_chat, prompt):
+            roles = custom_roles or []
+            page_index = min(max(index, 0), max(len(roles) - 1, 0) // 6)
+            active = next((r for r in (custom_roles_full or []) if r["prompt"] == prompt), None)
+            return {
+                "prompt": prompt,
+                "total": len(roles) if view == "my_roles" else custom_role_count,
+                "page": [(r["id"], r["title"]) for r in roles[page_index * 6 : (page_index + 1) * 6]],
+                "active": (active["id"], active["title"]) if active else None,
+                "detail": db_mock.get_role_data.return_value if detail is not None else None,
+            }
+
         with (
             patch("app.handlers.menus.get_role_data", db_mock.get_role_data),
             patch("app.handlers.menus.get_conversation_count", AsyncMock(return_value=0)),
             patch("app.handlers.menus.get_user_conversations", AsyncMock(return_value=[])),
-            patch(
-                "app.handlers.menus.get_user_custom_roles",
-                AsyncMock(return_value=custom_roles or []),
-            ),
-            patch(
-                "app.handlers.menus.get_user_custom_roles_full",
-                AsyncMock(return_value=custom_roles_full or []),
-            ),
-            patch(
-                "app.handlers.menus.get_custom_role_count",
-                AsyncMock(return_value=custom_role_count),
-            ),
+            patch("app.handlers.menus.read_role_menu", snapshot),
             patch(
                 "app.handlers.menus.get_user_today_request_count",
                 AsyncMock(return_value=0),
@@ -247,3 +252,16 @@ async def test_error_conditions(chat_state, mock_db, run_patched):
 
     text, parse_mode, reply_markup = await run_patched(chat_state, mock_db, view_mode="invalid_page")
     assert "Ошибка режима" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "ignored"), [("Message is not modified", True), ("Invalid message", False)])
+async def test_role_edit_ignores_only_the_unchanged_message(message, ignored):
+    err = BadRequest(message)
+    query = SimpleNamespace(edit_message_text=AsyncMock(side_effect=err))
+    if ignored:
+        assert await cb_roles._edit_role_menu(query, "text", None, None) is None
+    else:
+        with pytest.raises(BadRequest) as caught:
+            await cb_roles._edit_role_menu(query, "text", None, None)
+        assert caught.value is err

@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import random
-import urllib.parse
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -537,80 +536,6 @@ class PollinationsProvider:
                 error_message=f"post_error:{type(exc).__name__}",
                 model_used=model,
                 fallback="any" if isinstance(exc, (httpx.TransportError, ValueError)) else "stop",
-            )
-
-    async def _try_get(
-        self,
-        prompt: str,
-        model: str,
-        width: int,
-        height: int,
-        seed: int,
-        enhance: bool,
-        negative_prompt: str,
-        timeout: float,
-    ) -> PollinationsResult:
-        encoded_prompt = urllib.parse.quote(prompt, safe="")
-        params: dict = {
-            "model": model,
-            "width": width,
-            "height": height,
-            "seed": seed,
-            "enhance": str(enhance).lower(),
-            "safe": "false",
-            "nologo": "true",
-        }
-        if negative_prompt:
-            params["negative_prompt"] = negative_prompt
-
-        from app.repos.provider_keys import get_provider_key
-
-        api_key = await get_provider_key("pollinations")
-        if not api_key:
-            return PollinationsResult(success=False, error_message="unauthorized", model_used=model)
-        attempt = start_workload_attempt(
-            workload="image_generation",
-            provider="pollinations",
-            model=model,
-            api_key=api_key,
-            origin="pollinations_get",
-            prompt_chars=len(prompt),
-            width=width,
-            height=height,
-        )
-
-        url = f"{POLLINATIONS_BASE_URL}/image/{encoded_prompt}"
-
-        try:
-            request_url = str(httpx.URL(url, params=params))
-            async with httpx.AsyncClient(headers={"Authorization": f"Bearer {api_key}"}) as client:
-                attempt.record_dispatch()
-                image_bytes = await download_media(
-                    request_url,
-                    allowed_mime_types=IMAGE_MIME_TYPES,
-                    max_bytes=MAX_IMAGE_DOWNLOAD_BYTES,
-                    timeout=timeout,
-                    client=client,
-                    max_redirects=0,
-                )
-
-            logger.info(
-                "Pollinations GET fallback: success — model=%s size=%dx%d bytes=%d",
-                model,
-                width,
-                height,
-                len(image_bytes),
-            )
-            attempt.finish(outcome="succeeded", result_count=1, output_bytes=len(image_bytes))
-            return PollinationsResult(success=True, images=[image_bytes], model_used=model)
-
-        except MediaDownloadError as exc:
-            logger.warning("Pollinations GET download failed (%s)", exc.code)
-            attempt.fail(exc, reason_code=exc.code)
-            return PollinationsResult(
-                success=False,
-                error_message=f"get_error:{exc.code}",
-                model_used=model,
             )
 
 

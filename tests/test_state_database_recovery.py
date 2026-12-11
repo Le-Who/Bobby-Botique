@@ -243,7 +243,7 @@ async def test_cold_state_entry_preserves_unrelated_durable_fields(state_store, 
     monkeypatch.setattr("app.handlers.menus.get_roles_menu_content", AsyncMock(return_value=("roles", None, None)))
     monkeypatch.setattr(cb_roles, "get_user_chat", AsyncMock(return_value=SimpleNamespace(system_prompt="")))
     monkeypatch.setattr(cb_roles, "update_user_chat", AsyncMock())
-    monkeypatch.setattr(cb_roles, "create_custom_role", AsyncMock())
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", AsyncMock(return_value=True))
     monkeypatch.setattr(cb_roles.role_conv_metrics, "record_custom_role_creation", AsyncMock())
     document = {"id": 5, "filename": "test.pdf", "pages": 1, "created_at": "2026-10-25"}
     monkeypatch.setattr(cb_documents, "get_document_by_id", AsyncMock(return_value=document))

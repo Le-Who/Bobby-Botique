@@ -182,10 +182,13 @@ class BaseAIProvider(ABC):
             text=error_msg,
             token_count=0,
             success=False,
-            error_message=str(last_error),
+            error_message=self._terminal_error_message(last_error) if last_error else "Unknown error",
             provider=self.provider_name,
             model=model_name,
         )
+
+    def _terminal_error_message(self, error: Exception) -> str:
+        return str(error)
 
     def _validate_inputs(
         self,

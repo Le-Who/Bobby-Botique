@@ -271,8 +271,9 @@ class TestLiveAudioSettingsApi:
         )
         update_chat = AsyncMock()
         with (
-            patch("app.repos.chats.get_user_chat", new=AsyncMock(return_value=chat_state)),
-            patch("app.repos.chats.update_user_chat", update_chat),
+            patch("app.repos.chats.get_user_chat", new=AsyncMock(return_value=chat_state)) as full_chat,
+            patch("app.repos.chats.get_chat_settings", new=AsyncMock(return_value=chat_state)) as projected,
+            patch("app.repos.chats.update_live_preferences", update_chat),
         ):
             response = await test_client.get("/webapp/api/live-settings", headers=auth_headers)
             patch_response = await test_client.patch(
@@ -285,9 +286,12 @@ class TestLiveAudioSettingsApi:
         assert payload["live_settings"]["live_connection_mode"] == "standard"
         assert (await patch_response.get_json())["live_settings"]["live_connection_mode"] == "standard"
         update_chat.assert_not_awaited()
+        assert projected.await_count == 2
+        assert all(args.args == (777,) and args.kwargs == {"live_only": True} for args in projected.await_args_list)
+        full_chat.assert_not_awaited()
 
     async def test_get_live_settings_returns_defaults(self, test_client, auth_headers):
-        with patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None):
+        with patch("app.repos.chats.get_chat_settings", new_callable=AsyncMock, return_value=None):
             resp = await test_client.get("/webapp/api/live-settings", headers=auth_headers)
 
         assert resp.status_code == 200
@@ -308,11 +312,16 @@ class TestLiveAudioSettingsApi:
             search_enabled=False,
             system_prompt=None,
         )
-        update_chat = AsyncMock()
+        expected = {
+            "live_connection_mode": "vertex_internet",
+            "live_voice_name": "Kore",
+            "live_thinking_level": "medium",
+        }
+        update_chat = AsyncMock(return_value=SimpleNamespace(**expected))
 
         with (
             patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", update_chat),
+            patch("app.repos.chats.update_live_preferences", update_chat),
         ):
             resp = await test_client.patch(
                 "/webapp/api/live-settings",
@@ -327,10 +336,9 @@ class TestLiveAudioSettingsApi:
         assert resp.status_code == 200
         payload = await resp.get_json()
         assert payload["ok"] is True
-        assert chat_state.live_connection_mode == "vertex_internet"
-        assert chat_state.live_voice_name == "Kore"
-        assert chat_state.live_thinking_level == "medium"
-        update_chat.assert_awaited_once()
+        assert payload["live_settings"] == expected
+        assert chat_state.live_connection_mode is None and chat_state.live_voice_name is None
+        update_chat.assert_awaited_once_with(777, expected)
 
     async def test_patch_live_settings_ignores_invalid_values(self, test_client, auth_headers):
         chat_state = ChatState(
@@ -343,8 +351,8 @@ class TestLiveAudioSettingsApi:
         update_chat = AsyncMock()
 
         with (
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
-            patch("app.repos.chats.update_user_chat", update_chat),
+            patch("app.repos.chats.get_chat_settings", new_callable=AsyncMock, return_value=chat_state),
+            patch("app.repos.chats.update_live_preferences", update_chat),
         ):
             resp = await test_client.patch(
                 "/webapp/api/live-settings",
@@ -406,7 +414,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=chat_state),
         ):
             async with test_client.websocket(url) as ws:
                 raw = await ws.receive()
@@ -467,7 +475,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_vertex_live_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=chat_state),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=chat_state),
         ):
             async with test_client.websocket(url) as ws:
                 raw = await ws.receive()
@@ -525,7 +533,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 connected_raw = await ws.receive()
@@ -584,7 +592,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 connected_raw = await ws.receive()
@@ -622,7 +630,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 connected_raw = await ws.receive()
@@ -668,7 +676,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 connected_raw = await ws.receive()
@@ -721,7 +729,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=mock_client),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
             patch("app.web_miniapp._get_live_model_cooldown_seconds", _no_cooldown),
             patch("app.web_miniapp._mark_live_model_cooldown", _mark_cooldown),
         ):
@@ -741,7 +749,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_live_api_client", return_value=None),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 fatal_raw = await ws.receive()
@@ -759,7 +767,7 @@ class TestLiveAudioProxy:
         with (
             patch("app.providers.gemini.get_vertex_live_client", return_value=None),
             patch("app.games.crocodile_flags.is_live_audio_enabled", new_callable=AsyncMock, return_value=True),
-            patch("app.repos.chats.get_user_chat", new_callable=AsyncMock, return_value=None),
+            patch("app.repos.chats.get_live_session_settings", new_callable=AsyncMock, return_value=None),
         ):
             async with test_client.websocket(url) as ws:
                 fatal_raw = await ws.receive()

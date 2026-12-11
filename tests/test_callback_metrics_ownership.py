@@ -98,7 +98,9 @@ async def test_complex_search_callback_owns_the_admitted_job(monkeypatch, collec
 
     user = SimpleNamespace(id=42)
     original = SimpleNamespace(from_user=user, caption="? synthetic image")
-    message = SimpleNamespace(reply_to_message=original, edit_text=AsyncMock(), chat=SimpleNamespace(id=42))
+    message = SimpleNamespace(
+        reply_to_message=original, edit_text=AsyncMock(), chat=SimpleNamespace(id=42, type="private")
+    )
     query = SimpleNamespace(
         from_user=user,
         id="synthetic",
@@ -209,9 +211,10 @@ async def test_chat_recovery_callback_owns_its_job(monkeypatch, collector, callb
     from tests.test_cb_ai_actions import _make_update
 
     update, query = _make_update("retry_last" if callback == "retry_last" else f"{callback}:confirm")
+    query.message.chat = SimpleNamespace(id=42, type="private")
     query.message.text = "Synthetic partial response long enough to continue"
     query.message.reply_text = AsyncMock(
-        return_value=SimpleNamespace(edit_text=AsyncMock(), message_id=101, chat=SimpleNamespace(id=42))
+        return_value=SimpleNamespace(edit_text=AsyncMock(), message_id=101, chat=SimpleNamespace(id=42, type="private"))
     )
     state.get_user_state(42).retry_request = None
     query.message.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=42), text="Synthetic request")
@@ -223,7 +226,7 @@ async def test_chat_recovery_callback_owns_its_job(monkeypatch, collector, callb
     if callback == "continue_stream":
         from app.handlers.retry_requests import begin_request, message_request, remember_message_request
 
-        query.message.chat = SimpleNamespace(id=42)
+        query.message.chat = SimpleNamespace(id=42, type="private")
         query.message.reply_to_message.message_id = 17
         request = begin_request(42, "chat", "Synthetic request", chat_state)
         request.response_ref = (query.message.message_id, 42)

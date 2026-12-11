@@ -18,7 +18,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
     Application,
@@ -31,6 +31,7 @@ from telegram.ext import (
 
 from app import state
 from app.config import settings
+from app.handlers.chat_audience import shared_audience
 from app.handlers.msg_document import handle_document, handle_document_mode_interaction
 from app.handlers.msg_media import (
     process_media_group_update,
@@ -56,12 +57,14 @@ from app.utils.api_logger import api_logger
 from app.utils.background_tasks import submit_task, try_submit_task
 from app.utils.chat_actions import send_chat_action
 from app.utils.heartbeat import (
+    InitialChatStage,
     register_heartbeat,
     register_wait_notice,
     retire_heartbeat,
     stop_heartbeat,
     unregister_heartbeat,
 )
+from app.utils.keyboards import DIRECT_PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
 
 
 async def show_long_wait_retry(
@@ -79,6 +82,8 @@ async def show_long_wait_retry(
         pass
     if done_event.is_set():
         return
+    if isinstance(done_event, InitialChatStage):
+        done_event.confirmed = None
     try:
         await placeholder_message.edit_text(
             t("processing.long_wait", lang),
@@ -196,6 +201,14 @@ def _release_admission(user_id: int, owner: asyncio.Task) -> None:
         state.clear_active_task(user_id)
 
 
+def _private_reading_busy(user_id: int, chat_id: int) -> bool:
+    """Never let a different room cancel the owner's running private reading."""
+    if chat_id == user_id:
+        return False
+    interaction = state.get_user_state(user_id).interaction
+    return bool(interaction and interaction.kind == "tarot" and interaction.task and not interaction.task.done())
+
+
 def _reserve_admission(user_id: int, message, chat_id: int) -> asyncio.Task:
     from app.handlers.retry_requests import remember_message_request
 
@@ -218,13 +231,14 @@ async def _retire_admitted_interaction(user_id: int, owner: asyncio.Task, *, rep
         raise
 
 
-def _bind_request_response(user_id: int, message_id: int, chat_id: int) -> None:
+def _bind_request_response(user_id: int, message_id: int, chat_id: int, *, photo_choice: Message | None = None) -> None:
     from app.handlers.retry_requests import message_request
 
     state.set_last_bot_message(user_id, message_id, chat_id)
     source = message_request(user_id)
     if source is not None and source.owner is asyncio.current_task():
         source.response_ref = (message_id, chat_id)
+        source.photo_choice = photo_choice
 
 
 def _request_cleanup(user_id: int, placeholder_message, done_event: asyncio.Event) -> Callable[[asyncio.Task], None]:
@@ -363,11 +377,13 @@ async def _handle_request(
 
     await ensure_state_loaded(user_id)
 
+    from app.handlers.tarot_chat import owns_tarot_chat
     from app.middleware.debounce import accepts_speech_message, starts_long_speech
 
     if (
         effective_msg.text
         and state.is_in_tarot_mode(user_id)
+        and owns_tarot_chat(chat, user_id)
         and not speech_reservation.continuation
         and not starts_long_speech(effective_msg)
         and not accepts_speech_message(user_id, effective_msg)
@@ -466,6 +482,10 @@ async def _handle_request(
             )
             return
 
+        if _private_reading_busy(user_id, chat_id):
+            await _send_busy_ephemeral(update)
+            return
+
         from app.handlers.cb_voice import commit_voice_edit, prepare_voice_edit
 
         voice_edit_selection = None
@@ -506,8 +526,7 @@ async def _handle_request(
                 await effective_msg.reply_text(t("voice.too_short", detect_language(None)))
                 return
 
-            user_state = state.get_user_state(user_id)
-            if user_state.is_processing or state.get_user_lock(user_id).locked():
+            if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                 await _send_busy_ephemeral(update)
                 return
             admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -618,13 +637,14 @@ async def _handle_request(
         try:
             from app.state import set_last_sent_message
 
-            if effective_msg.text:
+            if effective_msg.text and shared_audience(effective_msg, user_id) is None:
                 set_last_sent_message(user_id, effective_msg.text)
         except Exception:
             logging.exception("Error saving last sent message text")
 
         is_photo = bool(effective_msg.photo)
         debounce_result = None
+        forwarded_photos = None
         if not is_photo and not effective_msg.voice and not effective_msg.document:
             from app.middleware.debounce import debounce_message
 
@@ -636,27 +656,18 @@ async def _handle_request(
             if debounce_result is None:
                 return
             message_text = debounce_result.build_llm_context()
-
-            if context.user_data is not None:
-                context.user_data["_fwd_batch"] = debounce_result.has_forwarded_content
-                fwd_photos = debounce_result.forwarded_photo_messages
-                if fwd_photos:
-                    context.user_data["_fwd_photos"] = fwd_photos
-                else:
-                    context.user_data.pop("_fwd_photos", None)
-            else:
-                fwd_photos = []
+            if debounce_result.has_forwarded_content:
+                forwarded_photos = tuple(debounce_result.forwarded_photo_messages)
 
         from app.handlers.msg_speech import handle_speech_request, speech_request_for_message
 
-        if effective_msg.text and message_text:
+        if effective_msg.text and message_text and shared_audience(effective_msg, user_id) is None:
             state.set_last_sent_message(user_id, message_text)
 
         if effective_msg.text and not is_photo:
             speech_request = speech_request_for_message(effective_msg, debounce_result)
             if speech_request.action != "none":
-                user_state = state.get_user_state(user_id)
-                if user_state.is_processing or state.get_user_lock(user_id).locked():
+                if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                     await _send_busy_ephemeral(update)
                     return
                 speech_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -696,8 +707,7 @@ async def _handle_request(
         _draw_prompt = await check_draw_intent_async(message_text)
         if _draw_prompt:
             logging.info("Draw intent detected for user %s: %r", user_id, _draw_prompt[:60])
-            user_state = state.get_user_state(user_id)
-            if user_state.is_processing or state.get_user_lock(user_id).locked():
+            if state.is_ordinary_request_busy(user_id) or _private_reading_busy(user_id, chat_id):
                 await _send_busy_ephemeral(update)
                 return
             admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
@@ -761,6 +771,10 @@ async def _handle_request(
             return
 
         user_state = state.get_user_state(user_id)
+        if _private_reading_busy(user_id, chat_id):
+            await _send_busy_ephemeral(update)
+            return
+
         if user_state.is_processing or state.get_user_lock(user_id).locked():
             if state.is_task_stalled(user_id):
                 was_cancelled = state.cancel_active_task(user_id)
@@ -782,6 +796,22 @@ async def _handle_request(
 
         admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
         await _retire_admitted_interaction(user_id, admission_owner)
+
+        if (
+            is_photo
+            and (effective_msg.caption or "").startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            try:
+                menu = await effective_msg.reply_text(PHOTO_CHOICE_TEXT, reply_markup=DIRECT_PHOTO_CHOICE_MARKUP)
+                _bind_request_response(user_id, menu.message_id, chat_id, photo_choice=effective_msg)
+                elapsed = api_logger.log_response("telegram", start_time, method="handle_message")
+                await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=user_id)
+            finally:
+                _release_admission(user_id, admission_owner)
+            return
 
         if not is_photo and message_text:
             intent_result = None
@@ -807,11 +837,11 @@ async def _handle_request(
                     _bind_request_response(user_id, direct_reply.message_id, chat_id)
                     if reply_with_voice:
                         try:
-                            from app.repos.chats import get_user_chat
+                            from app.repos.chats import get_voice_reply_settings
                             from app.voice_engine import fire_voice_reply
                             from app.voice_intent import build_voice_source_key
 
-                            chat_state = await get_user_chat(user_id)
+                            chat_state = await get_voice_reply_settings(user_id)
                             await fire_voice_reply(
                                 bot=context.bot,
                                 user_id=user_id,
@@ -826,7 +856,8 @@ async def _handle_request(
                             )
                         except Exception as tts_err:
                             logging.debug("Direct intent TTS skipped: %s", tts_err)
-                    state.set_last_sent_message(user_id, message_text)
+                    if shared_audience(effective_msg, user_id) is None:
+                        state.set_last_sent_message(user_id, message_text)
                     logging.info("Intent direct routing handled for user %s", user_id)
                     elapsed = api_logger.log_response("telegram", start_time, method="handle_message")
                     await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=user_id)
@@ -855,7 +886,16 @@ async def _handle_request(
 
         _bind_request_response(user_id, placeholder_message.message_id, chat_id)
 
-        done_event = asyncio.Event()
+        done_event = (
+            InitialChatStage(placeholder_message)
+            if getattr(chat, "type", None) == "private"
+            and not is_photo
+            and effective_msg.text == message_text
+            and not message_text.startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and forwarded_photos is None
+            else asyncio.Event()
+        )
         register_heartbeat(placeholder_message.message_id, done_event, update.effective_chat)
         finish_request = _request_cleanup(user_id, placeholder_message, done_event)
 
@@ -878,6 +918,7 @@ async def _handle_request(
                             context,
                             text_override=message_text,
                             reply_with_voice=reply_with_voice,
+                            forwarded_photos=forwarded_photos,
                         )
                     except ImportError:
                         await retire_heartbeat(placeholder_message.message_id, event=done_event)
@@ -997,6 +1038,9 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
                 return
         elif previous_owner is not None or state.get_user_lock(user_id).locked():
             return
+    if _private_reading_busy(user_id, chat_id):
+        await _send_busy_ephemeral(update)
+        return
     admission_owner = asyncio.current_task()
     assert admission_owner is not None
     if source is not None:
@@ -1041,7 +1085,8 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
             placeholder_message = await edited_msg.reply_text(t("msg.rethinking"))
 
         _bind_request_response(user_id, placeholder_message.message_id, chat_id)
-        state.set_last_sent_message(user_id, new_text)
+        if shared_audience(edited_msg, user_id) is None:
+            state.set_last_sent_message(user_id, new_text)
 
         done_event = asyncio.Event()
         register_heartbeat(placeholder_message.message_id, done_event, update.effective_chat)

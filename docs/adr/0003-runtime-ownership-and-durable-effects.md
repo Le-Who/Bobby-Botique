@@ -250,6 +250,16 @@ canonical persistence with the owner for each path so the current transcript
 does not enter history twice. See [context assembly](../../app/context/assembler.py),
 [chat](../../app/handlers/ai_chat.py) and [voice messages](../../app/handlers/msg_voice.py).
 
+A local summary keeps the most recent five user snippets and three model snippets
+from each batch of removed turns. If they fit, they follow the prior summary
+unchanged. At the cap, keep the opening line (up to one 150-character snippet),
+the longest suffix of prior text that still fits, then all of the new snippets.
+An explicit `[…]` marks the omitted middle. This is a chronological fallback,
+not a judgment of which fact matters most. Both local and provider-bound
+text summaries take only strings and explicitly textual parts from current
+and legacy envelopes; opaque file metadata and blank snippets are not facts.
+The bounded merge neither changes canonical turns nor invokes a provider.
+
 A synchronous local summary is already authoritative when the summarizer
 checks the provider budget. Preserve it if provider synthesis would be
 oversized or partial. Explicitly enforce the token-estimator boundary even

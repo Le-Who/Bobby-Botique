@@ -29,7 +29,7 @@ from app.response_delivery.outcomes import (
     PartialDelivery,
     TelegramResponseOutcome,
 )
-from app.response_delivery.presentation import PresentationFacts, TelegramPresentation
+from app.response_delivery.presentation import PreparedPresentation, PresentationFacts, TelegramPresentation
 
 
 class ProviderRouterProtocol(Protocol):
@@ -79,6 +79,34 @@ def _append_block(text: str, block: str) -> str:
     if block.startswith("\n"):
         return text + block
     return f"{text}\n\n{block}"
+
+
+async def finalize_failure(
+    session: RendererSessionProtocol, prepared: PreparedPresentation, code: ErrorCode, error_id: str | None = None
+) -> FailedDelivery:
+    displayed = user_message_for_error_code(code)
+    receipt = await session.finalize(
+        displayed_text=displayed, title=prepared.long_read_title, actions=prepared.failure_actions
+    )
+    return FailedDelivery(error_code=code, displayed_text=displayed, receipt=receipt, upstream_error_id=error_id)
+
+
+async def finalize_deferral(
+    session: RendererSessionProtocol, prepared: PreparedPresentation, task_id: str, admission_uncertain: bool
+) -> DeferredDelivery:
+    displayed = (
+        "⏳ Уточняется статус запроса. Подтверждения постановки в очередь пока нет."
+        if admission_uncertain
+        else "⏳ Серверы AI временно перегружены. Я отправлю ответ, как только они освободятся."
+    )
+    receipt = await session.finalize(
+        displayed_text=displayed,
+        title=prepared.long_read_title,
+        actions=None if admission_uncertain else prepared.failure_actions,
+    )
+    return DeferredDelivery(
+        task_id=task_id, displayed_text=displayed, receipt=receipt, admission_uncertain=admission_uncertain
+    )
 
 
 class AIStreamCoordinator:
@@ -201,50 +229,14 @@ class AIStreamCoordinator:
             await _invoke(self._on_before_terminal)
 
             if isinstance(terminal, StreamDeferred):
-                displayed = (
-                    "⏳ Уточняется статус запроса. Подтверждения постановки в очередь пока нет."
-                    if terminal.admission_uncertain
-                    else "⏳ Серверы AI временно перегружены. Я отправлю ответ, как только они освободятся."
-                )
-                receipt = await self._session.finalize(
-                    displayed_text=displayed,
-                    title=prepared.long_read_title,
-                    actions=None if terminal.admission_uncertain else prepared.failure_actions,
-                )
-                return DeferredDelivery(
-                    task_id=terminal.task_id,
-                    displayed_text=displayed,
-                    receipt=receipt,
-                    admission_uncertain=terminal.admission_uncertain,
-                )
+                return await finalize_deferral(self._session, prepared, terminal.task_id, terminal.admission_uncertain)
 
             if isinstance(terminal, StreamFailed) and terminal.phase is FailurePhase.BEFORE_TEXT:
-                displayed = user_message_for_error_code(terminal.code)
-                receipt = await self._session.finalize(
-                    displayed_text=displayed,
-                    title=prepared.long_read_title,
-                    actions=prepared.failure_actions,
-                )
-                return FailedDelivery(
-                    error_code=terminal.code,
-                    displayed_text=displayed,
-                    receipt=receipt,
-                    upstream_error_id=terminal.error_id,
-                )
+                return await finalize_failure(self._session, prepared, terminal.code, terminal.error_id)
 
             content = prepared.content_text
             if not content:
-                displayed = user_message_for_error_code(ErrorCode.EMPTY_RESPONSE)
-                receipt = await self._session.finalize(
-                    displayed_text=displayed,
-                    title=prepared.long_read_title,
-                    actions=prepared.failure_actions,
-                )
-                return FailedDelivery(
-                    error_code=ErrorCode.EMPTY_RESPONSE,
-                    displayed_text=displayed,
-                    receipt=receipt,
-                )
+                return await finalize_failure(self._session, prepared, ErrorCode.EMPTY_RESPONSE)
 
             if isinstance(terminal, StreamFailed):
                 notice = (

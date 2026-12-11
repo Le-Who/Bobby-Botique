@@ -7,16 +7,15 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from app.errors import ErrorCode, user_message_for_error_code
+from app.errors import ErrorCode
 from app.observability.delivery_events import delivery_outcome_fields
 from app.observability.events import emit, record_exception
 from app.observability.request_metrics import current_request
 from app.providers.stream_types import GenerationRequest, StreamCompleted
-from app.response_delivery.coordinator import AIStreamCoordinator
+from app.response_delivery.cooldown import TelegramWriteCooldown
+from app.response_delivery.coordinator import AIStreamCoordinator, finalize_deferral, finalize_failure
 from app.response_delivery.outcomes import (
     CompleteDelivery,
-    DeferredDelivery,
-    FailedDelivery,
     TelegramResponseOutcome,
 )
 from app.response_delivery.presentation import PresentationFacts, TelegramPresentation
@@ -33,6 +32,8 @@ class TelegramTarget:
     bot: Any | None = None
     chat_id: int | None = None
     private_content: bool = False
+    cooldown: TelegramWriteCooldown | None = None
+    reply_source: Any | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,14 @@ class TelegramResponseDelivery:
     @staticmethod
     def _transport(target: TelegramTarget):
         if target.placeholder_message is None:
+            if target.reply_source is not None:
+                return TelegramMessageTransport(
+                    target.reply_source,
+                    bot=target.bot,
+                    chat_id=target.chat_id,
+                    editable=False,
+                    no_replay=True,
+                )
             if target.bot is None or target.chat_id is None:
                 raise ValueError("Send-only TelegramTarget requires bot and chat_id")
             return TelegramBotTransport(target.bot, chat_id=target.chat_id)
@@ -68,13 +77,14 @@ class TelegramResponseDelivery:
             target.placeholder_message,
             bot=target.bot,
             chat_id=target.chat_id,
+            no_replay=target.reply_source is not None,
         )
 
     def _renderer(self, target: TelegramTarget) -> TelegramRenderer:
-        return self._renderer_factory(
-            self._transport(target),
-            private_content=target.private_content,
-        )
+        transport = self._transport(target)
+        if target.cooldown is None:
+            return self._renderer_factory(transport, private_content=target.private_content)
+        return self._renderer_factory(transport, private_content=target.private_content, cooldown=target.cooldown)
 
     @staticmethod
     async def _retire_heartbeat(target: TelegramTarget) -> None:
@@ -181,34 +191,8 @@ class TelegramResponseDelivery:
             )
         )
         if isinstance(completed, GenerationFailure):
-            displayed = user_message_for_error_code(completed.error_code)
-            receipt = await session.finalize(
-                displayed_text=displayed,
-                title=prepared.long_read_title,
-                actions=prepared.failure_actions,
-            )
-            return FailedDelivery(
-                error_code=completed.error_code,
-                displayed_text=displayed,
-                receipt=receipt,
-            )
-
-        displayed = (
-            "⏳ Уточняется статус запроса. Подтверждения постановки в очередь пока нет."
-            if completed.admission_uncertain
-            else "⏳ Серверы AI временно перегружены. Я отправлю ответ, как только они освободятся."
-        )
-        receipt = await session.finalize(
-            displayed_text=displayed,
-            title=prepared.long_read_title,
-            actions=None if completed.admission_uncertain else prepared.failure_actions,
-        )
-        return DeferredDelivery(
-            task_id=completed.task_id,
-            displayed_text=displayed,
-            receipt=receipt,
-            admission_uncertain=completed.admission_uncertain,
-        )
+            return await finalize_failure(session, prepared, completed.error_code)
+        return await finalize_deferral(session, prepared, completed.task_id, completed.admission_uncertain)
 
     async def _observe(self, mode: str, operation) -> TelegramResponseOutcome:
         started_ns = time.monotonic_ns()

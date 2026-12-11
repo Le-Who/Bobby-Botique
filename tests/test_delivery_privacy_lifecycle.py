@@ -13,7 +13,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app import state, voice_engine
 from app.context.token_budget import AssembledContext
-from app.errors import ErrorCode
+from app.errors import DatabaseError, ErrorCode
 from app.handlers import ai_chat
 from app.providers.stream_types import (
     FailurePhase,
@@ -70,10 +70,10 @@ class TelegramMessageDouble:
 
     def __init__(self, *, send_mode="complete", lease_is_active=lambda: True):
         self.message_id = 501
-        self.chat_id = 456
+        self.chat_id = 123
         self.message_thread_id = None
         self.reply_to_message = None
-        self.chat = SimpleNamespace(id=456, type="private")
+        self.chat = SimpleNamespace(id=123, type="private")
         self.visible = {}
         self.sends = []
         self.second_chunk_entered = asyncio.Event()
@@ -179,7 +179,7 @@ async def test_private_long_delivery_keeps_full_text_in_telegram_only(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("send_mode", ["complete", "fail", "cancel"])
+@pytest.mark.parametrize("send_mode", ["complete", "fail", "cancel", "partial-history-error"])
 async def test_chat_after_first_split_obeys_history_effects_and_releases_request(monkeypatch, send_mode):
     """A transport interruption must never reach the successful-response side effects."""
     effects = []
@@ -221,7 +221,18 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
     assembler = MagicMock()
     assembler.assemble.return_value = assembled
     assembler._extract_text.side_effect = lambda turn: turn["parts"][0]
-    router = ScriptedRouter([TextDelta("[VOICE] " + "A" * 251), completed()])
+    terminal = (
+        StreamFailed(
+            ErrorCode.TIMEOUT,
+            FailurePhase.AFTER_TEXT,
+            RetryDisposition.DO_NOT_RETRY,
+            KeyDisposition.UNCHANGED,
+            "synthetic partial answer",
+        )
+        if send_mode == "partial-history-error"
+        else completed()
+    )
+    router = ScriptedRouter([TextDelta("[VOICE] " + "A" * 251), terminal])
     delivery = TelegramResponseDelivery(
         router,
         renderer_factory=partial(
@@ -237,6 +248,10 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
         def record(*args, **kwargs):
             assert active_leases == ["ltm:chat"]
             effects.append((name, args, kwargs))
+            if name == "persist":
+                if send_mode == "partial-history-error":
+                    raise DatabaseError("synthetic unconfirmed commit")
+                return "saved"
 
         return record
 
@@ -258,7 +273,7 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
     monkeypatch.setattr("app.repos.memory.get_current_retrieved_edge_ids", lambda uid: [42, 43])
     monkeypatch.setattr("app.repos.memory_consent.private_data_lease", tracked_lease)
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
-    monkeypatch.setattr(ai_chat, "update_user_chat", AsyncMock(side_effect=side_effect("persist")))
+    monkeypatch.setattr(ai_chat, "save_chat_turn", AsyncMock(side_effect=side_effect("persist")))
     monkeypatch.setattr("app.repos.memory.bind_retrieved_edges_to_response", side_effect("provenance"))
     monkeypatch.setattr(voice_engine, "fire_voice_reply", AsyncMock(side_effect=side_effect("voice")))
     monkeypatch.setattr("app.context.summarizer.schedule_llm_summarization", side_effect("summary"))
@@ -309,9 +324,21 @@ async def test_chat_after_first_split_obeys_history_effects_and_releases_request
             assert effects[0][2] == {"edge_ids": [42, 43]}
             assert effects[1][2]["reply_to_message_id"] == 503
             assert effects[1][2]["expected_epoch"] == 7
-            assert effects[2][2] == {"rewrite_history": True, "expected_epoch": 7}
+            assert effects[2][2] == {
+                "input_length": 2,
+                "dropped": 2,
+                "previous_summary": "durable old summary",
+                "expected_epoch": 7,
+            }
             assert effects[3][2]["dropped_messages"] == original_history
             assert effects[4][2] == {"expected_epoch": 7}
+        elif send_mode == "partial-history-error":
+            assert [effect[0] for effect in effects] == ["provenance", "voice", "persist"]
+            assert len(router.requests) == 1 and effects[1][2]["reply_to_message_id"] == 503
+            displayed = "".join(part["text"] for part in message.visible.values())
+            assert "A" * 251 in displayed and "прерван" in displayed
+            actions = message.visible[503]["reply_markup"].inline_keyboard
+            assert any(button.callback_data == "continue_stream" for row in actions for button in row)
         else:
             assert list(message.visible) == [501]
             assert message.visible[501]["text"] == "A" * 100

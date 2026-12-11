@@ -12,6 +12,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+RESEARCH_HISTORY_WINDOW = 10
+
 
 class BudgetExhausted(RuntimeError):
     """No more research work may be admitted for this reason."""

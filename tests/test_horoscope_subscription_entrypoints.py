@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Message, Update, User
+from telegram import Bot, CallbackQuery, Chat, InaccessibleMessage, Location, Message, Update, User
 from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler
 
 from app.handlers import horoscope_subscription as horoscope
@@ -226,3 +226,26 @@ async def test_setup_callbacks_enter_conversation_for_followup_sign_selection(mo
     assert state in handler.states
     buttons = [button for row in messages[0]["reply_markup"].inline_keyboard for button in row]
     assert len(buttons) == 12
+
+
+@pytest.mark.asyncio
+async def test_location_message_uses_packaged_timezone_and_displays_the_subscription_summary():
+    bot = MagicMock(spec=Bot)
+    chat = Chat(id=42, type=Chat.PRIVATE)
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    placeholder = Message(101, when, chat)
+    placeholder.set_bot(bot)
+    bot.send_message.return_value = placeholder
+    message = Message(100, when, chat, location=Location(longitude=139.70, latitude=35.69))
+    message.set_bot(bot)
+    context = SimpleNamespace(user_data={"horo_sign": "aries"})
+
+    state = await horoscope.on_tz_location(Update(update_id=1, message=message), context)
+
+    assert state == horoscope.CONFIRM
+    assert context.user_data["horo_utc_offset"] == 9
+    assert bot.send_message.await_count == 2
+    bot.delete_message.assert_awaited_once()
+    summary = bot.send_message.await_args.kwargs
+    assert "UTC+9" in summary["text"]
+    assert summary["reply_markup"].inline_keyboard[0][0].callback_data == "horo_confirm:yes"

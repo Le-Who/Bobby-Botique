@@ -3,17 +3,20 @@ AI Document handler — processes questions about uploaded documents.
 """
 
 import logging
+import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram.error import RetryAfter
 
 from app.config import settings
-from app.database import ChatState
 from app.i18n import t
 from app.metrics import metrics_collector
 from app.prompt_registry import register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation
-from app.utils.heartbeat import stop_heartbeat
-from app.utils.stage_indicators import STAGES_DOCUMENT, update_stage
+from app.response_delivery.cooldown import TelegramWriteCooldown, write_was_rejected
+from app.response_delivery.renderer import TelegramFloodWait, TelegramWriteUnconfirmed
+from app.utils.metrics_middleware import mark_operation_failed
+from app.utils.stage_indicators import STAGES_DOCUMENT
 
 register_controlled_text(
     "document.answer",
@@ -34,26 +37,51 @@ def _document_reply_markup() -> InlineKeyboardMarkup:
     )
 
 
+async def _reply_once(
+    source: Message, text: str, *, cooldown: TelegramWriteCooldown | None = None, **kwargs
+) -> tuple[bool, Message | None]:
+    """A source is a user's message. Never replay a send whose acknowledgement was lost."""
+    try:
+        return True, await source.reply_text(text, **kwargs)
+    except Exception as exc:
+        if cooldown is not None and write_was_rejected(exc):
+            if isinstance(exc, RetryAfter):
+                cooldown.extend(exc.retry_after, now=time.monotonic())
+            return True, None
+        mark_operation_failed()
+        logging.warning("Document reply failed: %s", type(exc).__name__)
+        return False, None
+
+
+async def _report_error(source, owned, text, cooldown):
+    if cooldown.active:
+        mark_operation_failed()
+        return
+    if owned is not None:
+        try:
+            await owned.edit_text(text)
+            return
+        except Exception as exc:
+            if isinstance(exc, RetryAfter) or not write_was_rejected(exc):
+                mark_operation_failed()
+                logging.warning("Document error edit not confirmed: %s", type(exc).__name__)
+                return
+    await _reply_once(source, text)
+
+
 async def _handle_document_question(
-    placeholder_message: Message,
+    source_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
     *,
+    expected_epoch: int | None,
+    thinking_level: str | None,
     document_id: int | None = None,
 ):
     """Keep private document content inside one exact-generation lease."""
-    stop_heartbeat(placeholder_message.message_id)
-    known_epoch = (
-        None
-        if getattr(chat_state, "_has_persisted_chat", True) is False
-        else int(getattr(chat_state, "memory_epoch", 0))
-    )
-    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
+    expected_epoch = await ensure_chat_generation(user_id, expected_epoch=expected_epoch)
     if expected_epoch is None:
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
 
     from app.repos.memory_consent import private_data_lease
 
@@ -64,65 +92,55 @@ async def _handle_document_question(
         require_ltm=False,
     ) as lease_current:
         if not lease_current:
-            try:
-                await placeholder_message.edit_text(t("doc.error_question"))
-            except Exception as edit_error:
-                logging.error("Could not edit placeholder message: %s", edit_error)
+            await _reply_once(source_message, t("doc.error_question"))
             return
         await _handle_document_question_leased(
-            placeholder_message,
+            source_message,
             user_id,
             user_message,
-            chat_state,
+            thinking_level,
             document_id=document_id,
         )
 
 
 async def _handle_document_question_leased(
-    placeholder_message: Message,
+    source_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    thinking_level: str | None,
     *,
     document_id: int | None = None,
 ):
     """Обрабатывает вопросы по загруженным документам."""
+    cooldown = TelegramWriteCooldown()
+    placeholder_message = None
     try:
         from app.document_processor import get_document_by_id, get_document_content, get_user_documents
 
         if document_id is not None:
             selected_document = await get_document_by_id(document_id, user_id)
             if selected_document is None:
-                await placeholder_message.edit_text(t("doc.not_found"), reply_markup=_document_reply_markup())
+                await _reply_once(source_message, t("doc.not_found"), reply_markup=_document_reply_markup())
                 return
             documents = [selected_document]
         else:
             documents = await get_user_documents(user_id)
 
         if not documents:
-            try:
-                await placeholder_message.edit_text("❌ У вас нет загруженных документов. Сначала загрузите документ.")
-            except Exception as edit_error:
-                logging.error("Could not edit placeholder message: %s", edit_error)
-                await placeholder_message.reply_text("❌ У вас нет загруженных документов. Сначала загрузите документ.")
+            await _reply_once(source_message, "❌ У вас нет загруженных документов. Сначала загрузите документ.")
             return
 
         latest_document = documents[0]
         document_content = await get_document_content(latest_document["id"], user_id)
 
         if not document_content:
-            try:
-                await placeholder_message.edit_text("❌ Не удалось получить содержимое документа.")
-            except Exception as edit_error:
-                logging.error("Could not edit placeholder message: %s", edit_error)
-                await placeholder_message.reply_text("❌ Не удалось получить содержимое документа.")
+            await _reply_once(source_message, "❌ Не удалось получить содержимое документа.")
             return
 
-        try:
-            await update_stage(placeholder_message, STAGES_DOCUMENT, 0)
-        except Exception as edit_error:
-            logging.error("Could not edit placeholder message: %s", edit_error)
-            placeholder_message = await placeholder_message.reply_text("📄 Анализирую документ...")
+        emoji, label = STAGES_DOCUMENT[0]
+        proceed, placeholder_message = await _reply_once(source_message, f"{emoji} {label}", cooldown=cooldown)
+        if not proceed:
+            return
 
         from app.documents.chunking import chunk_for_context
 
@@ -142,15 +160,14 @@ async def _handle_document_question_leased(
 
         try:
             safe_document_content = str(document_content)
-        except Exception as e:
-            logging.error("Failed to convert document content to string: %s", e, exc_info=True)
-            try:
-                await placeholder_message.edit_text("❌ Ошибка обработки содержимого документа.")
-            except Exception as edit_error:
-                logging.error("Could not edit placeholder message: %s", edit_error)
+        except Exception as exc:
+            logging.error("Document context conversion failed: %s", type(exc).__name__)
+            await _report_error(
+                source_message, placeholder_message, "❌ Ошибка обработки содержимого документа.", cooldown
+            )
             return
 
-        content_length = len(safe_document_content) if safe_document_content else 0
+        content_length = len(safe_document_content)
         logging.info(
             f"Processing document question for user {user_id}, document: {latest_document['filename']}, content length: {content_length}"
         )
@@ -181,17 +198,19 @@ async def _handle_document_question_leased(
             models=(settings.DEFAULT_MODEL,),
             history=history,
             user_id=user_id,
-            chat_id=placeholder_message.chat_id,
-            thinking_level=chat_state.thinking_level,
+            chat_id=source_message.chat_id,
+            thinking_level=thinking_level,
             workload=Workload.INTERACTIVE,
             allow_deferred=False,
         )
         outcome = await get_telegram_response_delivery().stream(
             TelegramTarget(
                 placeholder_message=placeholder_message,
-                bot=placeholder_message.get_bot(),
-                chat_id=placeholder_message.chat_id,
+                bot=source_message.get_bot(),
+                reply_source=source_message,
+                chat_id=source_message.chat_id,
                 private_content=True,
+                cooldown=cooldown,
             ),
             request,
             presentation=FixedPresentation(
@@ -206,10 +225,8 @@ async def _handle_document_question_leased(
             if route is not None:
                 model_used = route.actual_model
             await metrics_collector.record_model_response(model_used, user_id=user_id)
+    except TelegramFloodWait, TelegramWriteUnconfirmed:
+        mark_operation_failed()
     except Exception as e:
         logging.error("Error processing document question: %s", e, exc_info=True)
-        try:
-            await placeholder_message.edit_text(t("doc.error_question"))
-        except Exception as edit_error:
-            logging.error("Could not edit placeholder message: %s", edit_error)
-            await placeholder_message.reply_text(t("doc.error_question"))
+        await _report_error(source_message, placeholder_message, t("doc.error_question"), cooldown)

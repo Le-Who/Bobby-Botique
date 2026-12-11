@@ -51,7 +51,7 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
 
     if action in {"reset", "prompt"}:
         monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(commands, "update_user_chat", persist)
+        monkeypatch.setattr(commands, "reset_active_topic" if action == "reset" else "write_telegram_prompt", persist)
         monkeypatch.setattr(commands, "leave_tarot_for_chat", leave)
         context.args = ["Synthetic", "prompt"]
         run = (
@@ -63,8 +63,8 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
         query.data = "switch_model:synthetic-model"
         monkeypatch.setattr(cb_models.menus, "get_admin_selected_chat_model", lambda: None)
         monkeypatch.setattr(cb_models.menus, "get_visible_model_list", lambda *args: ["synthetic-model"])
-        monkeypatch.setattr(cb_models, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(cb_models, "update_user_chat", persist)
+        monkeypatch.setattr(cb_models, "get_ordinary_preferences_row", AsyncMock(return_value=chat))
+        monkeypatch.setattr(cb_models, "update_ordinary_preferences", persist)
         monkeypatch.setattr(cb_models, "leave_tarot_for_chat", leave)
         run = cb_models.switch_model_callback(update, context)
     elif action == "conversation":
@@ -92,9 +92,12 @@ async def test_explicit_context_change_drains_running_interaction(monkeypatch, a
         monkeypatch.setattr(cb_documents, "set_document_mode", select)
         run = cb_documents.document_callback(update, context)
     else:
-        monkeypatch.setattr(cb_branches, "get_user_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(cb_branches, "create_branch", AsyncMock(return_value=1))
-        monkeypatch.setattr(cb_branches, "update_user_chat", persist)
+
+        async def fork(user):
+            await persist(user)
+            return "created"
+
+        monkeypatch.setattr(cb_branches, "fork_current_chat", fork)
         run = cb_branches.branch_create_callback(update, context)
     try:
         await run

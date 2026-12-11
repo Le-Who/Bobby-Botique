@@ -26,6 +26,7 @@ from app.handlers.callbacks import (
     _HEAVY_CALLBACK_SEMAPHORE,
     _background_tasks,
 )
+from app.handlers.chat_audience import shared_audience
 from app.i18n import t
 from app.repos.chats import get_user_chat
 from app.request_context import ensure_request_id as set_request_id
@@ -259,12 +260,10 @@ async def _dispatch_voice_action(action, query, context, pending, pending_key, l
         await _handle_cancel(query, context, lang)
     elif action == "transcribe_only":
         await _handle_transcribe_only(query, context, pending, lang)
-    elif action == "confirm":
-        await _handle_confirm(query, context, pending, lang)
+    elif action in {"confirm", "deep_search"}:
+        await _start_voice_answer(action, query, context, pending, lang)
     elif action == "edit":
         await _handle_edit(query, context, pending, lang)
-    elif action == "deep_search":
-        await _handle_deep_search(query, context, pending, lang)
     elif action == "retranscribe_flash":
         await _handle_retranscribe_flash(query, context, pending, pending_key, lang)
     else:
@@ -316,7 +315,7 @@ async def _handle_cancel(query, context, lang: str) -> None:
 
 
 async def _handle_transcribe_only(query, context, pending: dict | None, lang: str) -> None:
-    """Show transcript without sending to AI — store in history + LTM."""
+    """Show a transcript without sending it to the chat model."""
     await query.answer()
 
     if not pending:
@@ -333,7 +332,11 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
     ) as current:
         if not current or not await _pending_current(pending):
             return
-        chat_state = await get_user_chat(pending["user_id"])
+        chat_state = (
+            await get_user_chat(pending["user_id"], include_history=False)
+            if shared_audience(query.message, pending["user_id"]) is None
+            else None
+        )
         if not await _pending_current(pending):
             return
         await _show_transcript_only(
@@ -343,19 +346,17 @@ async def _handle_transcribe_only(query, context, pending: dict | None, lang: st
             pending["user_id"],
             pending.get("voice_bytes", b""),
             type("FakeVoice", (), {"file_unique_id": pending.get("file_unique_id")})(),
+            memory_epoch=pending["memory_epoch"],
             chat_state=chat_state,
+            ltm_epoch=pending.get("ltm_epoch"),
         )
 
     if context.user_data and query.message:
         context.user_data.pop(f"voice_pending_{query.message.message_id}", None)
 
 
-async def _handle_confirm(query, context, pending: dict | None, lang: str) -> None:
-    """Route transcript through the AI chat pipeline as a user message.
-
-    If ``attached_image`` is present in pending (Show & Tell), injects the image
-    as a TaggedImage into the chat history so the LLM sees both voice + photo.
-    """
+async def _start_voice_answer(action, query, context, pending: dict | None, lang: str) -> None:
+    """Accept the selected transcript before handing it to its chat or research worker."""
     if not pending:
         await query.answer()
         with contextlib.suppress(telegram.error.BadRequest):
@@ -367,7 +368,8 @@ async def _handle_confirm(query, context, pending: dict | None, lang: str) -> No
 
     from app.utils.formatting import TelegramFormatter
 
-    final_text = f"{t('voice.transcript_label', lang)}\n\n{pending['transcript']}\n\n✅ _(Принято)_"
+    status = "✅ _(Принято)_" if action == "confirm" else "🔍 _Deep Search_"
+    final_text = f"{t('voice.transcript_label', lang)}\n\n{pending['transcript']}\n\n{status}"
     fmt, pm = TelegramFormatter.format_text(final_text)
     with contextlib.suppress(telegram.error.BadRequest):
         await query.edit_message_text(fmt, parse_mode=pm, reply_markup=None)
@@ -377,59 +379,66 @@ async def _handle_confirm(query, context, pending: dict | None, lang: str) -> No
         await new_placeholder.edit_text(t("voice.cancelled", lang))
         return
     transcript = pending["transcript"]
-    attached_image = pending.get("attached_image")
+    attached_image = pending.get("attached_image") if action == "confirm" else None
 
     if context.user_data and query.message:
         context.user_data.pop(f"voice_pending_{query.message.message_id}", None)
 
-    async def _confirm_wrapper() -> None:
-        try:
-            from app.handlers.ai_chat import _handle_regular_chat
+    if action == "confirm":
+        work = _run_voice_chat(new_placeholder, user_id, transcript, attached_image, pending, lang)
+    else:
+        work = _run_voice_research(new_placeholder, user_id, transcript, pending, lang)
+    _track_voice_task(work, pending)
 
-            async with _HEAVY_CALLBACK_SEMAPHORE:
-                if not await _pending_current(pending):
-                    return
-                chat_state = await get_user_chat(user_id)
-                if not await _pending_current(pending):
-                    return
 
-                from app.i18n import t as _t
+async def _run_voice_chat(new_placeholder, user_id, transcript, attached_image, pending, lang) -> None:
+    try:
+        from app.handlers.ai_chat import _handle_regular_chat
 
-                parts: list = [f"{_t('voice.history_marker', lang)}\n{transcript}"]
+        async with _HEAVY_CALLBACK_SEMAPHORE:
+            if not await _pending_current(pending):
+                return
+            chat_state = await get_user_chat(user_id)
+            if not await _pending_current(pending):
+                return
 
-                if attached_image:
-                    from app.utils.image_utils import TaggedImage
+            from app.i18n import t as _t
 
-                    parts.append(
-                        TaggedImage(
-                            data=attached_image["bytes"],
-                            cache_key=attached_image.get("file_unique_id"),
-                            task_type="default",
-                            pre_compressed=True,
-                        )
+            parts: list = [f"{_t('voice.history_marker', lang)}\n{transcript}"]
+
+            if attached_image:
+                from app.utils.image_utils import TaggedImage
+
+                parts.append(
+                    TaggedImage(
+                        data=attached_image["bytes"],
+                        cache_key=attached_image.get("file_unique_id"),
+                        task_type="default",
+                        pre_compressed=True,
                     )
-                    logging.info(
-                        "Show & Tell: injected image %s into voice confirm for user %s",
-                        attached_image.get("file_unique_id"),
-                        user_id,
-                    )
+                )
+                logging.info(
+                    "Show & Tell: injected image %s into voice confirm for user %s",
+                    attached_image.get("file_unique_id"),
+                    user_id,
+                )
 
-                reply_with_voice = pending.get("reply_with_voice", False)
-                async with MetricsMiddleware("voice_confirm", user_id=user_id):
-                    await _handle_regular_chat(
-                        new_placeholder,  # type: ignore[arg-type]
-                        user_id,
-                        transcript,
-                        chat_state,
-                        reply_with_voice=reply_with_voice,
-                        user_parts=parts,
-                    )
-        except Exception as e:
-            logging.error("voice:confirm task failed: %s", e, exc_info=True)
-            with contextlib.suppress(Exception):
-                await new_placeholder.edit_text(t("error.generic", lang))
-
-    _track_voice_task(_confirm_wrapper(), pending)
+            reply_with_voice = pending.get("reply_with_voice", False)
+            async with MetricsMiddleware("voice_confirm", user_id=user_id):
+                await _handle_regular_chat(
+                    new_placeholder,  # type: ignore[arg-type]
+                    user_id,
+                    transcript,
+                    chat_state,
+                    reply_with_voice=reply_with_voice,
+                    user_parts=parts,
+                    capture_text_memory=pending.get("ltm_epoch") is not None
+                    and pending["ltm_epoch"] == chat_state.memory_epoch,
+                )
+    except Exception as e:
+        logging.error("voice:confirm task failed: %s", e, exc_info=True)
+        with contextlib.suppress(Exception):
+            await new_placeholder.edit_text(t("error.generic", lang))
 
 
 async def _handle_edit(query, context, pending: dict | None, lang: str) -> None:
@@ -466,69 +475,36 @@ async def _handle_edit(query, context, pending: dict | None, lang: str) -> None:
         )
 
 
-async def _handle_deep_search(query, context, pending: dict | None, lang: str) -> None:
-    """Route voice transcript through the agentic research pipeline (Deep Search).
+async def _run_voice_research(new_placeholder, user_id, transcript, pending, lang) -> None:
+    try:
+        from app.handlers.ai_search import _handle_research_agent
 
-    This is triggered by the "🔍 Deep Search" button, which appears when ASR
-    detects INTENT:SEARCH in the voice message.
-    """
-    if not pending:
-        await query.answer()
-        with contextlib.suppress(telegram.error.BadRequest):
-            await query.edit_message_text(t("voice.no_pending", lang))
-        return
+        async with _HEAVY_CALLBACK_SEMAPHORE:
+            if not await _pending_current(pending):
+                return
+            chat_state = await get_user_chat(user_id)
+            if not await _pending_current(pending):
+                return
 
-    user_id = pending["user_id"]
-    await query.answer()
+            from app.i18n import t as _t
 
-    from app.utils.formatting import TelegramFormatter
-
-    final_text = f"{t('voice.transcript_label', lang)}\n\n{pending['transcript']}\n\n🔍 _Deep Search_"
-    fmt, pm = TelegramFormatter.format_text(final_text)
-    with contextlib.suppress(telegram.error.BadRequest):
-        await query.edit_message_text(fmt, parse_mode=pm, reply_markup=None)
-
-    new_placeholder = await query.message.reply_text("⏳ _Анализирую текст..._", parse_mode="Markdown")
-    if context.user_data.get(f"voice_pending_{query.message.message_id}") is not pending:
-        await new_placeholder.edit_text(t("voice.cancelled", lang))
-        return
-    transcript = pending["transcript"]
-
-    if context.user_data and query.message:
-        context.user_data.pop(f"voice_pending_{query.message.message_id}", None)
-
-    async def _deep_search_wrapper() -> None:
-        try:
-            from app.handlers.ai_search import _handle_research_agent
-
-            async with _HEAVY_CALLBACK_SEMAPHORE:
-                if not await _pending_current(pending):
-                    return
-                chat_state = await get_user_chat(user_id)
-                if not await _pending_current(pending):
-                    return
-
-                from app.i18n import t as _t
-
-                chat_state.history.append(
-                    {
-                        "role": "user",
-                        "parts": [f"🔍 {_t('voice.history_marker', lang)}\n{transcript}"],
-                    }
+            chat_state.history.append(
+                {
+                    "role": "user",
+                    "parts": [f"🔍 {_t('voice.history_marker', lang)}\n{transcript}"],
+                }
+            )
+            async with MetricsMiddleware("voice_deep_search", user_id=user_id):
+                await _handle_research_agent(
+                    new_placeholder,
+                    user_id,
+                    transcript,
+                    chat_state,
                 )
-                async with MetricsMiddleware("voice_deep_search", user_id=user_id):
-                    await _handle_research_agent(
-                        new_placeholder,
-                        user_id,
-                        transcript,
-                        chat_state,
-                    )
-        except Exception as e:
-            logging.error("voice:deep_search task failed: %s", e, exc_info=True)
-            with contextlib.suppress(Exception):
-                await new_placeholder.edit_text(t("error.generic", lang))
-
-    _track_voice_task(_deep_search_wrapper(), pending)
+    except Exception as e:
+        logging.error("voice:deep_search task failed: %s", e, exc_info=True)
+        with contextlib.suppress(Exception):
+            await new_placeholder.edit_text(t("error.generic", lang))
 
 
 async def _handle_retranscribe_flash(query, context, pending: dict | None, pending_key: str, lang: str) -> None:
@@ -607,6 +583,7 @@ async def _handle_retranscribe_flash(query, context, pending: dict | None, pendi
                     intent=new_intent,
                     attached_image=pending.get("attached_image"),
                     memory_epoch=pending["memory_epoch"],
+                    ltm_epoch=pending.get("ltm_epoch"),
                     _operation=pending["_operation"],
                 )
 

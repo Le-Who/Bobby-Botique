@@ -566,3 +566,71 @@ async def test_database_update_cannot_promote_previously_unranked_result(db_conn
     )
     assert updated.recordable is False
     assert (await repo.get_result(8111777, DAY)).recordable is False
+
+
+async def test_history_signatures_do_not_hydrate_old_spawn_sequences(db_conn, monkeypatch):
+    puzzle = repo.build_default_puzzle(DAY)
+    await repo.upsert_puzzle(
+        DAY,
+        board=puzzle.board,
+        goal_type=puzzle.goal_type,
+        goal_value=puzzle.goal_value,
+        spawn_sequence=puzzle.spawn_sequence,
+        seed=puzzle.seed,
+        par_moves=puzzle.par_moves,
+        target_seconds=puzzle.target_seconds,
+        status="ready",
+        expected_revision=0,
+    )
+    normalized = []
+    original = repo.normalize_spawn_sequence
+
+    def observed(raw):
+        result = original(raw)
+        normalized.extend(result)
+        return result
+
+    monkeypatch.setattr(repo, "normalize_spawn_sequence", observed)
+    assert await repo.get_existing_puzzle_signatures() == {repo.puzzle_signature(puzzle)}
+    assert not normalized
+    assert (await repo.get_puzzle(DAY)).spawn_sequence == normalized == puzzle.spawn_sequence
+
+
+async def test_accepted_socket_move_and_timer_avoid_reloading_rules_at_commit(db_conn, monkeypatch):
+    day = repo.today_puzzle_date()
+    puzzle = replace(
+        repo.build_default_puzzle(day),
+        board=[[2, 2, 0, 0], *[[0] * 4 for _ in range(3)]],
+    )
+    await _save(db_conn, puzzle, 0)
+    user_id = 8111777
+    await db_conn.execute("INSERT INTO users (user_id, is_authorized) VALUES ($1,1)", user_id)
+    monkeypatch.setattr(db_manager, "_user_auth_cache", {})
+    monkeypatch.setattr("app.web_miniapp.settings", SimpleNamespace(TELEGRAM_BOT_TOKEN="test-token"))
+    normalized = []
+    original = repo.normalize_spawn_sequence
+
+    def observe(raw):
+        result = original(raw)
+        normalized.extend(result)
+        return result
+
+    monkeypatch.setattr(repo, "normalize_spawn_sequence", observe)
+    url = "/webapp/daily2048/ws?initData=" + quote(make_valid_init_data("test-token", user_id=user_id))
+    async with quart_app.test_client().websocket(url) as ws:
+        assert json.loads(await ws.receive())["event"] == "game_state"
+        normalized.clear()
+        await ws.send_json({"type": "move", "direction": "left", "client_elapsed_ms": 0})
+        move = json.loads(await ws.receive())
+        assert move["moved"] and move["moves"] == 1 and move["status"] == "active"
+        assert len(normalized) <= 3 * len(puzzle.spawn_sequence)
+        normalized.clear()
+        await ws.send_json({"type": "sync_elapsed", "client_elapsed_ms": 1234})
+        assert json.loads(await ws.receive())["elapsed_ms"] == 1234
+        assert not normalized
+    persisted = await repo.get_result(user_id, day)
+    assert (persisted.moves, persisted.board, persisted.elapsed_ms) == (
+        1,
+        move["board"],
+        1234,
+    )

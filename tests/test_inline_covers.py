@@ -37,7 +37,7 @@ async def test_cover_upload_preview_cas_and_individual_reset(monkeypatch):
     telegram_file = SimpleNamespace(
         file_size=len(stored_image),
         file_path="/var/lib/telegram-bot-api/test/photos/test.jpg",
-        download_as_bytearray=AsyncMock(return_value=bytearray(stored_image)),
+        download_to_memory=AsyncMock(side_effect=lambda output: output.write(stored_image)),
     )
     bot = SimpleNamespace(
         local_mode=True,
@@ -92,11 +92,11 @@ async def test_cover_upload_preview_cas_and_individual_reset(monkeypatch):
     response = await client.get(smart + "?file_id=untrusted")
     bot.get_file.assert_awaited_once_with("smart-photo")
     local_photo.assert_called_once_with(Path(telegram_file.file_path))
-    telegram_file.download_as_bytearray.assert_not_awaited()
+    telegram_file.download_to_memory.assert_not_awaited()
     assert (response.content_type, await response.get_data()) == ("image/jpeg", stored_image)
     bot.local_mode = False
     assert await (await client.get(smart)).get_data() == stored_image
-    telegram_file.download_as_bytearray.assert_awaited_once()
+    telegram_file.download_to_memory.assert_awaited_once()
     bot.get_file.side_effect = BadRequest("synthetic private reference")
     unavailable = await client.get(smart)
     assert unavailable.status_code == 502

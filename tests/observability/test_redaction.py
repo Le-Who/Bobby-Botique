@@ -11,6 +11,19 @@ from app.observability.redaction import provider_key_fields, register_sensitive_
 from app.observability.schema import serialize_exception
 
 
+@pytest.mark.parametrize("selected", [True, False], ids=["selected", "not-selected"])
+def test_only_current_test_selected_opaque_credential_is_scrubbed(selected):
+    from app.observability.redaction import register_provider_credential
+
+    credential = "unrelatedOpaque4862SensitiveFixture"
+    if selected:
+        register_provider_credential(credential)
+    ordinary = "synthetic known key failure"
+    assert sanitize_event({"diagnostic": ordinary})["diagnostic"] == ordinary
+    result = sanitize_event({"diagnostic": "later: " + credential})["diagnostic"]
+    assert result == ("later: [redacted]" if selected else "later: " + credential)
+
+
 def test_provider_key_fields_expose_suffix_without_exposing_key():
     """Removing key_suffix or including the whole credential must break this contract."""
     fields = provider_key_fields("gemini", "synthetic-provider-key-ABCD")
