@@ -30,8 +30,8 @@ from app.handlers.ai_search import (
 )
 from app.handlers.chat_audience import shared_audience
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
-from app.repos.chat_turns import save_chat_turn
-from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.repos.chat_turns import append_photo_turn
+from app.repos.chats import PhotoAppendOrigin, ensure_chat_generation, get_user_chat, update_user_chat
 from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import stop_heartbeat
@@ -170,7 +170,7 @@ def _vision_reply_markup() -> InlineKeyboardMarkup:
 async def _process_ai_vision(
     placeholder_message: Message,
     parts: list,
-    chat_state: ChatState,
+    chat_state: ChatState | PhotoAppendOrigin,
     user_id: int | None = None,
     chat_id: int | None = None,
     is_ocr: bool = False,
@@ -249,18 +249,26 @@ async def _process_ai_vision(
 
 
 async def _handle_photo(
-    placeholder_message: Message, original_message: Message, chat_state: ChatState, *, direct_photo: bool = False
+    placeholder_message: Message, original_message: Message, chat_state: ChatState | PhotoAppendOrigin
 ):
     user = original_message.from_user
     if user is None:
         return
     user_id = user.id
-    known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
+    if isinstance(chat_state, PhotoAppendOrigin):
+        if chat_state.owner_id != user_id:
+            return
+        known_epoch = chat_state.observed_epoch
+    else:
+        known_epoch = (
+            None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
+        )
     expected_epoch = await ensure_chat_generation(user_id, expected_epoch=known_epoch)
     if expected_epoch is None:
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
+    if not isinstance(chat_state, PhotoAppendOrigin):
+        chat_state.memory_epoch = expected_epoch
+        chat_state._has_persisted_chat = True
     from app.repos.memory_consent import private_data_lease
 
     async with private_data_lease(
@@ -277,21 +285,17 @@ async def _handle_photo(
             chat_state,
             user_id=user_id,
             _expected_epoch=expected_epoch,
-            direct_photo=direct_photo,
         )
 
 
 async def _handle_photo_leased_impl(
     placeholder_message: Message,
     original_message: Message,
-    chat_state: ChatState,
+    chat_state: ChatState | PhotoAppendOrigin,
     *,
     user_id: int,
     _expected_epoch: int,
-    direct_photo: bool = False,
 ):
-    input_length = len(chat_state.history)
-    previous_summary = chat_state.context_summary
     stop_heartbeat(placeholder_message.message_id)
     cooldown = TelegramWriteCooldown()
     try:
@@ -342,17 +346,10 @@ async def _handle_photo_leased_impl(
             return
 
         response_text = outcome.content_text
-        chat_state.history.append({"role": "user", "parts": [formatted_prompt]})
-        chat_state.history.append({"role": "model", "parts": [response_text]})
-        if direct_photo:
+        if isinstance(chat_state, PhotoAppendOrigin):
             try:
-                receipt = await save_chat_turn(
-                    user_id,
-                    chat_state,
-                    expected_epoch=_expected_epoch,
-                    input_length=input_length,
-                    previous_summary=previous_summary,
-                    complete=False,
+                receipt = await append_photo_turn(
+                    chat_state, expected_epoch=_expected_epoch, prompt=formatted_prompt, answer=response_text
                 )
             except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
                 logging.warning("Could not confirm private photo history: %s", type(exc).__name__)
@@ -362,12 +359,18 @@ async def _handle_photo_leased_impl(
                 mark_operation_failed()
                 return
         else:
+            chat_state.history.extend(
+                [{"role": "user", "parts": [formatted_prompt]}, {"role": "model", "parts": [response_text]}]
+            )
             await update_user_chat(user_id, chat_state, expected_epoch=_expected_epoch)
 
         _photo_bytes = compressed or img_raw
         from app.repos.memory_consent import capture_epoch
 
-        _memory_epoch = capture_epoch(chat_state)
+        if isinstance(chat_state, PhotoAppendOrigin):
+            _memory_epoch = _expected_epoch if chat_state.ltm_enabled and not chat_state.private_data_blocked else None
+        else:
+            _memory_epoch = capture_epoch(chat_state)
         if _photo_bytes and _memory_epoch is not None:
             from app.repos.memory_autosave import submit_memory_task
 

@@ -24,17 +24,19 @@ async def test_single_photo_album_reaches_real_dispatcher_with_effective_message
         "MEDIA_GROUPS",
         {"one": {"messages": [message], "placeholder_message": placeholder, "update_id": 1}},
     )
-    monkeypatch.setattr(
-        agent, "get_user_chat", AsyncMock(return_value=SimpleNamespace(search_enabled=False, is_deep_dive=False))
-    )
+    full_state = SimpleNamespace(search_enabled=False, is_deep_dive=False)
+    full_read = AsyncMock(return_value=full_state)
+    photo_read = AsyncMock()
+    monkeypatch.setattr(agent, "get_user_chat", full_read)
+    monkeypatch.setattr(agent, "get_photo_append_origin", photo_read)
     processed = []
 
     @asynccontextmanager
     async def capacity():
         yield
 
-    async def analyze(_placeholder, original, _chat, *, direct_photo):
-        assert direct_photo is False
+    async def analyze(actual_placeholder, original, chat):
+        assert actual_placeholder is placeholder and chat is full_state
         processed.append(original)
 
     monkeypatch.setattr(agent, "heavy_request_semaphore", capacity())
@@ -42,6 +44,8 @@ async def test_single_photo_album_reaches_real_dispatcher_with_effective_message
     await msg_media._process_single_image_from_group("one", context)
 
     assert processed == [message]
+    full_read.assert_awaited_once_with(42)
+    photo_read.assert_not_awaited()
     placeholder.edit_text.assert_not_awaited()
 
 

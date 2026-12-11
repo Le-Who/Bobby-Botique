@@ -80,6 +80,66 @@ LEFT JOIN LATERAL (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class PhotoAppendOrigin:
+    """One private photo, its model settings and the owner's historical append boundary."""
+
+    owner_id: int
+    observed_epoch: int | None
+    branch_id: int | None
+    _history_tail_id: int | None
+    _legacy_chat_origin: bool
+    _default_model_pending: bool
+    model: str
+    thinking_level: str | None
+    is_deep_dive: bool
+    ltm_enabled: bool
+    private_data_blocked: bool
+
+
+_PHOTO_ORIGIN = """
+SELECT u.user_id, u.is_deep_dive, c.memory_epoch, c.token_count IS NULL AS legacy,
+       c.model, c.thinking_level, c.branch_id, c.ltm_enabled, c.private_data_blocked,
+       CASE WHEN c.token_count IS NOT NULL THEN (
+           SELECT max(owned.id) FROM (
+               SELECT id FROM public.active_chat_messages WHERE user_id=u.user_id OFFSET 0
+           ) owned
+       ) END AS tail_id
+FROM public.users u LEFT JOIN public.chats c ON c.user_id=u.user_id
+WHERE u.user_id=$1
+"""
+
+
+@timed_operation("get_photo_append_origin")
+async def get_photo_append_origin(user_id: int) -> PhotoAppendOrigin | None:
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        try:
+            rows = await db_query(_PHOTO_ORIGIN, (user_id,), conn=conn)
+            if not rows:
+                return None
+            row = rows[0]
+            legacy = row["legacy"]
+            model = None if legacy else row["model"]
+            return PhotoAppendOrigin(
+                owner_id=row["user_id"],
+                observed_epoch=row["memory_epoch"],
+                branch_id=None if legacy else row["branch_id"],
+                _history_tail_id=row["tail_id"],
+                _legacy_chat_origin=legacy,
+                _default_model_pending=not model,
+                model=model or _default_model(),
+                thinking_level=None if legacy else row["thinking_level"],
+                is_deep_dive=bool(row["is_deep_dive"]),
+                ltm_enabled=True if legacy else bool(row["ltm_enabled"]),
+                private_data_blocked=bool(row["private_data_blocked"]),
+            )
+        finally:
+            await clear_user_context(conn=conn)
+
+
 @dataclass
 class SharedTurnState(ChatState):
     """A transient, room-bound regular request. Never save it as the owner's DM."""

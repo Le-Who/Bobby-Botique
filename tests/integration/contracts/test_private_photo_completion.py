@@ -30,7 +30,7 @@ from app.providers.stream_types import (
     TokenUsage,
 )
 from app.repos import chats
-from app.repos.chat_turns import save_chat_turn
+from app.repos.chat_turns import append_photo_turn, save_chat_turn
 from app.response_delivery.delivery import TelegramResponseDelivery
 from app.runtime_settings import lifecycle
 from app.runtime_settings.store import SettingsSnapshot
@@ -122,6 +122,17 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
         "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','initial question'),($1,'model','initial answer')",
         UID,
     )
+
+    prep_columns = []
+    real_db_query = chats.db_query
+
+    async def observed_query(sql, *args, **kwargs):
+        rows = await real_db_query(sql, *args, **kwargs)
+        if rows and {"model", "thinking_level", "is_deep_dive"}.issubset(rows[0].keys()):
+            prep_columns.append(frozenset(rows[0].keys()))
+        return rows
+
+    monkeypatch.setattr(chats, "db_query", observed_query)
     arrived = asyncio.Event()
     release = asyncio.Event()
     snapshot = lifecycle._operation_snapshot.set(SettingsSnapshot(42, {}))
@@ -137,10 +148,10 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
         async def lose_receipt(*args, **kwargs):
             nonlocal attempts
             attempts += 1
-            assert await save_chat_turn(*args, **kwargs) == "saved"
+            assert await append_photo_turn(*args, **kwargs) == "saved"
             raise DatabaseConnectionError("fixture: connection lost after committed write")
 
-        monkeypatch.setattr(ai_photo, "save_chat_turn", lose_receipt)
+        monkeypatch.setattr(ai_photo, "append_photo_turn", lose_receipt)
 
     provider_calls = 0
 
@@ -227,6 +238,7 @@ async def test_direct_photo_completion_preserves_accepted_changes_and_the_visibl
                 )
             try:
                 await asyncio.wait_for(arrived.wait(), 5)
+                assert len(prep_columns) == 1 and "tail_id" in prep_columns[0] and "messages" not in prep_columns[0]
                 other = await chats.get_user_chat(UID)
                 if scenario == "reset":
                     other.history = []

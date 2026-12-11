@@ -3,7 +3,7 @@
 from typing import Literal
 
 from app.database import ChatState, clear_user_context, db_manager, reconnect_database, set_user_context
-from app.repos.chats import SharedTurnState, _extract_message_content
+from app.repos.chats import PhotoAppendOrigin, SharedTurnState, _extract_message_content
 from app.repos.users import is_admin
 from app.utils.logging_config import timed_operation
 
@@ -69,14 +69,58 @@ async def save_chat_turn(
     """Keep concurrent appends intact and never persist settings from a provider's old read."""
     if isinstance(chat, SharedTurnState) or chat._history_owner_id != user_id:
         return "stale"
-    if not db_manager.is_connected:
-        await reconnect_database()
     n = chat._original_length
     end = min(n, input_length)
     prefix = min(end, dropped)
     additions = chat.history[end - prefix :]
     roles = [m.get("role", "user") for m in additions]
     contents = [_extract_message_content(m) for m in additions]
+    receipt, last_id = await _write_turn(
+        user_id,
+        chat,
+        expected_epoch,
+        roles,
+        contents,
+        complete=complete,
+        n=n,
+        end=end,
+        prefix=prefix,
+        previous_summary=previous_summary,
+        new_summary=chat.context_summary,
+    )
+    if receipt in ("saved", "kept_newer_summary"):
+        chat._original_length = len(chat.history)
+        if last_id is not None:
+            chat._history_tail_id = last_id
+        chat._default_model_pending = False
+        chat._legacy_chat_origin = False
+    return receipt
+
+
+@timed_operation("append_photo_turn")
+async def append_photo_turn(origin: PhotoAppendOrigin, *, expected_epoch: int, prompt: str, answer: str) -> TurnWrite:
+    if origin.observed_epoch is not None and origin.observed_epoch != expected_epoch:
+        return "stale"
+    receipt, _ = await _write_turn(origin.owner_id, origin, expected_epoch, ["user", "model"], [prompt, answer])
+    return receipt
+
+
+async def _write_turn(
+    user_id: int,
+    chat: ChatState | PhotoAppendOrigin,
+    expected_epoch: int,
+    roles: list[str],
+    contents: list[str],
+    *,
+    complete: bool = False,
+    n: int = 0,
+    end: int = 0,
+    prefix: int = 0,
+    previous_summary: str | None = None,
+    new_summary: str | None = None,
+) -> tuple[TurnWrite, int | None]:
+    if not db_manager.is_connected:
+        await reconnect_database()
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(user_id, False, conn=conn)
         await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
@@ -96,11 +140,11 @@ async def save_chat_turn(
             is_admin(user_id),
         ):
             await clear_user_context(conn=conn, raise_on_error=True)
-            return "stale"
+            return "stale", None
         if owner["legacy"]:
             if not chat._legacy_chat_origin:
                 await clear_user_context(conn=conn, raise_on_error=True)
-                return "stale"
+                return "stale", None
             await conn.execute(
                 """UPDATE public.chats SET model=$2,token_count=0,search_enabled=false,system_prompt=NULL,
                    context_summary=NULL,thinking_level=NULL,branch_id=NULL,temperature=NULL,voice_id=NULL,
@@ -108,22 +152,22 @@ async def save_chat_turn(
                 user_id,
                 chat.model,
             )
-        new_summary = chat.context_summary != previous_summary
-        preserve_summary = (new_summary or prefix > 0) and (
+        summary_changed = new_summary != previous_summary
+        preserve_summary = (summary_changed or prefix > 0) and (
             None if owner["legacy"] else owner["context_summary"]
         ) != previous_summary
         last_id: int | None = None
         exact = True
-        if complete or additions:
+        if complete or roles:
             args = (
                 user_id,
                 roles,
                 contents,
                 chat._history_tail_id,
                 complete,
-                chat.token_count,
-                new_summary and not preserve_summary,
-                chat.context_summary,
+                chat.token_count if complete and isinstance(chat, ChatState) else 0,
+                summary_changed and not preserve_summary,
+                new_summary,
             )
             suffix = n - end
             to_prune = 0 if preserve_summary else prefix
@@ -134,7 +178,7 @@ async def save_chat_turn(
             )
             if row is None:
                 await clear_user_context(conn=conn, raise_on_error=True)
-                return "stale_retry" if end < n else "stale"
+                return ("stale_retry" if end < n else "stale"), None
             last_id, exact = row["last_id"], row["exact"]
         if chat._default_model_pending and not owner["legacy"]:
             await conn.execute(
@@ -143,9 +187,4 @@ async def save_chat_turn(
                 chat.model,
             )
         await clear_user_context(conn=conn, raise_on_error=True)
-    chat._original_length = len(chat.history)
-    if last_id is not None:
-        chat._history_tail_id = last_id
-    chat._default_model_pending = False
-    chat._legacy_chat_origin = False
-    return "kept_newer_summary" if preserve_summary or not exact else "saved"
+    return ("kept_newer_summary" if preserve_summary or not exact else "saved"), last_id

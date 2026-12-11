@@ -41,7 +41,7 @@ from app.handlers.ai_search import (  # noqa: F401
     _handle_research_agent,
 )
 from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
-from app.repos.chats import get_user_chat
+from app.repos.chats import get_photo_append_origin, get_user_chat
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
 from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
@@ -72,6 +72,24 @@ async def process_long_request(
             text = effective_msg.text or effective_msg.caption or ""
         else:
             text = ""
+
+        if (
+            is_photo
+            and effective_msg
+            and update.message is effective_msg
+            and forwarded_photos is None
+            and _inplace_override is None
+            and not text.startswith("?")
+            and not (effective_msg.caption or "").startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            origin = await get_photo_append_origin(user_id)
+            if origin is not None:
+                async with ultra_heavy_semaphore if origin.is_deep_dive else heavy_request_semaphore:
+                    await _handle_photo(placeholder_message, effective_msg, origin)
+            return
 
         ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
         if ordinary_text:
@@ -130,16 +148,7 @@ async def process_long_request(
                 return
 
             if is_photo and effective_msg:
-                direct_photo = (
-                    update.message is effective_msg
-                    and forwarded_photos is None
-                    and _inplace_override is None
-                    and not (effective_msg.caption or "").startswith("?")
-                    and getattr(effective_msg, "forward_origin", ...) is None
-                    and getattr(effective_msg, "media_group_id", ...) is None
-                    and shared_audience(effective_msg, user_id) is None
-                )
-                await _handle_photo(placeholder_message, effective_msg, chat_state, direct_photo=direct_photo)
+                await _handle_photo(placeholder_message, effective_msg, chat_state)
                 return
 
             if text.startswith("??"):

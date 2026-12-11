@@ -34,7 +34,7 @@ from app.handlers.callbacks import (
 )
 from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.i18n import t
-from app.repos.chats import get_user_chat
+from app.repos.chats import get_photo_append_origin, get_user_chat
 from app.request_context import ensure_request_id as set_request_id
 from app.request_context import set_user_context
 from app.response_delivery.renderer import TelegramFloodWait
@@ -288,8 +288,9 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
         task_to_run = None
         if action == "vision_only":
             await placeholder_message.edit_text(t("processing.describing_image"))
-            chat_state = await get_user_chat(user_id)
-            task_to_run = agent._handle_photo(placeholder_message, original_message, chat_state, direct_photo=direct)
+            chat = await get_photo_append_origin(user_id) if direct else await get_user_chat(user_id)
+            if chat is not None:
+                task_to_run = agent._handle_photo(placeholder_message, original_message, chat)
         elif action == "confirm":
             search_prefix = "??" if (original_message.caption and original_message.caption.startswith("??")) else "?"
             task_to_run = agent._handle_complex_agent_search(placeholder_message, original_message, search_prefix)

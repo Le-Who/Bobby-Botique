@@ -58,7 +58,7 @@ async def surface(db_conn, monkeypatch):
 
     async def vision(placeholder, source, _state, **kwargs):
         started.append(("vision", source.message_id, source.caption))
-        scoped_descriptions.append(kwargs.get("direct_photo", False))
+        scoped_descriptions.append(isinstance(_state, chats.PhotoAppendOrigin))
 
     async def search(placeholder, source, prefix):
         started.append((prefix, source.message_id, source.caption))
