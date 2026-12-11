@@ -74,6 +74,10 @@ def test_manual_mode_still_uses_explicit_turn_boundaries():
     _run_lifecycle("manual_stop")
 
 
+def test_reconnect_backoff_grows_until_provider_setup_and_restarts_after_a_terminal_error():
+    _run_lifecycle("setup_backoff")
+
+
 def test_rejected_resume_handle_retries_fresh_once_and_restores_the_pending_mic():
     _run_lifecycle("rejected_resume")
 

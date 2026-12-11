@@ -532,7 +532,6 @@ function setMicState({ isRecording = recording, isConnecting = pendingRecordingS
 
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS  = 8000;
-let reconnectAttempt = 0;
 const LIVE_THINKING_LABELS = {
   off: 'Быстрый',
   low: 'Сбалансированный',
@@ -546,8 +545,8 @@ const LIVE_MODE_LABELS = {
 const PLAYBACK_FADE_MS = 4;
 const PLAYBACK_MIN_LEAD_SEC = 0.12;
 
-function _backoffDelay() {
-  const base = Math.min(BACKOFF_BASE_MS * Math.pow(2, reconnectAttempt), BACKOFF_MAX_MS);
+function _backoffDelay(attempt) {
+  const base = Math.min(BACKOFF_BASE_MS * Math.pow(2, attempt), BACKOFF_MAX_MS);
   return base + Math.random() * 500;
 }
 
@@ -674,7 +673,6 @@ function requestSettingsReconnect() {
     needsFreshFallback: false
   };
   clearTimeout(reconnectTimer);
-  reconnectAttempt = 0;
   sessionEndedIntentionally = false;
   liveFatalState = null;
   flushPlayback();
@@ -901,7 +899,7 @@ function maybeQueueStandardFallback(reason, message) {
   return true;
 }
 
-function connectWS(options = {}) {
+function connectWS({ mode, reconnectAttempt = 0 } = {}) {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
     return;
   }
@@ -912,7 +910,7 @@ function connectWS(options = {}) {
 
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const enc = encodeURIComponent(INIT_DATA);
-  const connectionMode = options.mode || sessionConnectionModeOverride || liveSettings.live_connection_mode || 'standard';
+  const connectionMode = mode || sessionConnectionModeOverride || liveSettings.live_connection_mode || 'standard';
   activeConnectionMode = connectionMode;
   let url = `${proto}://${location.host}${resolveSocketPath(connectionMode)}?initData=${enc}`;
   url += `&turnDetection=${liveSettings.live_turn_mode}`;
@@ -932,7 +930,6 @@ function connectWS(options = {}) {
 
   socket.onopen = () => {
     if (ws !== socket) return;
-    reconnectAttempt = 0;
     vizWrap.classList.remove('connecting');
     if (recording || pendingRecordingStart) {
       setStatus('Подключено к AI. Запускаю микрофон…', '');
@@ -949,6 +946,7 @@ function connectWS(options = {}) {
 
     switch (msg.type) {
       case 'connected':
+        reconnectAttempt = 0;
         liveSessionEstablished = true;
         pendingModeFallback = null;
         if (pendingRecordingStart && !recording) {
@@ -1131,12 +1129,12 @@ function connectWS(options = {}) {
       stopViz();
     }
     
-    const delay = _backoffDelay();
+    const delay = _backoffDelay(reconnectAttempt);
     reconnectAttempt++;
     console.log(`[live] reconnecting in ${Math.round(delay)}ms (attempt ${reconnectAttempt})`);
     reconnectTimer = setTimeout(() => {
       if (!sessionEndedIntentionally) {
-        connectWS();
+        connectWS({ reconnectAttempt });
       }
     }, delay);
   };
@@ -1307,7 +1305,6 @@ function endSession() {
   activeConnectionMode = liveSettings.live_connection_mode || 'standard';
   resumptionToken = '';
   sessionStorage.removeItem('liveResumptionToken');
-  reconnectAttempt = 0;
   
   if (ws) { ws.close(); ws = null; }
   

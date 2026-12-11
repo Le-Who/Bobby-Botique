@@ -27,7 +27,12 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
+    if (payload.scenario === 'setup_backoff') {
+      await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    }
     await page.addInitScript(({ scenario }) => {
+      if (scenario === 'setup_backoff') Math.random = () => 0.25;
       window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0 };
       if (scenario === 'manual_stop') localStorage.setItem('liveTurnMode', 'manual');
       if (scenario === 'rejected_resume') sessionStorage.setItem('liveResumptionToken', 'expired-handle');
@@ -110,6 +115,51 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       releaseSettings();
     }
     await page.locator(`[data-live-connection-mode="${initialConnectionMode}"].active`).waitFor({ state: 'attached' });
+    if (payload.scenario === 'setup_backoff') {
+      const count = () => page.evaluate(() => metrics.sockets.length);
+      const failedSetup = () => page.evaluate(() => {
+        const socket = metrics.sockets.at(-1);
+        socket.receive({ type: 'error', reason: 'connect_failed', message: 'Provider setup failed' });
+        socket.close();
+      });
+      const retry = async delay => {
+        const before = await count();
+        await page.clock.runFor(delay - 1);
+        assert.equal(await count(), before, 'socket reopened before the retry deadline');
+        await page.clock.runFor(1);
+        assert.equal(await count(), before + 1, 'no new socket at the deadline');
+      };
+      await page.locator('#mic-btn').press('Enter');
+      for (const delay of [625, 1125, 2125, 4125, 8125, 8125]) {
+        await failedSetup();
+        await retry(delay);
+      }
+      await page.evaluate(() => {
+        const ready = metrics.sockets.at(-1);
+        ready.receive({ type: 'connected' });
+        ready.close();
+      });
+      await retry(625);
+      await failedSetup();
+      await retry(1125);
+
+      await page.evaluate(() => metrics.sockets.at(-1).receive({
+        type: 'fatal', reason: 'model_unavailable', message: 'Unavailable'
+      }));
+      const terminal = await count();
+      await page.clock.runFor(20000);
+      assert.equal(await count(), terminal, 'terminal error must not retry');
+      await page.locator('#mic-btn').press('Enter');
+      await failedSetup();
+      await retry(625);
+      await failedSetup();
+      await page.locator('#end-btn').press('Enter');
+      const ended = await count();
+      await page.clock.runFor(20000);
+      assert.equal(await count(), ended, 'ending the call must cancel pending recovery');
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (payload.scenario === 'rejected_resume') {
       await page.locator('#mic-btn').click();
       const attempts = await page.evaluate(() => {
