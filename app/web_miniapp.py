@@ -2721,6 +2721,8 @@ async def game_ws():
             elif accepted.get("status") == "exact_match":
                 broadcast_payload["event"] = "spectator_win"
                 broadcast_payload["word"] = accepted.get("word", word)
+            if broadcast_payload["event"] != "spectator_result" and type(accepted.get("attempts")) is int:
+                broadcast_payload["attempts"] = accepted["attempts"]
             try:
                 await publish_runtime_event(game_id, broadcast_payload, exclude_subscriber_id=subscriber_id)
             except Exception as exc:

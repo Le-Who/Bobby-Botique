@@ -26,7 +26,6 @@ from app.prompt_registry import get_registry
 from app.repos.chats import get_chat_settings, get_user_chat, set_chat_role, update_user_chat
 from app.repos.conversations import get_role_data
 from app.repos.roles import (
-    create_custom_role,
     delete_telegram_role,
     get_user_custom_roles,
     save_telegram_manual_role,
@@ -322,11 +321,6 @@ async def _use_custom_role(update: Update, *, save: bool) -> None:
                 if not allowed:
                     return
                 prompt = role.get("prompt") or role.get("system_prompt") or ""
-                if save:
-                    await create_custom_role(user_id, role.get("title", "Моя роль"), prompt)
-                    if not await interaction_current(owner):
-                        return
-                    await role_conv_metrics.record_custom_role_creation()
                 if not await interaction_current(owner):
                     return
                 chat_state.system_prompt = prompt
@@ -337,11 +331,7 @@ async def _use_custom_role(update: Update, *, save: bool) -> None:
                     await query.edit_message_text("Не удалось применить роль: запрос устарел. Выберите роль заново.")
                     return
                 kb = InlineKeyboardMarkup([[InlineKeyboardButton("🎭 Меню ролей", callback_data="open_roles")]])
-                text = (
-                    "💾 Роль сохранена и применена."
-                    if save
-                    else f"✅ Роль '{role.get('title', 'Кастомная роль')}' применена."
-                )
+                text = f"✅ Роль '{role.get('title', 'Кастомная роль')}' применена."
                 await query.edit_message_text(text, reply_markup=kb)
                 if owner.current():
                     clear_custom_role_state(user_id)
@@ -350,7 +340,50 @@ async def _use_custom_role(update: Update, *, save: bool) -> None:
             if await interaction_current(owner):
                 await query.edit_message_text("❌ Ошибка сохранения роли. Попробуйте позже.")
 
-    await run_interaction(owner, apply)
+    async def save_draft() -> None:
+        from app.state import get_user_state
+
+        snapshot = await get_user_chat(user_id, include_history=False) if owner.epoch is None else None
+        attempted = False
+        try:
+            async with private_interaction(owner, snapshot) as allowed:
+                if not allowed or owner.epoch is None:
+                    return
+                attempted = True
+                try:
+                    saved = await save_telegram_manual_role(
+                        user_id,
+                        role.get("title", "Моя роль"),
+                        role.get("prompt") or role.get("system_prompt") or "",
+                        expected_epoch=owner.epoch,
+                    )
+                except Exception as exc:
+                    logging.warning("Generated role save unconfirmed: %s", type(exc).__name__)
+                    saved = None
+            if not owner.current() or (saved is not None and not await interaction_current(owner)):
+                return
+        finally:
+            if attempted and owner.current():
+                clear_custom_role_state(user_id)
+        kb = None
+        if saved:
+            await role_conv_metrics.record_custom_role_creation()
+            text = "💾 Роль сохранена и применена."
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🎭 Меню ролей", callback_data="open_roles")]])
+        elif saved is False:
+            text = "Не удалось сохранить и применить роль: запрос устарел."
+        else:
+            text = "Не удалось подтвердить сохранение роли. Проверьте «Мои роли»."
+        try:
+            try:
+                await _edit_role_menu(query, text, None, kb)
+            except telegram.error.BadRequest:
+                if get_user_state(user_id).interaction is None and isinstance(message := query.message, Message):
+                    await message.reply_text(text, reply_markup=kb, do_quote=False)
+        except telegram.error.TelegramError as exc:
+            logging.warning("Generated role save notification unconfirmed: %s", type(exc).__name__)
+
+    await run_interaction(owner, save_draft if save else apply)
 
 
 async def role_custom_apply_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

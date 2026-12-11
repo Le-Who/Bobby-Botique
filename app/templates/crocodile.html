@@ -1174,6 +1174,10 @@ function connect() {
 
 function handleMessage(msg) {
   updateLastSeenSeq(msg);
+  if ((msg.event === 'spectator_win' || msg.event === 'spectator_game_over') && Number.isInteger(msg.attempts)) {
+    attemptsUsed = msg.attempts;
+    setAttempts(attemptsUsed, maxAttempts);
+  }
   switch (msg.event) {
 
     case 'game_state': {

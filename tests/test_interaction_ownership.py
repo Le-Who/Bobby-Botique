@@ -251,7 +251,7 @@ async def test_old_preview_button_cannot_use_or_cancel_new_preview(monkeypatch, 
     incoming, _ = update()
     callback(incoming, f"{prefix}:old-token")
     writer, provider = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(cb_roles, "create_custom_role", writer)
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", writer)
     monkeypatch.setattr(cb_roles, "update_user_chat", writer)
     monkeypatch.setattr("app.process_policies.execute_text_process", provider)
     handler = {
@@ -468,7 +468,7 @@ async def test_rejected_chat_write_never_reports_role_applied(monkeypatch, flow)
     monkeypatch.setattr(cb_roles, "get_user_chat", AsyncMock(return_value=chat_state))
     writer = AsyncMock(return_value=False)
     monkeypatch.setattr(cb_roles, "update_user_chat", writer)
-    monkeypatch.setattr(cb_roles, "create_custom_role", AsyncMock())
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", writer)
     monkeypatch.setattr(cb_roles.role_conv_metrics, "record_custom_role_creation", AsyncMock())
     monkeypatch.setattr(cb_roles.menus, "get_roles_menu_content", AsyncMock(return_value=("Details", None, None)))
     if flow in {"apply", "save"}:
@@ -523,7 +523,7 @@ async def test_first_use_owned_role_write_keeps_exact_initialized_epoch(monkeypa
     monkeypatch.setattr("app.repos.chats.ensure_chat_generation", AsyncMock(return_value=91))
     writer = AsyncMock(return_value=False)
     monkeypatch.setattr(cb_roles, "update_user_chat", writer)
-    monkeypatch.setattr(cb_roles, "create_custom_role", AsyncMock())
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", writer)
     monkeypatch.setattr(cb_roles.role_conv_metrics, "record_custom_role_creation", AsyncMock())
     if flow in {"apply", "save"}:
         state.begin_custom_role_creation(912)
@@ -556,10 +556,11 @@ async def test_first_use_owned_role_write_keeps_exact_initialized_epoch(monkeypa
         monkeypatch.setattr("app.repos.roles.update_custom_role_prompt", AsyncMock(return_value=True))
         handler = cb_roles.role_edit_ai_save_callback
     await handler(incoming, context)
-    if flow == "manual":
+    if flow in ("save", "manual"):
         writer.assert_awaited_once_with(912, "Role", "New", expected_epoch=91)
     else:
         writer.assert_awaited_once_with(912, chat, expected_epoch=91)
+    if flow != "manual":
         assert chat.memory_epoch == 91
         assert chat._has_persisted_chat is True
     assert "устарел" in incoming.callback_query.edit_message_text.await_args.args[0]
@@ -719,7 +720,6 @@ async def test_ordinary_busy_rejects_owned_role_writes(monkeypatch, flow):
         handler = cb_roles.role_edit_ai_save_callback
     writer = AsyncMock(return_value=True)
     monkeypatch.setattr(cb_roles, "update_user_chat", writer)
-    monkeypatch.setattr(cb_roles, "create_custom_role", writer)
     monkeypatch.setattr(cb_roles, "save_telegram_manual_role", writer)
     monkeypatch.setattr("app.repos.roles.update_custom_role_prompt", writer)
     state.get_user_state(912).is_processing = True

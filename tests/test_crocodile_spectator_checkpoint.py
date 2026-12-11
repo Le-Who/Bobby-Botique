@@ -296,3 +296,57 @@ await page.locator('#overlay.visible').waitFor();
 assert.equal(await page.locator('.bubble-row.spectator').count(),4);
 """,
     )
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+async def test_terminal_spectator_counter_agrees_with_accepted_player_receipt(classic, monkeypatch):
+    from tests.test_natal_web_report import _run_browser_regression
+
+    async def score(target, word, **kwargs):
+        exact = word == target
+        return "exact_match" if exact else "cold", SimpleNamespace(score=float(exact), hint="ответ", cached=False)
+
+    monkeypatch.setattr(judge, "judge_guess", score)
+    monkeypatch.setattr("app.bot_instance.get_bot", lambda: None)
+    client = quart_app.test_client()
+    cases = {}
+    for ending in ("win", "loss"):
+        g = crocodile.CrocodileGame(ending, "тыква", "слова", "ru", "fixture", classic.creator_id, classic.guesser_id)
+        g.max_attempts = 2
+        await g.save()
+        async with (
+            client.websocket(socket_url(g, g.creator_id)) as viewer,
+            client.websocket(socket_url(g, g.guesser_id)) as actor,
+        ):
+            frames = await receive_through(viewer, "game_state")
+            await receive_through(actor, "game_state")
+            await actor.send(json.dumps({"type": "guess", "word": "сад", "pending_id": "first"}))
+            await receive_through(actor, "result")
+            frames += await receive_through(viewer, "spectator_result")
+            assert "attempts" not in frames[-1]
+            final_word = g.target_word if ending == "win" else "дом"
+            await actor.send(json.dumps({"type": "guess", "word": final_word, "pending_id": "last"}))
+            receipt = (await receive_through(actor, "result" if ending == "win" else "game_over"))[-1]
+            frames += await receive_through(viewer, "spectator_win" if ending == "win" else "spectator_game_over")
+        assert frames[-1]["seq"] == receipt["seq"]
+        assert frames[-1]["attempts"] == receipt["attempts"] == len(await runtime.get_runtime_history(ending)) == 2
+        cases[ending] = frames
+    response = await client.get("/webapp/game")
+    _run_browser_regression(
+        {"html": await response.get_data(as_text=True), "headers": dict(response.headers), "frames": cases},
+        """
+await page.routeWebSocket('**/webapp/game/ws*', socket => {
+  const outcome = new URL(socket.url()).searchParams.get('game_id');
+  for (const frame of payload.frames[outcome]) socket.send(JSON.stringify(frame));
+});
+for (const outcome of ['win','loss']) {
+  await page.goto('https://natal.test/webapp/game?game_id=' + outcome);
+  await page.locator('#overlay.visible').waitFor();
+  assert.equal(await page.locator('#attempts-badge').innerText(),'2 / 2');
+  assert.equal(await page.locator('#overlay-sub').innerText(),outcome === 'win'
+    ? 'Игрок угадал за 2 попыток! 🎊' : 'Попытки исчерпаны после 2 ходов');
+  assert.equal(await page.locator('.bubble-row.spectator').count(),outcome === 'win' ? 2 : 1);
+}
+""",
+    )

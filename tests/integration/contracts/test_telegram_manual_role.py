@@ -342,12 +342,10 @@ async def test_generated_role_preview_and_its_retry_do_not_need_prior_chat_messa
     ],
 )
 async def test_generated_role_buttons_follow_the_displayed_preview(db_conn, bot, monkeypatch, case):
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from telegram.error import TimedOut
 
-    from app import database
     from app.i18n import t
     from app.runtime_settings import lifecycle
     from app.runtime_settings.store import SettingsSnapshot
@@ -364,19 +362,9 @@ async def test_generated_role_buttons_follow_the_displayed_preview(db_conn, bot,
     )
     monkeypatch.setattr("app.handlers.ai_core._get_ai_response", provider)
     apply = AsyncMock(wraps=cb_roles.update_user_chat)
-    save = AsyncMock(wraps=cb_roles.create_custom_role)
+    save = AsyncMock(wraps=cb_roles.save_telegram_manual_role)
     monkeypatch.setattr(cb_roles, "update_user_chat", apply)
-    monkeypatch.setattr(cb_roles, "create_custom_role", save)
-    delays = []
-    if case == "early-save":
-
-        async def backoff(delay):
-            delays.append(delay)
-
-        clock = SimpleNamespace(**vars(asyncio))
-        clock.sleep = backoff
-        monkeypatch.setattr(database, "asyncio", clock)
-
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", save)
     transport = wire.do_request
     publishing, release = asyncio.Event(), asyncio.Event()
     attempts = 0
@@ -458,19 +446,19 @@ async def test_generated_role_buttons_follow_the_displayed_preview(db_conn, bot,
             elif action == "apply":
                 assert "применена" in receipt
             elif action == "save":
-                assert "Ошибка сохранения роли" in receipt and delays == [1, 2, 4]
+                assert receipt == "💾 Роль сохранена и применена."
             else:
                 assert issued(first, "role_create") and "Роли" in receipt
-            if action in ("retry", "apply"):
+            if action in ("retry", "apply", "save"):
                 assert "устарел" in await click(button)
                 assert wire.out[UID, first]["text"] == receipt
         assert notice_attempts == int(uncertain)
         assert (attempts, provider.await_count) == ((2, 2) if case == "early-retry" else (1, 1))
         assert apply.await_count == int(case in ("early-apply", "lost-apply", "lost-held-notice"))
         assert save.await_count == int(case == "early-save")
-        assert await db_conn.fetchval("SELECT count(*) FROM user_roles WHERE user_id=$1", UID) == 0
+        assert await db_conn.fetchval("SELECT count(*) FROM user_roles WHERE user_id=$1", UID) == save.await_count
         assert await db_conn.fetchval("SELECT system_prompt FROM chats WHERE user_id=$1", UID) == (
-            "Спроси номер." if apply.await_count else "prior"
+            "Спроси номер." if apply.await_count or save.await_count else "prior"
         )
         assert await db_conn.fetchval("SELECT content FROM active_chat_messages WHERE user_id=$1", UID) == "older"
     finally:
@@ -584,4 +572,178 @@ async def test_retry_owns_generation_until_its_next_visible_preview(db_conn, bot
         release.set()
         if operation is not None:
             await asyncio.gather(operation, return_exceptions=True)
+        lifecycle._operation_snapshot.reset(pinned)
+
+
+@pytest.mark.parametrize("bot", ["ordinary"], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ordinary",
+        "zero-epoch",
+        "legacy",
+        "no-history",
+        "second-same-title",
+        "peer-branch",
+        "retired",
+        "denied-save",
+        "rollback",
+        "unknown-commit",
+        "rejected-receipt",
+        "lost-receipt",
+    ],
+)
+async def test_save_the_issued_generated_role_atomically(db_conn, bot, monkeypatch, case):
+    from unittest.mock import AsyncMock
+
+    from telegram.error import TimedOut
+
+    from app.errors import DatabaseConnectionError
+    from app.repos.chats import set_ltm_enabled
+    from app.runtime_settings import lifecycle
+    from app.runtime_settings.store import SettingsSnapshot
+
+    wire, _, click, send, issued = bot
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", UID)
+    epoch = 0 if case == "zero-epoch" else 27
+    await db_conn.execute(
+        "INSERT INTO chats(user_id,token_count,memory_epoch,system_prompt,thinking_level,context_summary,ltm_enabled) "
+        "VALUES($1,$2,$3,'previous','low','old summary',true)",
+        UID,
+        None if case == "legacy" else 17,
+        epoch,
+    )
+    await db_conn.execute("INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'user','older')", UID)
+    provider = AsyncMock(return_value=('{"title":"Смотритель","purpose":"Музей","prompt":"Спроси номер."}', 7))
+    monkeypatch.setattr(
+        "app.handlers.ai_core._resolve_ai_request",
+        AsyncMock(return_value=({"api_key": "fixture"}, "gemini-2.5-flash", None)),
+    )
+    monkeypatch.setattr("app.handlers.ai_core._get_ai_response", provider)
+    raw_save = cb_roles.save_telegram_manual_role
+    saved = AsyncMock(wraps=raw_save)
+    monkeypatch.setattr(cb_roles, "save_telegram_manual_role", saved)
+    broad = AsyncMock(wraps=cb_roles.update_user_chat)
+    monkeypatch.setattr(cb_roles, "update_user_chat", broad)
+    before_metric = role_conv_metrics.role_metrics.custom_roles_created
+
+    async def draft():
+        hub = await send("/roles", cmd=True)
+        await click(issued(hub, "role_create"))
+        await until(lambda: any(k.startswith("role_create_cancel:") for k in wire.keyboards[UID, hub]))
+        mid = await send("Придумай музейного смотрителя.")
+        await until(lambda: any(k.startswith("role_custom_save:") for k in wire.keyboards.get((UID, mid), ())))
+        return mid, issued(mid, "role_custom_save")
+
+    pinned = lifecycle._operation_snapshot.set(SettingsSnapshot(1, {}))
+    try:
+        mid, choice = await draft()
+        branch = None
+        if case == "retired":
+            await set_ltm_enabled(UID, False)
+        elif case in ("denied-save", "no-history"):
+            db_role = await db_manager.pool.fetchval("SELECT current_user")
+            assert db_role.startswith("manual_role_")
+            target = "INSERT ON user_roles" if case == "denied-save" else "SELECT ON active_chat_messages"
+            await db_conn.execute(f'REVOKE {target} FROM "{db_role}"')
+        elif case == "rollback":
+            await db_conn.execute("""CREATE FUNCTION reject_generated() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'synthetic deferred rejection'; END $$;
+                CREATE CONSTRAINT TRIGGER reject_generated_role AFTER INSERT ON user_roles DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW EXECUTE FUNCTION reject_generated()""")
+        elif case == "unknown-commit":
+
+            async def lose_receipt(*args, **kwargs):
+                assert await raw_save(*args, **kwargs)
+                assert await db_conn.fetchval("SELECT count(*) FROM user_roles WHERE user_id=$1", UID) == 1
+                assert (
+                    await db_conn.fetchval("SELECT system_prompt FROM chats WHERE user_id=$1", UID) == "Спроси номер."
+                )
+                raise DatabaseConnectionError("fixture, committed result not acknowledged")
+
+            saved.side_effect = lose_receipt
+        elif case == "rejected-receipt":
+            wire.reject_next_receipt = True
+        elif case == "lost-receipt":
+            real = wire.do_request
+
+            async def lose_edit(url, method, request_data=None, *args, **kwargs):
+                result = await real(url, method, request_data, *args, **kwargs)
+                if (
+                    url.endswith("/editMessageText")
+                    and request_data.parameters.get("text") == "💾 Роль сохранена и применена."
+                ):
+                    raise TimedOut("fixture, edit accepted")
+                return result
+
+            monkeypatch.setattr(wire, "do_request", lose_edit)
+
+        if case == "peer-branch":
+            branch = await db_conn.fetchval(
+                "INSERT INTO conversation_branches(user_id,label,snapshot_history) VALUES($1,'own','[]') RETURNING id",
+                UID,
+            )
+            async with db_manager.pool.acquire() as other:
+                async with other.transaction():
+                    await set_user_context(UID, False, conn=other)
+                    pid = await other.fetchval("SELECT pg_backend_pid()")
+                    await other.execute(
+                        "UPDATE chats SET branch_id=$2,thinking_level='high',context_summary='new summary',"
+                        "token_count=91,system_prompt='newer preference' WHERE user_id=$1",
+                        UID,
+                        branch,
+                    )
+                    await other.execute(
+                        "INSERT INTO active_chat_messages(user_id,role,content) VALUES($1,'model','later')", UID
+                    )
+                    work = asyncio.create_task(click(choice))
+                    assert await wait_for_lock(db_conn, pid)
+                await work
+        else:
+            await click(choice)
+        if case != "retired":
+            previous = wire.out[UID, mid]["text"]
+            assert "устарел" in await click(choice)
+            assert wire.out[UID, mid]["text"] == previous
+        if case == "second-same-title":
+            _, another = await draft()
+            assert another[1] != choice[1]
+            await click(another)
+
+        count = 0 if case in ("denied-save", "rollback", "retired") else 2 if case == "second-same-title" else 1
+        asset = await db_conn.fetch("SELECT id,title,prompt FROM user_roles WHERE user_id=$1 ORDER BY id", UID)
+        assert [(r["title"], r["prompt"]) for r in asset] == [("Смотритель", "Спроси номер.")] * count
+        assert len({r["id"] for r in asset}) == count
+        fields = await db_conn.fetchrow(
+            "SELECT system_prompt, token_count, thinking_level, context_summary, branch_id FROM chats WHERE user_id=$1",
+            UID,
+        )
+        assert tuple(fields) == (
+            "Спроси номер." if count else "previous",
+            91 if branch else 0 if case == "legacy" else 17,
+            "high" if branch else "low",
+            "new summary" if branch else "old summary",
+            branch,
+        )
+        assert [
+            r[0]
+            for r in await db_conn.fetch("SELECT content FROM active_chat_messages WHERE user_id=$1 ORDER BY id", UID)
+        ] == (["older", "later"] if branch else ["older"])
+        current_epoch = await db_conn.fetchval("SELECT memory_epoch FROM chats WHERE user_id=$1", UID)
+        assert (current_epoch != epoch) if case == "retired" else current_epoch == epoch
+        assert saved.await_count == (0 if case == "retired" else 2 if case == "second-same-title" else 1)
+        broad.assert_not_awaited()
+        assert provider.await_count == (2 if case == "second-same-title" else 1)
+        assert role_conv_metrics.role_metrics.custom_roles_created - before_metric == (
+            0 if case == "unknown-commit" else count
+        )
+        receipts = [(k, text) for k, _, _, text in wire.ledger if text == "💾 Роль сохранена и применена."]
+        if case == "rejected-receipt":
+            assert receipts == [("sendMessage", "💾 Роль сохранена и применена.")] and not wire.reject_next_receipt
+        elif case in ("denied-save", "rollback", "unknown-commit"):
+            assert not receipts and "Не удалось подтвердить" in wire.out[UID, mid]["text"]
+        else:
+            assert [kind for kind, _ in receipts] == ["editMessageText"] * count
+        assert await db_conn.fetchval("SELECT count(*) FROM private_data_leases WHERE user_id=$1", UID) == 0
+    finally:
         lifecycle._operation_snapshot.reset(pinned)
