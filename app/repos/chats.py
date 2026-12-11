@@ -70,13 +70,13 @@ LEFT JOIN public.chats c ON u.user_id = c.user_id{join}
 WHERE u.user_id = $1
 """
 _CHAT_METADATA_READ = _CHAT_READ.format(history="", join="")
-_CHAT_HISTORY_READ = _CHAT_READ.format(
-    history=", h.tail_id, COALESCE(h.messages, ARRAY[]::text[]) AS messages",
-    join="""
+_HISTORY_JOIN = """
 LEFT JOIN LATERAL (
     SELECT array_agg(ARRAY[role,content] ORDER BY id) AS messages, max(id) AS tail_id
     FROM public.active_chat_messages WHERE user_id = u.user_id AND c.token_count IS NOT NULL
-) h ON true""",
+) h ON true"""
+_CHAT_HISTORY_READ = _CHAT_READ.format(
+    history=", h.tail_id, COALESCE(h.messages, ARRAY[]::text[]) AS messages", join=_HISTORY_JOIN
 )
 
 
@@ -194,48 +194,49 @@ async def get_user_chat(user_id: int, *, include_history: bool = True) -> ChatSt
             query = _CHAT_HISTORY_READ if include_history else _CHAT_METADATA_READ
             result = await db_query(query, (user_id,), conn=conn)
 
-            if not result:
-                return _default_chat_state()
-
-            row = result[0]
-            row_dict = dict(row)
-
-            has_chat = row_dict.get("token_count") is not None
-
-            if not has_chat:
-                chat_state = _default_chat_state()
-            else:
-                history = [{"role": role, "parts": [content]} for role, content in row_dict.get("messages") or ()]
-                try:
-                    validated = ChatStateRow.model_validate(row_dict)
-                except ValidationError as ve:
-                    logging.warning(
-                        "ChatStateRow validation failed for user %s; using stored field values: %s", user_id, ve
-                    )
-                    validated = ChatStateRow.model_construct(**row_dict)
-                fields = dict(validated)
-                fields["model"] = fields["model"] or _default_model()
-                chat_state = ChatState(history=history, **fields)
-
-            try:
-                u = UserInfoRow.model_validate(row_dict)
-                chat_state.is_deep_dive = u.is_deep_dive
-                chat_state.deep_dive_thread_id = u.deep_dive_thread_id
-            except ValidationError:
-                chat_state.is_deep_dive = bool(row_dict.get("is_deep_dive", False))
-                chat_state.deep_dive_thread_id = row_dict.get("deep_dive_thread_id")
-
-            chat_state._original_length = len(chat_state.history)
-            chat_state._has_persisted_chat = has_chat
-            if include_history:
-                chat_state._history_owner_id = user_id
-                chat_state._history_tail_id = row_dict.get("tail_id")
-                chat_state._default_model_pending = not has_chat or not row_dict.get("model")
-                chat_state._legacy_chat_origin = not has_chat
-
-            return chat_state
+            return _chat_from_row(user_id, result[0] if result else None, include_history=include_history)
         finally:
             await clear_user_context(conn=conn)
+
+
+def _chat_from_row(user_id: int, row, *, include_history: bool) -> ChatState:
+    if row is None:
+        return _default_chat_state()
+
+    row_dict = dict(row)
+
+    has_chat = row_dict.get("token_count") is not None
+
+    if not has_chat:
+        chat_state = _default_chat_state()
+    else:
+        history = [{"role": role, "parts": [content]} for role, content in row_dict.get("messages") or ()]
+        try:
+            validated = ChatStateRow.model_validate(row_dict)
+        except ValidationError as ve:
+            logging.warning("ChatStateRow validation failed for user %s; using stored field values: %s", user_id, ve)
+            validated = ChatStateRow.model_construct(**row_dict)
+        fields = dict(validated)
+        fields["model"] = fields["model"] or _default_model()
+        chat_state = ChatState(history=history, **fields)
+
+    try:
+        u = UserInfoRow.model_validate(row_dict)
+        chat_state.is_deep_dive = u.is_deep_dive
+        chat_state.deep_dive_thread_id = u.deep_dive_thread_id
+    except ValidationError:
+        chat_state.is_deep_dive = bool(row_dict.get("is_deep_dive", False))
+        chat_state.deep_dive_thread_id = row_dict.get("deep_dive_thread_id")
+
+    chat_state._original_length = len(chat_state.history)
+    chat_state._has_persisted_chat = has_chat
+    if include_history:
+        chat_state._history_owner_id = user_id
+        chat_state._history_tail_id = row_dict.get("tail_id")
+        chat_state._default_model_pending = not has_chat or not row_dict.get("model")
+        chat_state._legacy_chat_origin = not has_chat
+
+    return chat_state
 
 
 @timed_operation("append_chat_exchange")

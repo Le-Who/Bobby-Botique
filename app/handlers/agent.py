@@ -43,7 +43,7 @@ from app.handlers.ai_search import (  # noqa: F401
 )
 from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.repos.chats import get_photo_append_origin, get_user_chat
-from app.repos.research_input import get_direct_research_input
+from app.repos.research_input import DirectResearchInput, get_direct_research_input, get_direct_text_input
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
 from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
@@ -94,7 +94,25 @@ async def process_long_request(
             return
 
         ordinary_text = not is_photo and not forwarded_photos and not text.startswith("?")
-        if ordinary_text:
+        if (
+            ordinary_text
+            and effective_msg
+            and update.message is effective_msg
+            and text == effective_msg.text
+            and forwarded_photos is None
+            and _inplace_override is None
+            and getattr(effective_msg, "via_bot", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            text_input = await get_direct_text_input(user_id)
+            if isinstance(text_input, DirectResearchInput):
+                async with ultra_heavy_semaphore:
+                    await _handle_research_agent(placeholder_message, user_id, text, text_input)
+                return
+            chat_state = text_input
+        elif ordinary_text:
             chat_state = await state_for_turn(user_id, effective_msg, get_user_chat)
         elif (
             not is_photo

@@ -146,11 +146,12 @@ async def _write_turn(
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(user_id, False, conn=conn)
         await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+        search_guard = " AND search_enabled IS TRUE" if research and research.require_search_enabled else ""
         owner = await conn.fetchrow(
-            """SELECT context_summary, token_count IS NULL AS legacy FROM public.chats
+            f"""SELECT context_summary, token_count IS NULL AS legacy FROM public.chats
                WHERE user_id=$1 AND memory_epoch=$2 AND NOT private_data_blocked
                AND (branch_id IS NOT DISTINCT FROM $3::integer OR ($4::boolean AND token_count IS NULL))
-               FOR UPDATE""",
+               {search_guard} FOR UPDATE""",
             user_id,
             expected_epoch,
             chat.branch_id,

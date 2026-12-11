@@ -92,7 +92,12 @@ async def search_surface(monkeypatch):
 
     async def observe(sql, *args, **kwargs):
         result = await original_query(sql, *args, **kwargs)
-        if sql in {chats._CHAT_HISTORY_READ, research_input._RESEARCH_INPUT, chats._CHAT_METADATA_READ}:
+        if sql in {
+            chats._CHAT_HISTORY_READ,
+            research_input._DIRECT_TEXT_READ,
+            research_input._RESEARCH_INPUT,
+            chats._CHAT_METADATA_READ,
+        }:
             reads.append(
                 (
                     sql != chats._CHAT_METADATA_READ,
