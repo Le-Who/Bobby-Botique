@@ -734,3 +734,42 @@ async def test_cancel_callback_interruption_still_awaits_owned_cleanup(voice_cas
         if cancel_callback is not None:
             cancel_callback.cancel()
             await asyncio.gather(cancel_callback, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["confirm", "deep_search"])
+@pytest.mark.parametrize("phase", ["acknowledgement", "new_message"])
+@pytest.mark.parametrize("replacement", [False, True], ids=["removed", "equal_replacement"])
+async def test_voice_answer_rechecks_selected_object_after_telegram_io(voice_case, action, phase, replacement):
+    entered, resume = asyncio.Event(), asyncio.Event()
+    placeholder = voice_case.message.reply_text.return_value
+
+    async def wait_for_telegram(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return placeholder
+
+    boundary = voice_case.query.edit_message_text if phase == "acknowledgement" else voice_case.message.reply_text
+    boundary.side_effect = wait_for_telegram
+    voice_case.query.data = f"voice:{action}"
+    worker = asyncio.create_task(cb_voice.voice_callback(voice_case.update, voice_case.context))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        data = voice_case.context.user_data
+        newer = dict(voice_case.pending) if replacement else None
+        if newer is None:
+            data.pop("voice_pending_10")
+        else:
+            data["voice_pending_10"] = newer
+        resume.set()
+        await worker
+        await run_tasks(voice_case)
+        assert data.get("voice_pending_10") is newer
+        assert data["voice_pending_20"] is voice_case.other
+        assert not voice_case.lock.locked() and not cb_voice._voice_operations
+        placeholder.edit_text.assert_awaited_once_with(cb_voice.t("voice.cancelled", "ru"))
+        voice_case.dispatch.assert_not_awaited()
+    finally:
+        resume.set()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
