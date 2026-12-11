@@ -107,14 +107,32 @@ async def test_committed_live_fields_and_chat_reset_do_not_overwrite_each_other(
         "same_live_field": ("other_voice", "voice"),
         "first_concurrent": ("thinking", "voice"),
     }[race]
-    delayed = asyncio.create_task(call(last_returning, "delayed"))
-    try:
-        await asyncio.wait_for(read.wait(), 5)
-        earlier = await call(first_returning, "first")
-        assert earlier.status_code == 200
-    finally:
-        resume.set()
-        later = await asyncio.wait_for(delayed, 5)
+    if last_returning == "reset":
+        delayed = None
+        try:
+            async with db_conn.transaction():
+                pid = await db_conn.fetchval("SELECT pg_backend_pid()")
+                await db_conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+                delayed = asyncio.create_task(call("reset", "delayed"))
+                async with asyncio.timeout(5):
+                    while not await db_conn.fetchval(
+                        "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() "
+                        "AND $1::int=ANY(pg_blocking_pids(pid)))",
+                        pid,
+                    ):
+                        await asyncio.sleep(0.005)
+                assert (await call("voice", "first")).status_code == 200
+        finally:
+            if delayed is not None:
+                later = await asyncio.wait_for(delayed, 5)
+    else:
+        delayed = asyncio.create_task(call(last_returning, "delayed"))
+        try:
+            await asyncio.wait_for(read.wait(), 5)
+            assert (await call(first_returning, "first")).status_code == 200
+        finally:
+            resume.set()
+            later = await asyncio.wait_for(delayed, 5)
     if race == "first_concurrent":
         assert later.status_code == 409 and await later.get_json() == {"error": "state_changed"}
         later = await call(last_returning, "retry")

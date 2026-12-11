@@ -17,7 +17,7 @@ class _TopicChanged(Exception):
     """Roll back, including any tentative first-chat creation."""
 
 
-async def reset_active_topic(user_id: int, *, research: ResearchReset) -> bool | None:
+async def reset_active_topic(user_id: int, *, research: ResearchReset, keep_prompt: bool = False) -> bool | None:
     """True is committed, False rejected, None unconfirmed. Never replay an uncertain reset."""
     if research not in ("keep", "disable_keep_thread", "disable_clear_thread"):
         raise ValueError("Unknown research reset")
@@ -26,7 +26,7 @@ async def reset_active_topic(user_id: int, *, research: ResearchReset) -> bool |
             await reconnect_database()
         async with db_manager.pool.acquire() as conn, conn.transaction():
             await set_user_context(user_id, False, conn=conn)
-            await _reset(conn, user_id, research)
+            await _reset(conn, user_id, research, keep_prompt)
             await clear_user_context(conn=conn, raise_on_error=True)
     except _TopicChanged:
         return False
@@ -36,7 +36,7 @@ async def reset_active_topic(user_id: int, *, research: ResearchReset) -> bool |
     return True
 
 
-async def _reset(conn, user_id: int, research: ResearchReset) -> None:
+async def _reset(conn, user_id: int, research: ResearchReset, keep_prompt: bool) -> None:
     """Pin the first owner or observed generation/branch before waiting; delete after the lock."""
     admin = is_admin(user_id)
     origin = await conn.fetchrow(
@@ -80,7 +80,9 @@ async def _reset(conn, user_id: int, research: ResearchReset) -> None:
     ):
         raise _TopicChanged
     if current is not None:
-        changes = "token_count=0,system_prompt=NULL,context_summary=NULL"
+        changes = "token_count=0,context_summary=NULL"
+        if not keep_prompt or current["legacy"]:
+            changes += ",system_prompt=NULL"
         args: list[object] = [user_id]
         if current["legacy"] or current["missing_model"]:
             changes += ",model=$2"

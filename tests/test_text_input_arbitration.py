@@ -204,8 +204,7 @@ async def test_context_reset_retires_local_draft_before_next_text(input_boundary
 
         monkeypatch.setattr(web_miniapp, "_validate_init_data", lambda *args: {"user": {"id": boundary.uid}})
         monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=True))
-        monkeypatch.setattr("app.repos.chats.get_user_chat", AsyncMock(return_value=make_chat_state()))
-        monkeypatch.setattr("app.repos.chats.update_user_chat", AsyncMock(return_value=True))
+        monkeypatch.setattr("app.repos.chat_reset.reset_active_topic", AsyncMock(return_value=True))
         app = Quart(__name__)
         app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
         response = await app.test_client().post("/webapp/api/context/reset", headers={"Authorization": "tma synthetic"})

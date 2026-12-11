@@ -1300,17 +1300,15 @@ async def api_reset_context(user_id: int):
     """Clear chat history and summary."""
     try:
         from app import state
-        from app.repos.chats import get_user_chat, update_user_chat
+        from app.repos.chat_reset import reset_active_topic
 
         async with state.get_user_lock(user_id):
             await state.cancel_interaction(user_id)
-            chat_state = await get_user_chat(user_id)
-            if chat_state:
-                chat_state.history = []
-                chat_state.token_count = 0
-                chat_state.context_summary = None
-                if not await update_user_chat(user_id, chat_state):
-                    return jsonify({"error": "state_changed"}), 409
+            saved = await reset_active_topic(user_id, research="keep", keep_prompt=True)
+        if saved is False:
+            return jsonify({"error": "state_changed"}), 409
+        if saved is None:
+            return jsonify({"error": "internal_error"}), 500
         return jsonify({"ok": True})
     except Exception as e:
         logger.error("Mini App context reset error: %s", e, exc_info=True)
