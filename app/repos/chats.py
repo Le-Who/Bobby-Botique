@@ -23,6 +23,7 @@ from app.database import (
     reconnect_database,
     set_user_context,
 )
+from app.errors import DatabaseError
 from app.providers.base import is_freetheai_model, is_opencode_model, is_openrouter_model
 from app.utils.logging_config import timed_operation
 
@@ -317,6 +318,15 @@ async def get_chat_settings(user_id: int, *, live_only: bool = False) -> ChatSta
         else "c.model, c.system_prompt, c.thinking_level, c.search_enabled, "
         "c.ltm_enabled, c.temperature, c.voice_id, c.tts_temperature"
     )
+    return await _read_chat_settings(user_id, columns)
+
+
+@timed_operation("get_thinking_settings")
+async def get_thinking_settings(user_id: int, *, menu: bool = False) -> ChatStateRow:
+    """Read the observed reasoning choice and, only for a keyboard redraw, the visible menu fields."""
+    columns = "c.model, c.thinking_level, c.memory_epoch"
+    if menu:
+        columns += ", c.search_enabled, c.ltm_enabled, c.system_prompt"
     return await _read_chat_settings(user_id, columns)
 
 
@@ -955,9 +965,40 @@ async def model_migration_watcher(old_settings, new_settings) -> None:
         logging.error("Model migration watcher error: %s", e)
 
 
-async def update_thinking_level(user_id: int, level: str | None) -> None:
-    """Update thinking level for a user's chat. None resets to default."""
-    await db_query(
-        "UPDATE public.chats SET thinking_level = $1 WHERE user_id = $2",
-        (level, user_id),
-    )
+async def update_thinking_level(user_id: int, level: str | None, *, observed: ChatStateRow) -> bool:
+    """Confirm an owner-scoped change to the observed generation/model, without retrying an uncertain commit."""
+    from app.repos.users import is_admin
+
+    admin = is_admin(user_id)
+    params: tuple[object, ...]
+    if "memory_epoch" in observed.model_fields_set:
+        sql = """UPDATE public.chats c SET thinking_level=$2
+                 WHERE c.user_id=$1 AND c.memory_epoch=$3 AND NOT c.private_data_blocked AND c.token_count IS NOT NULL
+                   AND COALESCE(NULLIF(c.model,''),$4)=$5 AND c.thinking_level IS NOT DISTINCT FROM $6
+                   AND EXISTS (SELECT FROM public.users u WHERE u.user_id=$1 AND (u.is_authorized=1 OR $7::boolean))
+                 RETURNING TRUE"""
+        params = (
+            user_id,
+            level,
+            observed.memory_epoch,
+            _default_model(),
+            observed.model,
+            observed.thinking_level,
+            admin,
+        )
+    else:
+        sql = """INSERT INTO public.chats (user_id, thinking_level, model)
+                 SELECT u.user_id, $2, $3 FROM public.users u WHERE u.user_id=$1 AND (u.is_authorized=1 OR $4::boolean)
+                 ON CONFLICT (user_id) DO NOTHING RETURNING TRUE"""
+        params = (user_id, level, _default_model(), admin)
+    try:
+        if not db_manager.is_connected:
+            await reconnect_database()
+        async with db_manager.pool.acquire() as conn, conn.transaction():
+            await set_user_context(user_id, False, conn=conn)
+            confirmed = await conn.fetchval(sql, *params)
+            await clear_user_context(conn=conn, raise_on_error=True)
+    except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        logging.warning("Could not confirm reasoning preference: %s", type(exc).__name__)
+        return False
+    return bool(confirmed)

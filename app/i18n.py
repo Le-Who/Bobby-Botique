@@ -938,6 +938,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "ru": "⬅️ Меню",
         "en": "⬅️ Menu",
     },
+    "thinking.save_unconfirmed": {
+        "ru": "Не удалось подтвердить изменение. Откройте /thinking, чтобы проверить текущий уровень.",
+        "en": "Could not confirm the change. Open /thinking to check the current level.",
+    },
     "chat.save_failed": {
         "ru": "Не удалось сохранить изменения. Попробуйте ещё раз.",
         "en": "Could not save the change. Please try again.",

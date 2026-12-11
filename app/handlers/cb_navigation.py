@@ -37,7 +37,7 @@ from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
-from app.repos.chats import get_chat_settings, get_user_chat, set_ltm_enabled, update_user_chat
+from app.repos.chats import get_chat_settings, get_thinking_settings, get_user_chat, set_ltm_enabled, update_user_chat
 from app.utils.formatting import TelegramFormatter
 
 
@@ -301,7 +301,7 @@ async def settings_thinking_callback(update: Update, context: ContextTypes.DEFAU
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
 
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_thinking_settings(user_id, menu=True)
     if menus.openai_reasoning_readonly(chat_state):
         lang = _lang(update)
         formatted_text, parse_mode, keyboard = _build_settings_view(chat_state, lang)
@@ -322,7 +322,9 @@ async def settings_thinking_callback(update: Update, context: ContextTypes.DEFAU
 
     from app.repos.chats import update_thinking_level
 
-    await update_thinking_level(user_id, next_level)
+    if not await update_thinking_level(user_id, next_level, observed=chat_state):
+        await query.answer(t("thinking.save_unconfirmed", _lang(update)), show_alert=True)
+        return
     chat_state.thinking_level = next_level
 
     from app.handlers.commands import _thinking_display

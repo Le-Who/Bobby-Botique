@@ -29,7 +29,13 @@ from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
-from app.repos.chats import append_chat_exchange, get_chat_settings, get_user_chat, update_user_chat
+from app.repos.chats import (
+    append_chat_exchange,
+    get_chat_settings,
+    get_thinking_settings,
+    get_user_chat,
+    update_user_chat,
+)
 from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
 from app.utils.formatting import TelegramFormatter
@@ -548,7 +554,7 @@ async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
+    chat_state = await get_thinking_settings(user_id)
 
     if menus.openai_reasoning_readonly(chat_state):
         text = (
@@ -595,7 +601,10 @@ async def thinking_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     from app.repos.chats import update_thinking_level
 
-    await update_thinking_level(user_id, level)
+    if not await update_thinking_level(user_id, level, observed=chat_state):
+        lang = language_from_telegram(getattr(update.effective_user, "language_code", None))
+        await update.message.reply_text(t("thinking.save_unconfirmed", lang))
+        return
     chat_state.thinking_level = level
 
     label = _THINKING_LABELS.get(level, level or _THINKING_LABELS[None])

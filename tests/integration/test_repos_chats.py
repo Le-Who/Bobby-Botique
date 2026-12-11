@@ -108,13 +108,17 @@ class TestChatStateLifecycle:
     async def test_update_thinking_level(self, db_conn_with_user, test_user_id):
         assert await chats.ensure_chat_generation(test_user_id, expected_epoch=None) is not None
 
-        await chats.update_thinking_level(test_user_id, "high")
+        assert await chats.update_thinking_level(
+            test_user_id, "high", observed=await chats.get_thinking_settings(test_user_id)
+        )
         assert (
             await db_conn_with_user.fetchval("SELECT thinking_level FROM chats WHERE user_id = $1", test_user_id)
             == "high"
         )
 
-        await chats.update_thinking_level(test_user_id, None)
+        assert await chats.update_thinking_level(
+            test_user_id, None, observed=await chats.get_thinking_settings(test_user_id)
+        )
         assert (
             await db_conn_with_user.fetchval("SELECT thinking_level FROM chats WHERE user_id = $1", test_user_id)
             is None

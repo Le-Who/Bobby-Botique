@@ -34,12 +34,11 @@ async def test_openai_reasoning_is_readonly_even_for_forged_controls_and_stale_h
         message=message,
         callback_query=query,
     )
-    monkeypatch.setattr(
-        commands, "get_chat_settings" if action == "settings" else "get_user_chat", AsyncMock(return_value=chat)
-    )
-    monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(commands, "get_chat_settings", AsyncMock(return_value=chat))
+    monkeypatch.setattr(commands, "get_thinking_settings", AsyncMock(return_value=chat))
+    monkeypatch.setattr(cb_navigation, "get_thinking_settings", AsyncMock(return_value=chat))
     monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _: False)
-    save = AsyncMock()
+    save = AsyncMock(return_value=True)
     monkeypatch.setattr("app.repos.chats.update_thinking_level", save)
     values = {"live_route:provider": "baseline" if mode.startswith("baseline_") else "openai"}
     if mode != "profile_missing" and mode != "baseline_direct":
@@ -96,7 +95,7 @@ async def test_openai_reasoning_is_readonly_even_for_forged_controls_and_stale_h
 @pytest.mark.asyncio
 async def test_baseline_reasoning_command_keeps_existing_user_preference_feedback(monkeypatch):
     chat = make_chat_state(thinking_level="high")
-    monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(commands, "get_thinking_settings", AsyncMock(return_value=chat))
     message = SimpleNamespace(reply_text=AsyncMock())
     token = lifecycle._operation_snapshot.set(SettingsSnapshot(126, {}))
     try:
@@ -117,10 +116,10 @@ async def test_gemini_keeps_user_reasoning_mutable(monkeypatch, profile, action)
     chat = make_chat_state(
         model="openai-direct/gpt-6-luna" if profile == "gemini" else "gemini-3.5-flash-lite", thinking_level="high"
     )
-    monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
-    monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=chat))
+    monkeypatch.setattr(commands, "get_thinking_settings", AsyncMock(return_value=chat))
+    monkeypatch.setattr(cb_navigation, "get_thinking_settings", AsyncMock(return_value=chat))
     monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _: False)
-    save = AsyncMock()
+    save = AsyncMock(return_value=True)
     monkeypatch.setattr("app.repos.chats.update_thinking_level", save)
     query = SimpleNamespace(from_user=SimpleNamespace(id=81200), answer=AsyncMock(), edit_message_text=AsyncMock())
     update = SimpleNamespace(
@@ -132,11 +131,11 @@ async def test_gemini_keeps_user_reasoning_mutable(monkeypatch, profile, action)
     try:
         if action == "set":
             await inspect.unwrap(commands.thinking_command)(update, SimpleNamespace(args=["low"]))
-            save.assert_awaited_once_with(81200, "low")
+            save.assert_awaited_once_with(81200, "low", observed=chat)
             assert chat.thinking_level == "low"
         else:
             await cb_navigation.settings_thinking_callback(update, SimpleNamespace())
-            save.assert_awaited_once_with(81200, None)
+            save.assert_awaited_once_with(81200, None, observed=chat)
             assert chat.thinking_level is None
     finally:
         lifecycle._operation_snapshot.reset(token)
@@ -154,8 +153,8 @@ async def test_readonly_openai_feedback_keeps_model_default_and_admin_override_d
     monkeypatch, model, override, expected
 ):
     chat = make_chat_state(model=model, thinking_level="medium")
-    monkeypatch.setattr(commands, "get_user_chat", AsyncMock(return_value=chat))
-    save = AsyncMock()
+    monkeypatch.setattr(commands, "get_thinking_settings", AsyncMock(return_value=chat))
+    save = AsyncMock(return_value=True)
     monkeypatch.setattr("app.repos.chats.update_thinking_level", save)
     message = SimpleNamespace(reply_text=AsyncMock())
     token = lifecycle._operation_snapshot.set(
