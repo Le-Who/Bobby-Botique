@@ -6,6 +6,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Literal
 
+from telegram import Message
+
 from app import state
 
 _MAX_SHARED_PARTIAL = 32_768
@@ -20,6 +22,7 @@ class MessageRequest:
     source_ref: tuple[int, int]
     owner: asyncio.Task
     response_ref: tuple[int, int] | None = None
+    photo_choice: Message | None = None
 
 
 _message_requests: weakref.WeakKeyDictionary[state.UserState, MessageRequest] = weakref.WeakKeyDictionary()
@@ -27,6 +30,28 @@ _message_requests: weakref.WeakKeyDictionary[state.UserState, MessageRequest] = 
 
 def message_request(user_id: int) -> MessageRequest | None:
     return _message_requests.get(state.get_user_state(user_id))
+
+
+def pending_photo_choice(user_id: int, menu: tuple[int, int] | None) -> MessageRequest | None:
+    request = message_request(user_id)
+    if (
+        menu is None
+        or menu[1] != user_id
+        or request is None
+        or request.response_ref != menu
+        or state.get_last_bot_message(user_id) != menu
+    ):
+        return None
+    photo = request.photo_choice
+    if (
+        photo is None
+        or photo.from_user is None
+        or photo.from_user.id != user_id
+        or photo.chat_id != user_id
+        or request.source_ref != (photo.message_id, user_id)
+    ):
+        return None
+    return request
 
 
 def remember_message_request(user_id: int, message_id, chat_id: int, owner: asyncio.Task) -> None:

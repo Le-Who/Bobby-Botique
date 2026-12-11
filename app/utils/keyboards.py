@@ -7,6 +7,25 @@ and ensure consistent UI patterns across the bot.
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+PHOTO_CHOICE_TEXT = (
+    "Обнаружен сложный запрос (изображение + поиск). "
+    "Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?"
+)
+
+
+def _photo_choice_markup(suffix: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🖼️ Только описать фото", callback_data=f"complex:vision_only{suffix}")],
+            [InlineKeyboardButton("🔎 Выполнить сложный поиск", callback_data=f"complex:confirm{suffix}")],
+            [InlineKeyboardButton("❌ Отмена", callback_data=f"complex:cancel{suffix}")],
+        ]
+    )
+
+
+PHOTO_CHOICE_MARKUP = _photo_choice_markup("")
+DIRECT_PHOTO_CHOICE_MARKUP = _photo_choice_markup(":direct")
+
 
 def back_button(callback: str = "start_menu", text: str = "⬅️ Назад") -> list[InlineKeyboardButton]:
     """Creates a back button row."""

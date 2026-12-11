@@ -244,15 +244,26 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
     set_request_id(f"tgcb-{query.from_user.id}-{query.id}")
     set_user_context(query.from_user.id, getattr(placeholder_message.chat, "id", None))
 
+    from app.handlers.retry_requests import pending_photo_choice
+
     parts = (query.data or "").split(":", 2)
     action = parts[1] if len(parts) > 1 else ""
+    direct = parts[2:] == ["direct"]
+    clicked = _message_ref(placeholder_message)
+    user_id = query.from_user.id
+    pending = pending_photo_choice(user_id, clicked) if direct else None
+    if direct and (pending is None or action not in ("cancel", "vision_only", "confirm")):
+        await query.answer("Этот выбор уже закрыт. Отправьте фото ещё раз.")
+        return
 
     if action == "cancel":
+        if pending is not None:
+            pending.photo_choice = None
         await query.answer()
         await placeholder_message.delete()
         return
 
-    original_message = _callback_source(query, context)
+    original_message = pending.photo_choice if pending is not None else _callback_source(query, context)
 
     if not original_message:
         from app.utils.keyboards import error_with_back_keyboard
@@ -264,8 +275,13 @@ async def complex_search_callback(update: Update, context: ContextTypes.DEFAULT_
         )
         return
 
-    user_id = query.from_user.id
-    admission = await _admit_callback(query, original_message)
+    async def claim() -> bool:
+        if pending is None or pending_photo_choice(user_id, clicked) is not pending:
+            return False
+        pending.photo_choice = None
+        return True
+
+    admission = await _admit_callback(query, original_message, validate=claim if direct else None)
     if admission is None:
         return
     try:

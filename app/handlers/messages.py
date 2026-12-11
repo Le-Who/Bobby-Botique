@@ -18,7 +18,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
     Application,
@@ -64,6 +64,7 @@ from app.utils.heartbeat import (
     stop_heartbeat,
     unregister_heartbeat,
 )
+from app.utils.keyboards import DIRECT_PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
 
 
 async def show_long_wait_retry(
@@ -230,13 +231,14 @@ async def _retire_admitted_interaction(user_id: int, owner: asyncio.Task, *, rep
         raise
 
 
-def _bind_request_response(user_id: int, message_id: int, chat_id: int) -> None:
+def _bind_request_response(user_id: int, message_id: int, chat_id: int, *, photo_choice: Message | None = None) -> None:
     from app.handlers.retry_requests import message_request
 
     state.set_last_bot_message(user_id, message_id, chat_id)
     source = message_request(user_id)
     if source is not None and source.owner is asyncio.current_task():
         source.response_ref = (message_id, chat_id)
+        source.photo_choice = photo_choice
 
 
 def _request_cleanup(user_id: int, placeholder_message, done_event: asyncio.Event) -> Callable[[asyncio.Task], None]:
@@ -794,6 +796,22 @@ async def _handle_request(
 
         admission_owner = _reserve_admission(user_id, effective_msg, chat_id)
         await _retire_admitted_interaction(user_id, admission_owner)
+
+        if (
+            is_photo
+            and (effective_msg.caption or "").startswith("?")
+            and getattr(effective_msg, "forward_origin", ...) is None
+            and getattr(effective_msg, "media_group_id", ...) is None
+            and shared_audience(effective_msg, user_id) is None
+        ):
+            try:
+                menu = await effective_msg.reply_text(PHOTO_CHOICE_TEXT, reply_markup=DIRECT_PHOTO_CHOICE_MARKUP)
+                _bind_request_response(user_id, menu.message_id, chat_id, photo_choice=effective_msg)
+                elapsed = api_logger.log_response("telegram", start_time, method="handle_message")
+                await metrics_collector.record_request("handle_message", elapsed, success=True, user_id=user_id)
+            finally:
+                _release_admission(user_id, admission_owner)
+            return
 
         if not is_photo and message_text:
             intent_result = None

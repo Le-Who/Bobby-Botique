@@ -15,7 +15,7 @@ Sub-modules:
 
 import logging
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import Message, Update
 from telegram.ext import ContextTypes
 
 from app.adapters.concurrency import heavy_request_semaphore, ultra_heavy_semaphore
@@ -44,6 +44,7 @@ from app.handlers.chat_audience import shared_audience, shared_reply_parts, stat
 from app.repos.chats import get_user_chat
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
+from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
 
 
 async def process_long_request(
@@ -108,12 +109,6 @@ async def process_long_request(
                 return
 
             if is_photo and (text.startswith(("?", "??"))):
-                keyboard = [
-                    [InlineKeyboardButton("🖼️ Только описать фото", callback_data="complex:vision_only")],
-                    [InlineKeyboardButton("🔎 Выполнить сложный поиск", callback_data="complex:confirm")],
-                    [InlineKeyboardButton("❌ Отмена", callback_data="complex:cancel")],
-                ]
-
                 if not hasattr(context, "user_data"):
                     context.user_data = {}
                 if context.user_data is not None:
@@ -122,15 +117,15 @@ async def process_long_request(
                 try:
                     stop_heartbeat(placeholder_message.message_id)
                     await placeholder_message.edit_text(
-                        "Обнаружен сложный запрос (изображение + поиск). Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?",
-                        reply_markup=InlineKeyboardMarkup(keyboard),
+                        PHOTO_CHOICE_TEXT,
+                        reply_markup=PHOTO_CHOICE_MARKUP,
                     )
                 except Exception as edit_error:
                     logging.error("Could not edit placeholder message: %s", edit_error)
                     await context.bot.send_message(
                         chat_id=placeholder_message.chat_id,
-                        text="Обнаружен сложный запрос (изображение + поиск). Это потребует нескольких шагов и потратит больше времени. Что вы хотите сделать?",
-                        reply_markup=InlineKeyboardMarkup(keyboard),
+                        text=PHOTO_CHOICE_TEXT,
+                        reply_markup=PHOTO_CHOICE_MARKUP,
                     )
                 return
 
