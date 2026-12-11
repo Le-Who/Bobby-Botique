@@ -10,11 +10,13 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import TelegramError
 
 from app.config import is_gemini_chat_model_id, settings
 from app.database import ChatState
+from app.errors import DatabaseError
 from app.handlers.ai_core import _resolve_ai_request
 from app.handlers.chat_audience import shared_audience
 from app.handlers.chat_logic import classify_resolution
@@ -890,14 +892,20 @@ async def _complete_regular_chat_response(
         if logical_request is not None:
             logical_request.history_start = len(chat_state.history) - 2
         chat_state.token_count = new_token_count
-        saved = await save_chat_turn(
-            user_id,
-            chat_state,
-            expected_epoch=request_epoch,
-            previous_summary=existing_summary,
-            input_length=input_length,
-            dropped=assembled.messages_dropped,
-        )
+        try:
+            saved = await save_chat_turn(
+                user_id,
+                chat_state,
+                expected_epoch=request_epoch,
+                previous_summary=existing_summary,
+                input_length=input_length,
+                dropped=assembled.messages_dropped,
+            )
+        except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+            # Telegram confirmed this answer; a missing DB receipt does not prove rollback.
+            mark_operation_failed()
+            emit("chat.history_save_unconfirmed", level="warning", error_type=type(exc).__name__)
+            return
         if saved in ("stale", "stale_retry"):
             mark_operation_failed()
             if logical_request is not None:
