@@ -8,7 +8,9 @@ thread. Under the hood, this snapshots ``chat_state.history`` into the
 
 from __future__ import annotations
 
+import json as std_json
 import logging
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import asyncpg
@@ -22,8 +24,9 @@ from app.database import (
     set_user_context,
 )
 from app.errors import DatabaseError
-from app.repos.chats import _default_model
+from app.repos.chats import _default_model, _extract_message_content
 from app.repos.users import is_admin
+from app.utils.json_compat import json as db_json
 
 logger = logging.getLogger(__name__)
 
@@ -31,20 +34,33 @@ logger = logging.getLogger(__name__)
 ForkResult = Literal["created", "already", "missing", "changed", "unconfirmed"]
 
 
-class _ForkChanged(Exception):
+ReturnResult = Literal["restored", "main", "missing", "changed", "invalid", "unconfirmed"]
+
+
+class _BranchChanged(Exception):
     """The original chat disappeared or was replaced; undo any tentative branch."""
+
+
+class _InvalidArchive(Exception):
+    """Roll back the archive removal rather than replace a conversation with damaged data."""
+
+
+@asynccontextmanager
+async def _owner_transaction(user_id: int):
+    if not db_manager.is_connected:
+        await reconnect_database()
+    async with db_manager.pool.acquire() as conn, conn.transaction():
+        await set_user_context(user_id, False, conn=conn)
+        yield conn
+        await clear_user_context(conn=conn, raise_on_error=True)
 
 
 async def fork_current_chat(user_id: int) -> ForkResult:
     """Archive the active sequence and select its branch in a single owner transaction."""
     try:
-        if not db_manager.is_connected:
-            await reconnect_database()
-        async with db_manager.pool.acquire() as conn, conn.transaction():
-            await set_user_context(user_id, False, conn=conn)
+        async with _owner_transaction(user_id) as conn:
             outcome = await _fork(conn, user_id)
-            await clear_user_context(conn=conn, raise_on_error=True)
-    except _ForkChanged:
+    except _BranchChanged:
         return "changed"
     except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
         logger.warning("Could not confirm conversation fork: %s", type(exc).__name__)
@@ -52,9 +68,8 @@ async def fork_current_chat(user_id: int) -> ForkResult:
     return outcome
 
 
-async def _fork(conn, user_id: int) -> ForkResult:
-    admin = is_admin(user_id)
-    origin = await conn.fetchrow(
+async def _branch_origin(conn, user_id: int, admin: bool):
+    return await conn.fetchrow(
         """SELECT c.memory_epoch, CASE WHEN c.token_count IS NOT NULL THEN c.branch_id END AS branch_id,
                   CASE WHEN c.user_id IS NULL THEN u.xmin::text END AS first_owner
            FROM public.users u LEFT JOIN public.chats c USING(user_id) WHERE u.user_id=$1
@@ -62,6 +77,11 @@ async def _fork(conn, user_id: int) -> ForkResult:
         user_id,
         admin,
     )
+
+
+async def _fork(conn, user_id: int) -> ForkResult:
+    admin = is_admin(user_id)
+    origin = await _branch_origin(conn, user_id, admin)
     if origin is None:
         return "missing"
     if origin["branch_id"]:
@@ -76,7 +96,7 @@ async def _fork(conn, user_id: int) -> ForkResult:
             _default_model(),
             origin["first_owner"],
         ):
-            raise _ForkChanged
+            raise _BranchChanged
         visible_history = False
     else:
         row = await conn.fetchrow(
@@ -86,7 +106,7 @@ async def _fork(conn, user_id: int) -> ForkResult:
             origin["memory_epoch"],
         )
         if row is None:
-            raise _ForkChanged
+            raise _BranchChanged
         visible_history = not row["legacy"]
         if visible_history and row["branch_id"]:
             return "already"
@@ -105,7 +125,7 @@ async def _fork(conn, user_id: int) -> ForkResult:
         admin,
         origin["first_owner"],
     ):
-        raise _ForkChanged
+        raise _BranchChanged
     saved = await conn.fetchval(
         """WITH snapshot AS (
                INSERT INTO public.conversation_branches(user_id,label,snapshot_history)
@@ -120,8 +140,89 @@ async def _fork(conn, user_id: int) -> ForkResult:
         visible_history,
     )
     if not saved:
-        raise _ForkChanged
+        raise _BranchChanged
     return "created"
+
+
+async def return_to_main(user_id: int) -> ReturnResult:
+    """Replace only the observed branch's active sequence and retire its archive together."""
+    try:
+        async with _owner_transaction(user_id) as conn:
+            result = await _return_to_main(conn, user_id)
+    except _InvalidArchive:
+        return "invalid"
+    except _BranchChanged, asyncpg.IntegrityConstraintViolationError:
+        return "changed"
+    except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        logger.warning("Could not confirm conversation return: %s", type(exc).__name__)
+        return "unconfirmed"
+    return result
+
+
+async def _return_to_main(conn, user_id: int) -> ReturnResult:
+    admin = is_admin(user_id)
+    origin = await _branch_origin(conn, user_id, admin)
+    if origin is None:
+        return "missing"
+    if not (branch := origin["branch_id"]):
+        return "main"
+    epoch = origin["memory_epoch"]
+    await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+    if not await conn.fetchval(
+        """SELECT true FROM public.chats c JOIN public.users u USING(user_id)
+           WHERE c.user_id=$1 AND c.branch_id=$2 AND c.memory_epoch=$3 AND c.token_count IS NOT NULL
+             AND NOT c.private_data_blocked AND (u.is_authorized=1 OR $4::boolean)
+           FOR UPDATE OF c FOR SHARE OF u""",
+        user_id,
+        branch,
+        epoch,
+        admin,
+    ):
+        return "changed"
+    archived = await conn.fetchrow(
+        """DELETE FROM public.conversation_branches WHERE user_id=$1 AND id=$2
+           RETURNING jsonb_typeof(snapshot_history) AS kind,snapshot_history #>> '{}' AS payload""",
+        user_id,
+        branch,
+    )
+    if archived is None:
+        raise _BranchChanged
+    roles: list[str] = []
+    contents: list[str] = []
+    try:
+        if archived["kind"] not in ("array", "string"):
+            raise _InvalidArchive
+        history = (db_json.loads if archived["kind"] == "array" else std_json.loads)(archived["payload"])
+        if not isinstance(history, list):
+            raise _InvalidArchive
+        for message in history:
+            if not isinstance(message, dict) or not isinstance(role := message.get("role", "user"), str):
+                raise _InvalidArchive
+            roles.append(role)
+            contents.append(_extract_message_content(message))
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise _InvalidArchive from exc
+    await conn.execute("DELETE FROM public.active_chat_messages WHERE user_id=$1", user_id)
+    if not await conn.fetchval(
+        """SELECT branch_id IS NULL AND NOT EXISTS (SELECT FROM public.active_chat_messages WHERE user_id=$1)
+           FROM public.chats WHERE user_id=$1 AND memory_epoch=$2""",
+        user_id,
+        epoch,
+    ):
+        raise _BranchChanged
+    copied = await conn.fetchval(
+        """WITH restored AS (
+             INSERT INTO public.active_chat_messages(user_id,role,content)
+             SELECT $1,role,content FROM unnest($2::text[],$3::text[]) WITH ORDINALITY AS item(role,content,n)
+             ORDER BY n RETURNING 1
+           ) SELECT count(*) FROM restored""",
+        user_id,
+        roles,
+        contents,
+    )
+    if copied != len(roles):
+        raise _BranchChanged
+    return "restored"
 
 
 async def restore_branch(user_id: int, branch_id: int) -> list[dict[str, Any]] | None:
@@ -138,9 +239,7 @@ async def restore_branch(user_id: int, branch_id: int) -> list[dict[str, Any]] |
         if result:
             history = result[0]["snapshot_history"]
             if isinstance(history, str):
-                import json as _json
-
-                history = _json.loads(history)
+                history = std_json.loads(history)
             logger.info("Branch restored: user=%s branch_id=%d msgs=%d", user_id, branch_id, len(history))
             return history
         return None

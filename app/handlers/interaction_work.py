@@ -143,7 +143,7 @@ async def private_interaction(owner: InteractionOwner, chat_state=None) -> Async
         return
     if owner.epoch is None:
         if chat_state is None:
-            chat_state = await chats.get_user_chat(user_id)
+            chat_state = await chats.get_user_chat(user_id, include_history=False)
         if not owner.current():
             yield False
             return

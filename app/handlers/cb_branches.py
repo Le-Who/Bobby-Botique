@@ -13,8 +13,7 @@ from telegram.ext import ContextTypes
 from app import state
 from app.handlers.callback_input import editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
-from app.repos.branches import delete_branch, fork_current_chat, restore_branch
-from app.repos.chats import get_user_chat, update_user_chat
+from app.repos.branches import fork_current_chat, return_to_main
 
 logger = logging.getLogger(__name__)
 
@@ -76,31 +75,20 @@ async def branch_return_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        if not chat_state:
-            await query.answer("⚠️ Чат не найден", show_alert=True)
-            return
-
-        branch_id = chat_state.branch_id
-        if not branch_id:
-            await query.answer("ℹ️ Вы уже в основной ветке", show_alert=True)
-            return
-
-        original_history = await restore_branch(user_id, branch_id)
-        if original_history is None:
-            await query.answer("❌ Не удалось восстановить ветку", show_alert=True)
-            return
-
-        chat_state.history = original_history
-        chat_state.branch_id = None
-        if not await update_user_chat(user_id, chat_state, rewrite_history=True):
-            await query.answer("❌ Не удалось восстановить ветку", show_alert=True)
+        result = await return_to_main(user_id)
+        if result != "restored":
+            alerts = {
+                "main": "ℹ️ Вы уже в основной ветке",
+                "missing": "⚠️ Чат не найден",
+                "changed": "❌ Не удалось восстановить ветку",
+                "invalid": "❌ Не удалось восстановить ветку",
+                "unconfirmed": "⚠️ Не удалось подтвердить возврат. Проверьте текущую ветку.",
+            }
+            await query.answer(alerts[result], show_alert=True)
             return
         from app.state import clear_retry_request
 
         clear_retry_request(user_id)
-
-        await delete_branch(branch_id, user_id)
 
         if isinstance(message := query.message, Message):
             await message.reply_text(

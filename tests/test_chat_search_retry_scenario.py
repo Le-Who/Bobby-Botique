@@ -466,8 +466,12 @@ async def test_reset_reserves_user_before_hydration_so_retry_cannot_overtake(sce
 
         monkeypatch.setattr(module, "fork_current_chat", fork)
     elif action == "branch_return":
-        monkeypatch.setattr(module, "get_user_chat", hydrate)
-        monkeypatch.setattr(module, "update_user_chat", AsyncMock(return_value=True))
+
+        async def restore(uid):
+            await hydrate(uid)
+            return "restored"
+
+        monkeypatch.setattr(module, "return_to_main", restore)
     else:
 
         async def reset(uid, *, research):
@@ -477,8 +481,6 @@ async def test_reset_reserves_user_before_hydration_so_retry_cannot_overtake(sce
         monkeypatch.setattr(module, "reset_active_topic", reset)
     monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", AsyncMock())
     monkeypatch.setattr(commands, "leave_tarot_for_chat", AsyncMock())
-    monkeypatch.setattr(cb_branches, "restore_branch", AsyncMock(return_value=[]))
-    monkeypatch.setattr(cb_branches, "delete_branch", AsyncMock())
     if action == "branch_return":
         s.chat.branch_id = 23
         current_request(USER_ID).branch_id = 23
