@@ -12,6 +12,8 @@ from __future__ import annotations
 import html
 import re
 import urllib.parse
+from collections.abc import Mapping
+from types import MappingProxyType
 
 _SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
 _SLUG_NORM_RE = re.compile(r"[\s_]+")
@@ -48,6 +50,44 @@ def _slug(text: str) -> str:
     return urllib.parse.quote(text.strip("-"), safe="")
 
 
+_SHELL_IDS_BEFORE_ARTICLE = frozenset(
+    {
+        "hljs-theme-light",
+        "hljs-theme-dark",
+        "topbar",
+        "btn-bionic",
+        "btn-tts",
+        "copy-btn",
+        "progress-bar-wrap",
+        "progress-bar",
+        "content",
+        "md-body",
+    }
+)
+
+
+READER_CONTROL_IDS: Mapping[str, str] = MappingProxyType(
+    {
+        name: name
+        for name in [
+            "toast",
+            "toc-fab",
+            "toc-sheet-overlay",
+            "toc-sheet",
+            "toc-handle",
+            "toc-header",
+            "toc-list",
+            "code-modal-overlay",
+            "code-modal",
+            "code-modal-bar",
+            "code-modal-lang",
+            "code-modal-close",
+            "code-modal-code",
+        ]
+    }
+)
+
+
 class _ReaderHeadings:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
@@ -58,7 +98,10 @@ class _ReaderHeadings:
         base = _slug(_HEADING_MD_STRIP_RE.sub("", text).strip()) or "~heading"
         occurrence = self.counts.get(base, 0) + 1
         self.counts[base] = occurrence
-        anchor = base if occurrence == 1 else f"{base}~{occurrence}"
+        if occurrence == 1:
+            anchor = f"~h-{base}" if base in _SHELL_IDS_BEFORE_ARTICLE else base
+        else:
+            anchor = f"{base}~{occurrence}"
         if listed and depth <= 3:
             label = _TOC_BOLD_RE.sub(r"\1", text)
             label = _TOC_ITALIC_RE.sub(r"\1", label)
@@ -152,7 +195,17 @@ _HEADING_HTML_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 
 def render_reader_article(markdown: str) -> tuple[str, list[dict[str, str]]]:
     """Render the body and its matching outline together in document order."""
-    return _read_article(markdown, include_body=True)
+    body, toc, _ = _read_article(markdown, include_body=True)
+    return body, toc
+
+
+def render_reader_page_data(markdown: str) -> tuple[str, list[dict[str, str]], Mapping[str, str]]:
+    """Keep late controls at their historical IDs unless a real title already owns one."""
+    body, toc, bases = _read_article(markdown, include_body=True)
+    collisions = READER_CONTROL_IDS.keys() & bases.keys() if bases else set()
+    if collisions:
+        return body, toc, {**READER_CONTROL_IDS, **{name: f"R-{name}" for name in collisions}}
+    return body, toc, READER_CONTROL_IDS
 
 
 def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
@@ -160,7 +213,7 @@ def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
     return render_reader_article(markdown)[0]
 
 
-def _read_article(markdown: str, *, include_body: bool) -> tuple[str, list[dict[str, str]]]:
+def _read_article(markdown: str, *, include_body: bool) -> tuple[str, list[dict[str, str]], dict[str, int]]:
     out: list[str] | None = [] if include_body else None
     headings = _ReaderHeadings()
     start = 0
@@ -176,7 +229,8 @@ def _read_article(markdown: str, *, include_body: bool) -> tuple[str, list[dict[
         start = end + 1
     if start < len(markdown):
         _append_reader_prose(markdown[start:], out, headings)
-    return ("\n".join(out) if out else ""), headings.entries if len(headings.entries) >= 2 else []
+    toc = headings.entries if len(headings.entries) >= 2 else []
+    return ("\n".join(out) if out else ""), toc, headings.counts
 
 
 def _fence_html(m: re.Match[str]) -> str:

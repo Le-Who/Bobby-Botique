@@ -63,6 +63,15 @@ def _run_page(page_name: str, scenario: str, *, probe="miniapp_reader_probe.cjs"
         )
         toc = extract_toc(markdown)
         body_html = markdown_to_reader_html(markdown, toc)
+    if scenario.startswith("reader_shell_"):
+        title = "Content" if scenario == "reader_shell_before" else "TOC-FAB"
+        filler = "\n\n".join(f"Запись в журнале, строка {i}." for i in range(22))
+        markdown = "\n\n".join(
+            f"## {name}\n\n{marker}\n\n{filler}"
+            for name, marker in [("Карта", "Начало."), (title, "Основная стоянка."), (title, "Другая стоянка.")]
+        )
+        toc = extract_toc(markdown)
+        body_html = markdown_to_reader_html(markdown, toc)
     html = template.render(
         body_html=body_html,
         toc=toc,
@@ -148,6 +157,8 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
         "tts_close",
         "toc",
         "toc_duplicates",
+        "reader_shell_before",
+        "reader_shell_after",
         "clipboard_error",
         "bionic_text",
         "bionic_selection",

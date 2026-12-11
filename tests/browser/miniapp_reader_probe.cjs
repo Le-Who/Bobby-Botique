@@ -315,6 +315,33 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       assert.equal(await page.locator('#md-body a').count(), 1);
       assert.equal(await page.locator('#md-body a').getAttribute('href'), 'https://example.test/read?a=1&b=2');
       assert.ok((await page.locator('#md-body').textContent()).includes('Unsafe'));
+    } else if (payload.scenario.startsWith('reader_shell_')) {
+      const before = payload.scenario === 'reader_shell_before';
+      const toggle = page.getByRole('button', { name: 'Оглавление' });
+      assert.equal(await toggle.evaluate(el => el.classList.contains('hidden')), false, 'actual TOC button must open');
+      await toggle.click();
+      const entry = page.getByRole('link', { name: before ? 'Content' : 'TOC-FAB', exact: true }).first();
+      const copied = await entry.evaluate(a => a.href);
+      const fresh = await context.newPage();
+      await fresh.goto(copied);
+      assert.equal(await fresh.locator(':target').evaluate(el => el.nextElementSibling?.textContent),
+        'Основная стоянка.', 'the copied link must open the actual section');
+      await fresh.close();
+      await page.evaluate(() => {
+        window.tocScrollDone = false;
+        document.addEventListener('scrollend', () => { window.tocScrollDone = true; }, { once: true });
+      });
+      await entry.click();
+      await page.waitForFunction(() => window.tocScrollDone);
+      const read = await page.locator('h2').evaluateAll(hs =>
+        hs.find(h => Math.abs(h.getBoundingClientRect().top - 64) <= 2)?.nextElementSibling?.textContent);
+      assert.equal(read, 'Основная стоянка.');
+      const old = await context.newPage(), slug = before ? 'content' : 'toc-fab';
+      await old.goto(new URL('#' + slug, page.url()).href);
+      assert.equal(await old.locator(':target').evaluate(el => el.tagName), before ? 'DIV' : 'H2');
+      await old.goto(new URL('#' + slug + '~2', page.url()).href);
+      assert.equal(await old.locator(':target + p').textContent(), 'Другая стоянка.');
+      await old.close();
     } else if (payload.scenario === 'toc_duplicates') {
       const links = page.locator('#toc-list a');
       assert.deepEqual(await links.allTextContents(), ['Карта', 'Порт', 'Порт', 'Порт-1']);

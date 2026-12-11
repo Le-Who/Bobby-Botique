@@ -1443,6 +1443,8 @@ async def reader_page():
     from quart import render_template
     from quart import request as _req
 
+    from app.utils.reader_utils import READER_CONTROL_IDS, render_reader_page_data
+
     uid = _req.args.get("id", "")
 
     if uid and not _re.match(r"^[0-9a-f-]{36}$", uid, _re.IGNORECASE):
@@ -1450,25 +1452,25 @@ async def reader_page():
 
     body_html = ""
     toc: list[dict[str, str]] = []
+    control_ids = READER_CONTROL_IDS
     telegraph_fallback_url = ""
     source_label = ""
 
     if uid:
         try:
             from app.cache import get_long_message, get_telegraph_url
-            from app.utils.reader_utils import render_reader_article
 
             markdown = await get_long_message(uid)
 
             if markdown:
-                body_html, toc = render_reader_article(markdown)
+                body_html, toc, control_ids = render_reader_page_data(markdown)
                 source_label = "redis"
             else:
                 tg_url = await get_telegraph_url(uid)
                 if tg_url:
                     pulled = await _fetch_telegraph_content(tg_url)
                     if pulled:
-                        body_html, toc = render_reader_article(pulled)
+                        body_html, toc, control_ids = render_reader_page_data(pulled)
                         source_label = "telegraph"
                     else:
                         telegraph_fallback_url = tg_url
@@ -1480,6 +1482,7 @@ async def reader_page():
         "reader.html",
         body_html=body_html,
         toc=toc,
+        reader_control_ids=control_ids,
         telegraph_fallback_url=telegraph_fallback_url,
         uid=uid,
         source_label=source_label,

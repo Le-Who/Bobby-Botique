@@ -1,3 +1,15 @@
+{% if reader_control_ids is defined -%}
+  {% set ui = reader_control_ids -%}
+{% else -%}
+  {% set ui = {} -%}
+  {% set has_headings = '<h' in body_html -%}
+  {% for name in ('toast', 'toc-fab', 'toc-sheet-overlay', 'toc-sheet', 'toc-handle', 'toc-header', 'toc-list',
+                  'code-modal-overlay', 'code-modal', 'code-modal-bar', 'code-modal-lang', 'code-modal-close', 'code-modal-code') -%}
+    {% set occupied = has_headings and (('<h1 id="' ~ name ~ '">') in body_html or ('<h2 id="' ~ name ~ '">') in body_html
+                                      or ('<h3 id="' ~ name ~ '">') in body_html) -%}
+    {% set _ = ui.update({name: ('R-' ~ name) if occupied else name}) -%}
+  {% endfor -%}
+{% endif -%}
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -282,7 +294,7 @@
     }
     .btn-primary:hover { opacity: .85; }
 
-    #toast {
+    #{{ ui['toast'] }} {
       position: fixed;
       bottom: 28px; left: 50%;
       transform: translateX(-50%) translateY(80px);
@@ -295,9 +307,9 @@
       pointer-events: none;
       z-index: 9999;
     }
-    #toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+    #{{ ui['toast'] }}.show { transform: translateX(-50%) translateY(0); opacity: 1; }
 
-    #toc-fab {
+    #{{ ui['toc-fab'] }} {
       position: fixed;
       bottom: 32px; right: 20px;
       width: 48px; height: 48px;
@@ -312,10 +324,10 @@
       transition: transform .22s, opacity .22s, box-shadow .22s;
       z-index: 300;
     }
-    #toc-fab:hover { transform: scale(1.08); box-shadow: 0 12px 40px rgba(0,136,204,.4); }
-    #toc-fab.hidden { opacity: 0; pointer-events: none; transform: scale(.8) translateY(12px); }
+    #{{ ui['toc-fab'] }}:hover { transform: scale(1.08); box-shadow: 0 12px 40px rgba(0,136,204,.4); }
+    #{{ ui['toc-fab'] }}.hidden { opacity: 0; pointer-events: none; transform: scale(.8) translateY(12px); }
 
-    #toc-sheet-overlay {
+    #{{ ui['toc-sheet-overlay'] }} {
       position: fixed; inset: 0;
       background: rgba(0,0,0,.45);
       z-index: 400;
@@ -323,9 +335,9 @@
       transition: opacity .25s;
       pointer-events: none;
     }
-    #toc-sheet-overlay.open { opacity: 1; pointer-events: all; }
+    #{{ ui['toc-sheet-overlay'] }}.open { opacity: 1; pointer-events: all; }
 
-    #toc-sheet {
+    #{{ ui['toc-sheet'] }} {
       position: fixed;
       bottom: 0; left: 0; right: 0;
       max-height: 72vh;
@@ -337,29 +349,29 @@
       transition: transform .3s cubic-bezier(.32,.72,0,1);
       display: flex; flex-direction: column;
     }
-    #toc-sheet.open { transform: translateY(0); }
+    #{{ ui['toc-sheet'] }}.open { transform: translateY(0); }
 
-    #toc-handle {
+    #{{ ui['toc-handle'] }} {
       width: 40px; height: 4px;
       background: var(--border);
       border-radius: 4px;
       margin: 10px auto 8px;
       flex-shrink: 0;
     }
-    #toc-header {
+    #{{ ui['toc-header'] }} {
       padding: 0 16px 10px;
       font-weight: 700;
       font-size: 1rem;
       flex-shrink: 0;
       border-bottom: 1px solid var(--border);
     }
-    #toc-list {
+    #{{ ui['toc-list'] }} {
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
       padding: 8px 0 20px;
       list-style: none;
     }
-    #toc-list li a {
+    #{{ ui['toc-list'] }} li a {
       display: block;
       padding: 9px 16px 9px;
       color: var(--text);
@@ -371,11 +383,11 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    #toc-list li a:hover { background: var(--accent-subtle); color: var(--accent); }
-    #toc-list li.level-h2 a { padding-left: 28px; color: var(--text-muted); font-size: .85rem; }
-    #toc-list li.level-h3 a { padding-left: 44px; color: var(--text-muted); font-size: .8rem; }
+    #{{ ui['toc-list'] }} li a:hover { background: var(--accent-subtle); color: var(--accent); }
+    #{{ ui['toc-list'] }} li.level-h2 a { padding-left: 28px; color: var(--text-muted); font-size: .85rem; }
+    #{{ ui['toc-list'] }} li.level-h3 a { padding-left: 44px; color: var(--text-muted); font-size: .8rem; }
 
-    #code-modal-overlay {
+    #{{ ui['code-modal-overlay'] }} {
       position: fixed; inset: 0;
       background: rgba(0,0,0,.72);
       z-index: 600;
@@ -383,9 +395,9 @@
       transition: opacity .22s;
       pointer-events: none;
     }
-    #code-modal-overlay.open { opacity: 1; pointer-events: all; }
+    #{{ ui['code-modal-overlay'] }}.open { opacity: 1; pointer-events: all; }
 
-    #code-modal {
+    #{{ ui['code-modal'] }} {
       position: fixed;
       inset: 0;
       z-index: 700;
@@ -395,17 +407,17 @@
       transform: translateY(100%);
       transition: transform .28s cubic-bezier(.32,.72,0,1);
     }
-    #code-modal.open { transform: translateY(0); }
+    #{{ ui['code-modal'] }}.open { transform: translateY(0); }
 
-    #code-modal-bar {
+    #{{ ui['code-modal-bar'] }} {
       display: flex; align-items: center; gap: 8px;
       padding: 8px 12px;
       background: var(--bg-secondary);
       border-bottom: 1px solid var(--code-border);
       flex-shrink: 0;
     }
-    #code-modal-lang { font-family: monospace; font-size: .82rem; color: var(--accent); font-weight: 600; }
-    #code-modal-close {
+    #{{ ui['code-modal-lang'] }} { font-family: monospace; font-size: .82rem; color: var(--accent); font-weight: 600; }
+    #{{ ui['code-modal-close'] }} {
       margin-left: auto;
       background: none; border: none;
       color: var(--text-muted);
@@ -413,15 +425,15 @@
       padding: 4px 8px; border-radius: 6px;
       transition: background .15s;
     }
-    #code-modal-close:hover { background: var(--border); }
-    #code-modal pre {
+    #{{ ui['code-modal-close'] }}:hover { background: var(--border); }
+    #{{ ui['code-modal'] }} pre {
       flex: 1;
       overflow: auto;
       -webkit-overflow-scrolling: touch;
       padding: 16px;
       margin: 0;
     }
-    #code-modal code.hljs {
+    #{{ ui['code-modal'] }} code.hljs {
       font-size: .88rem; line-height: 1.65;
       background: transparent !important;
       display: block;
@@ -487,24 +499,24 @@
 
   </div>
 
-  <div id="toast">Скопировано!</div>
+  <div id="{{ ui['toast'] }}">Скопировано!</div>
 
-  <button id="toc-fab" class="hidden" onclick="openTOC()" aria-label="Оглавление" title="Оглавление">☰</button>
+  <button id="{{ ui['toc-fab'] }}" class="hidden" onclick="openTOC()" aria-label="Оглавление" title="Оглавление">☰</button>
 
-  <div id="toc-sheet-overlay" onclick="closeTOC()"></div>
-  <div id="toc-sheet" role="dialog" aria-modal="true" aria-label="Оглавление">
-    <div id="toc-handle"></div>
-    <div id="toc-header">Оглавление</div>
-    <ul id="toc-list"></ul>
+  <div id="{{ ui['toc-sheet-overlay'] }}" onclick="closeTOC()"></div>
+  <div id="{{ ui['toc-sheet'] }}" role="dialog" aria-modal="true" aria-label="Оглавление">
+    <div id="{{ ui['toc-handle'] }}"></div>
+    <div id="{{ ui['toc-header'] }}">Оглавление</div>
+    <ul id="{{ ui['toc-list'] }}"></ul>
   </div>
 
-  <div id="code-modal-overlay" onclick="closeCodeModal()"></div>
-  <div id="code-modal" role="dialog" aria-modal="true">
-    <div id="code-modal-bar">
-      <span id="code-modal-lang"></span>
-      <button id="code-modal-close" onclick="closeCodeModal()" aria-label="Закрыть">✕</button>
+  <div id="{{ ui['code-modal-overlay'] }}" onclick="closeCodeModal()"></div>
+  <div id="{{ ui['code-modal'] }}" role="dialog" aria-modal="true">
+    <div id="{{ ui['code-modal-bar'] }}">
+      <span id="{{ ui['code-modal-lang'] }}"></span>
+      <button id="{{ ui['code-modal-close'] }}" onclick="closeCodeModal()" aria-label="Закрыть">✕</button>
     </div>
-    <pre><code id="code-modal-code" class="hljs"></code></pre>
+    <pre><code id="{{ ui['code-modal-code'] }}" class="hljs"></code></pre>
   </div>
 
   <script>
@@ -567,7 +579,7 @@
 
     function buildTOC() {
       if (!TOC_DATA || TOC_DATA.length < 2) return;
-      const list = document.getElementById('toc-list');
+      const list = document.getElementById('{{ ui["toc-list"] }}');
       TOC_DATA.forEach(entry => {
         const li = document.createElement('li');
         li.className = `level-${entry.level}`;
@@ -588,23 +600,23 @@
         li.appendChild(a);
         list.appendChild(li);
       });
-      document.getElementById('toc-fab').classList.remove('hidden');
+      document.getElementById('{{ ui["toc-fab"] }}').classList.remove('hidden');
     }
 
     function openTOC() {
-      document.getElementById('toc-sheet-overlay').classList.add('open');
-      document.getElementById('toc-sheet').classList.add('open');
+      document.getElementById('{{ ui["toc-sheet-overlay"] }}').classList.add('open');
+      document.getElementById('{{ ui["toc-sheet"] }}').classList.add('open');
       if (twa?.HapticFeedback) twa.HapticFeedback.impactOccurred('light');
     }
     function closeTOC() {
-      document.getElementById('toc-sheet-overlay').classList.remove('open');
-      document.getElementById('toc-sheet').classList.remove('open');
+      document.getElementById('{{ ui["toc-sheet-overlay"] }}').classList.remove('open');
+      document.getElementById('{{ ui["toc-sheet"] }}').classList.remove('open');
     }
     let touchStartY = 0;
-    document.getElementById('toc-sheet').addEventListener('touchstart', e => {
+    document.getElementById('{{ ui["toc-sheet"] }}').addEventListener('touchstart', e => {
       touchStartY = e.touches[0].clientY;
     }, { passive: true });
-    document.getElementById('toc-sheet').addEventListener('touchend', e => {
+    document.getElementById('{{ ui["toc-sheet"] }}').addEventListener('touchend', e => {
       if (e.changedTouches[0].clientY - touchStartY > 60) closeTOC();
     }, { passive: true });
 
@@ -631,20 +643,20 @@
       const lang = block.dataset.lang || 'plaintext';
       const raw = codeSource(block);
 
-      document.getElementById('code-modal-lang').textContent = lang;
-      const modalCode = document.getElementById('code-modal-code');
+      document.getElementById('{{ ui["code-modal-lang"] }}').textContent = lang;
+      const modalCode = document.getElementById('{{ ui["code-modal-code"] }}');
       modalCode.className = `hljs language-${lang}`;
       modalCode.textContent = raw;
       if (typeof hljs !== 'undefined') hljs.highlightElement(modalCode);
 
-      document.getElementById('code-modal-overlay').classList.add('open');
-      document.getElementById('code-modal').classList.add('open');
+      document.getElementById('{{ ui["code-modal-overlay"] }}').classList.add('open');
+      document.getElementById('{{ ui["code-modal"] }}').classList.add('open');
       if (twa?.HapticFeedback) twa.HapticFeedback.impactOccurred('medium');
     };
 
     window.closeCodeModal = function() {
-      document.getElementById('code-modal-overlay').classList.remove('open');
-      document.getElementById('code-modal').classList.remove('open');
+      document.getElementById('{{ ui["code-modal-overlay"] }}').classList.remove('open');
+      document.getElementById('{{ ui["code-modal"] }}').classList.remove('open');
     };
 
     const _EXT_MAP = {
@@ -820,7 +832,7 @@
     let toastTimer;
     function showToast(msg) {
       clearTimeout(toastTimer);
-      const t = document.getElementById('toast');
+      const t = document.getElementById('{{ ui["toast"] }}');
       t.textContent = msg;
       t.classList.add('show');
       toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
