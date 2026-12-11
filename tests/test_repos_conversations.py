@@ -18,7 +18,6 @@ def mock_deps():
         patch.object(conv, "db_query", new_callable=AsyncMock) as m_query,
         patch.object(conv, "set_user_context", new_callable=AsyncMock),
         patch.object(conv, "clear_user_context", new_callable=AsyncMock),
-        patch.object(conv, "db_execute_many", new_callable=AsyncMock) as m_exec,
         patch.object(conv, "db_manager") as m_mgr,
         patch.object(conv, "reconnect_database", new_callable=AsyncMock),
     ):
@@ -32,7 +31,7 @@ def mock_deps():
         mock_acq.__aexit__ = AsyncMock(return_value=False)
         m_mgr.pool.acquire.return_value = mock_acq
 
-        yield {"query": m_query, "exec": m_exec, "mgr": m_mgr, "conn": mock_conn}
+        yield {"query": m_query, "mgr": m_mgr, "conn": mock_conn}
 
 
 class TestSaveConversation:

@@ -14,7 +14,6 @@ import asyncpg
 
 from app.database import (
     clear_user_context,
-    db_execute_many,
     db_manager,
     db_query,
     reconnect_database,
@@ -287,22 +286,22 @@ async def switch_to_conversation(user_id: int, conversation_id: int) -> bool:
                     conn=conn,
                 ):
                     return False
-            messages = await get_conversation_messages(conversation_id, user_id, conn=conn)
-            if messages is None:
-                return False
-
-            await db_query(
-                "DELETE FROM public.active_chat_messages WHERE user_id = $1",
-                (user_id,),
+            restored = await db_query(
+                """WITH saved AS (
+                       SELECT id,user_id FROM public.conversations WHERE id=$1 AND user_id=$2
+                   ), cleared AS (
+                       DELETE FROM public.active_chat_messages a USING saved WHERE a.user_id=saved.user_id
+                   ), copied AS (
+                       INSERT INTO public.active_chat_messages (user_id,role,content)
+                       SELECT saved.user_id,m.role,m.content FROM saved
+                       JOIN public.conversation_messages m ON m.conversation_id=saved.id
+                       ORDER BY m.created_at,m.id
+                   ) SELECT id FROM saved""",
+                (conversation_id, user_id),
                 conn=conn,
             )
-            if messages:
-                insert_data = [(user_id, msg["role"], str(msg.get("content", ""))) for msg in messages]
-                await db_execute_many(
-                    "INSERT INTO public.active_chat_messages (user_id, role, content) VALUES ($1, $2, $3)",
-                    insert_data,
-                    conn=conn,
-                )
+            if not restored:
+                return False
 
             if role_prompt is not None or snapshot is not None:
                 await db_query(
