@@ -27,7 +27,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
-    if (payload.scenario === 'setup_backoff') {
+    if (payload.scenario === 'setup_backoff' || payload.scenario.startsWith('cancel_')) {
       await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
       await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
     }
@@ -36,6 +36,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0 };
       if (scenario === 'manual_stop') localStorage.setItem('liveTurnMode', 'manual');
       if (scenario === 'rejected_resume') sessionStorage.setItem('liveResumptionToken', 'expired-handle');
+      if (scenario.startsWith('cancel_first_')) sessionStorage.setItem('liveResumptionToken', 'kept-handle');
       window.pendingPermissions = [];
       window.pendingModules = [];
       class Socket {
@@ -157,6 +158,70 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       const ended = await count();
       await page.clock.runFor(20000);
       assert.equal(await count(), ended, 'ending the call must cancel pending recovery');
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'cancel_transcript') {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const rows = page.locator('#transcript-area .t-ai');
+      const deliver = text => page.evaluate(text => {
+        const socket = metrics.sockets.at(-1);
+        socket.receive({ type: 'connected' });
+        socket.receive({ type: 'output_transcript', text });
+      }, text);
+      await mic.press('Enter');
+      await deliver('Прежний ответ');
+      await page.waitForFunction(() => recording);
+      assert.deepEqual(await rows.allTextContents(), ['AI: Прежний ответ']);
+      await page.evaluate(() => {
+        const first = metrics.sockets[0], onclose = first.onclose;
+        first.onclose = event => queueMicrotask(() => onclose(event));
+      });
+      await end.press('Enter');
+      await mic.press('Enter');
+      assert.equal(await mic.getAttribute('aria-label'), 'Отменить подключение микрофона');
+      await mic.press('Enter');
+      await mic.press('Enter');
+      await deliver('Новый ответ');
+      assert.deepEqual(await rows.allTextContents(), ['AI: Прежний ответ', 'AI: Новый ответ']);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario.startsWith('cancel_first_')) {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const counts = () => page.evaluate(() => [metrics.sockets.length, metrics.permissionCalls]);
+      await mic.press('Enter');
+      if (payload.scenario === 'cancel_first_backoff') {
+        await page.evaluate(() => metrics.sockets[0].close());
+      } else if (payload.scenario === 'cancel_first_restart') {
+        await page.evaluate(() => {
+          metrics.sockets[0].close = function() { this.readyState = 2; this.closeCount++; };
+        });
+      }
+      assert.equal(await mic.getAttribute('aria-label'), 'Отменить подключение микрофона');
+      await mic.press('Enter');
+      if (payload.scenario !== 'cancel_first_restart') {
+        await page.clock.runFor(20000);
+        assert.deepEqual(await counts(), [1, 0], 'cancelled session reopened without a new user action');
+      }
+      assert.equal(await mic.getAttribute('aria-label'), 'Начать запись');
+      assert(await end.isDisabled());
+      assert(!(await state()).status.includes('Восстанавливаем'));
+      await mic.press('Enter');
+      if (payload.scenario === 'cancel_first_restart') {
+        await page.evaluate(() => {
+          const old = metrics.sockets[0];
+          old.receive({ type: 'connected' });
+          old.onclose({ code: 1000 });
+        });
+      }
+      assert.deepEqual(await counts(), [2, 0]);
+      assert.equal(await page.evaluate(() => new URL(metrics.sockets[1].url).searchParams.get('resumptionToken')), 'kept-handle');
+      await page.evaluate(() => metrics.sockets[1].receive({ type: 'connected' }));
+      await page.waitForFunction(() => document.getElementById('mic-btn').classList.contains('recording'));
+      if (payload.scenario === 'cancel_first_restart') await page.clock.runFor(1001);
+      assert.deepEqual(await counts(), [2, 1], 'the intentional new session must remain the only active owner');
+      await end.press('Enter');
       assert.deepEqual(errors, []);
       return;
     }

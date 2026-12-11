@@ -53,6 +53,15 @@ def test_cancelled_start_cannot_activate_mic_after_the_browser_promise_resolves(
     _run_lifecycle(scenario)
 
 
+@pytest.mark.parametrize("scenario", ["cancel_first_setup", "cancel_first_backoff", "cancel_first_restart"])
+def test_explicit_cancel_abandons_only_the_initial_microphone_connection(scenario):
+    _run_lifecycle(scenario)
+
+
+def test_ending_a_call_then_cancelling_another_preserves_the_partial_transcript():
+    _run_lifecycle("cancel_transcript")
+
+
 def test_stop_releases_mic_once_and_keeps_the_live_session_available():
     _run_lifecycle("normal_stop")
 

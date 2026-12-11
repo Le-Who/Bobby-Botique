@@ -511,6 +511,7 @@ let pendingModeFallbackMessage = '';
 let modeFallbackUsed = false;
 let liveSessionEstablished = false;
 let pendingRecordingStart = false;
+let micOwnsPendingSession = false;
 const transcriptDrafts = new Map();
 
 const MIC_BUTTON_PRESENTATION = {
@@ -946,6 +947,7 @@ function connectWS({ mode, reconnectAttempt = 0 } = {}) {
 
     switch (msg.type) {
       case 'connected':
+        micOwnsPendingSession = false;
         reconnectAttempt = 0;
         liveSessionEstablished = true;
         pendingModeFallback = null;
@@ -1253,17 +1255,20 @@ function startRecording() {
     return;
   }
 
+  micOwnsPendingSession = endBtn.disabled && (!ws || ws.readyState > WebSocket.OPEN);
   setMicState({ isConnecting: true });
   connectWS();
   setStatus('Подключаю микрофон…', '');
   vizWrap.classList.add('connecting');
 }
 
-function stopRecording({ preserveStatus = false } = {}) {
+function stopRecording({ preserveStatus = false, userCancel = false } = {}) {
   const cancelPendingStart = pendingRecordingStart && !recording;
   if (!recording && !cancelPendingStart && !activeMicCapture) {
     return;
   }
+  const abandonSession = userCancel && cancelPendingStart && micOwnsPendingSession;
+  micOwnsPendingSession = false;
   setMicState({ isRecording: false, isConnecting: false });
   vizWrap.classList.remove('recording');
   vizWrap.classList.remove('connecting');
@@ -1280,13 +1285,20 @@ function stopRecording({ preserveStatus = false } = {}) {
   audioCtx = null;
   micStream = null;
 
-  if (cancelPendingStart && ws && !liveSessionEstablished && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+  const socket = ws;
+  if (abandonSession) {
+    clearTimeout(reconnectTimer);
+    finalizeTranscriptDraft();
+    ws = null;
+    endBtn.disabled = true;
+  }
+  if (cancelPendingStart && socket && !liveSessionEstablished && socket.readyState <= WebSocket.OPEN) {
     plannedReconnect = false;
-    ws.close(1000, 'cancel-pending-start');
+    socket.close(1000, 'cancel-pending-start');
   }
 
   if (!preserveStatus) {
-    setStatus('Микрофон на паузе. Нажмите 🎙️ чтобы говорить.', '');
+    setStatus(abandonSession ? 'Подключение микрофона отменено.' : 'Микрофон на паузе. Нажмите 🎙️ чтобы говорить.', '');
   }
 }
 
@@ -1334,7 +1346,7 @@ micBtn.addEventListener('click', () => {
   if (!recording && !pendingRecordingStart) {
     startRecording();
   } else {
-    stopRecording();
+    stopRecording({ userCancel: true });
   }
 });
 
