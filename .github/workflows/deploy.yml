@@ -129,6 +129,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     env:
       DOCKER_BUILD_SUMMARY: "false"
       DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -209,14 +210,27 @@ jobs:
               throw new Error("Refusing to deploy a superseded CI commit");
             }
 
+      - name: Open SSH tunnel through IAP
+        id: iap
+        uses: ./.github/actions/open-iap-tunnel
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_VM_NAME: ${{ vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ vars.GCP_VM_ZONE }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          VPS_HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
+
       - name: Prepare secrets for SSH
         env:
           ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
         run: |
-          echo "ADMIN_SECRET_B64=$(echo -n "$ADMIN_SECRET" | base64 -w 0)" >> $GITHUB_ENV
+          encoded=$(printf '%s' "$ADMIN_SECRET" | base64 -w 0)
+          if [[ -n "$encoded" ]]; then printf '::add-mask::%s\n' "$encoded"; fi
+          printf 'ADMIN_SECRET_B64=%s\n' "$encoded" >> "$GITHUB_ENV"
 
-      - name: Deploy to DigitalOcean VPS
-        uses: appleboy/ssh-action@v1.0.3
+      - name: Deploy to VPS over IAP
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ env.REPO }}
@@ -316,9 +330,11 @@ jobs:
           OBSERVABILITY_BUNDLE_B64: ${{ env.OBSERVABILITY_BUNDLE_B64 }}
           REDIS_BUNDLE_B64: ${{ env.REDIS_BUNDLE_B64 }}
         with:
-          host: ${{ secrets.VPS_HOST }}
+          host: 127.0.0.1
+          port: ${{ steps.iap.outputs.port }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
           username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
+          key: ${{ secrets.IAP_SSH_KEY }}
           envs: GITHUB_TOKEN, REPO, REGISTRY, IMAGE_TAG, APP_ENV, LOG_FORMAT, LOG_CONTENT_MODE, OBSERVABILITY_BUNDLE_B64, REDIS_BUNDLE_B64, DEPENDENCY_ROLLBACK_ALLOWED, DEPENDENCY_BASE_SHA, ADMIN_ID, ADMIN_SECRET_B64, TELEGRAM_BOT_TOKEN, DATABASE_URL, WEBHOOK_URL, WEBHOOK_SECRET_TOKEN, WEBAPP_BASE_URL, TELEGRAPH_PUBLICATION_ENABLED, MINIAPP_SHORT_NAME, GAME_HUB_URL, GAME_HUB_DIRECT_LINK, GAME_HUB_MINIAPP_SHORT_NAME, PORT, ENABLE_WEB_SERVER, NATAL_REPORTS_ENABLED, NATAL_REPORT_TTL_DAYS, NATAL_GEOCODER_PROVIDER, NATAL_CITY_OVERRIDES_PATH, NATAL_SEND_RAW_BIRTH_DATA_TO_LLM, TELEGRAM_API_ID, TELEGRAM_API_HASH, GEMINI_API_KEYS, GEMINI_AVAILABLE_MODELS, DEFAULT_MODEL, QNA_MODEL, RESEARCH_MODEL, URL_SELECTION_MODEL, TAXONOMY_MODEL, VERTEX_AI_KEY, VERTEX_AI_PROJECT, VERTEX_AI_LOCATION, VERTEX_LIVE_ENABLED, VERTEX_LIVE_SERVICE_ACCOUNT_JSON, OPENCODE_API_KEYS, PRIMARY_PROVIDER, OPENCODE_AVAILABLE_MODELS, OPENCODE_DEFAULT_MODEL, OPENCODE_QNA_MODEL, OPENCODE_RESEARCH_MODEL, OPENCODE_VISION_MODEL, OPENCODE_INLINE_MODEL, OPENAI_API_KEYS, OPENAI_AVAILABLE_MODELS, OPENAI_DEFAULT_MODEL, OPENAI_QNA_MODEL, OPENAI_INLINE_MODEL, OPENROUTER_API_KEYS, USE_OPENROUTER, OPENROUTER_AVAILABLE_MODELS, OPENROUTER_DEFAULT_MODEL, OPENROUTER_QNA_MODEL, OPENROUTER_RESEARCH_MODEL, OPENROUTER_URL_SELECTION_MODEL, FREETHEAI_API_KEYS, FREETHEAI_AVAILABLE_MODELS, FREETHEAI_DEFAULT_MODEL, TAVILY_API_KEYS, JINA_API_KEY, WEATHER_API_KEY, EXCHANGE_RATE_API_KEY, DAILY_LIMITS, MAX_CONCURRENT_HEAVY_REQUESTS, MAX_CONCURRENT_HEAVY_CALLBACKS, MAX_CONCURRENT_ULTRA_HEAVY_REQUESTS, LRU_STATE_CACHE_SIZE, DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE, AGENTIC_MODEL, AGENTIC_MAX_TOKENS, AGENTIC_TIMEOUT_SECONDS, AGENTIC_MAX_ITERATIONS, AGENTIC_MAX_PAGES, AGENTIC_PAGE_CONTENT_LIMIT, ADAPTIVE_THINKING_ENABLED, INLINE_THINKING_LEVEL, IMAGE_MODELS, DEFAULT_IMAGE_MODEL, POLLINATIONS_API_KEY, IMAGE_GEN_DAILY_LIMIT, IMAGE_GEN_RPD_PER_KEY, IMAGE_GEN_TIMEOUT, IMAGE_GEN_MAX_RETRIES, GEMINI_TTS_RPM_PER_KEY, ELEVENLABS_API_KEYS, ELEVENLABS_VOICE_ID, ELEVENLABS_MODEL
           script: |
             set -e
@@ -721,3 +737,10 @@ jobs:
               sh -c 'LAST_CLEANUP=0; while true; do chmod -R g+rX /var/lib/telegram-bot-api/ 2>/dev/null; NOW=$(date +%s); if [ $((NOW - LAST_CLEANUP)) -ge 86400 ]; then echo "[cleanup] Deleting files older than 7 days..."; find /var/lib/telegram-bot-api -type f -mtime +7 -delete 2>/dev/null; LAST_CLEANUP=$NOW; echo "[cleanup] Done."; fi; sleep 60; done'
 
             docker image prune -f
+
+      - name: Close SSH tunnel
+        if: always() && steps.iap.outputs.pid != ''
+        shell: bash
+        env:
+          TUNNEL_PID: ${{ steps.iap.outputs.pid }}
+        run: kill "$TUNNEL_PID" 2>/dev/null || true
