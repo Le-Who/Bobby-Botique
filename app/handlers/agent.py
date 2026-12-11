@@ -43,6 +43,7 @@ from app.handlers.ai_search import (  # noqa: F401
 )
 from app.handlers.chat_audience import shared_audience, shared_reply_parts, state_for_turn
 from app.repos.chats import get_photo_append_origin, get_user_chat
+from app.repos.research_input import get_direct_research_input
 from app.response_delivery.renderer import TelegramFloodWait
 from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
 from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
@@ -118,10 +119,13 @@ async def process_long_request(
             and getattr(effective_msg, "forward_origin", ...) is None
             and shared_audience(effective_msg, user_id) is None
         ):
-            chat_state = await get_user_chat(user_id, direct_research=True)
-            if chat_state is None:
+            research_input = await get_direct_research_input(user_id)
+            if research_input is None:
                 await _cancel_research(placeholder_message)
                 return
+            async with ultra_heavy_semaphore:
+                await _handle_research_agent(placeholder_message, user_id, text[2:].strip(), research_input)
+            return
         else:
             chat_state = await get_user_chat(user_id)
 

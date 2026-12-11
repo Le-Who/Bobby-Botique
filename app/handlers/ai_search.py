@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import asyncpg
@@ -30,7 +31,8 @@ from app.metrics import metrics_collector, track_metrics
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.providers.base import is_opencode_model
 from app.repos.chat_turns import append_research_turn
-from app.repos.chats import DirectResearchState, ensure_chat_generation, get_user_chat, update_user_chat
+from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
+from app.repos.research_input import DirectResearchInput
 from app.response_delivery.outcomes import TelegramResponseOutcome
 from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 from app.runtime_settings.provider_routing import chat_model, quick_search_models
@@ -262,7 +264,7 @@ async def _handle_research_agent(
     placeholder_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | DirectResearchInput,
     model_override: str | None = None,
     search_query: str | None = None,
     *,
@@ -272,8 +274,14 @@ async def _handle_research_agent(
     """Hold one exact-generation lease through research, delivery, and CAS."""
     from app.repos.memory_consent import private_data_lease
 
-    known_epoch = None if getattr(chat_state, "_has_persisted_chat", True) is False else int(chat_state.memory_epoch)
-    if isinstance(chat_state, DirectResearchState) and known_epoch is None:
+    known_epoch = (
+        chat_state.observed_epoch
+        if isinstance(chat_state, DirectResearchInput)
+        else None
+        if getattr(chat_state, "_has_persisted_chat", True) is False
+        else int(chat_state.memory_epoch)
+    )
+    if isinstance(chat_state, DirectResearchInput) and known_epoch is None:
         expected_epoch = (
             await ensure_chat_generation(user_id, expected_epoch=None, first_owner=chat_state.first_owner)
             if chat_state.first_owner is not None
@@ -284,8 +292,12 @@ async def _handle_research_agent(
     if expected_epoch is None:
         await _cancel_research(placeholder_message)
         return
-    chat_state.memory_epoch = expected_epoch
-    chat_state._has_persisted_chat = True
+    if isinstance(chat_state, DirectResearchInput):
+        if chat_state.observed_epoch is None:
+            chat_state = replace(chat_state, observed_epoch=expected_epoch)
+    else:
+        chat_state.memory_epoch = expected_epoch
+        chat_state._has_persisted_chat = True
 
     wants_ltm = bool(getattr(chat_state, "ltm_enabled", False))
     if wants_ltm:
@@ -337,7 +349,7 @@ async def _handle_research_agent_leased_impl(
     placeholder_message: Message,
     user_id: int,
     user_message: str,
-    chat_state: ChatState,
+    chat_state: ChatState | DirectResearchInput,
     model_override: str | None = None,
     search_query: str | None = None,
     *,
@@ -347,6 +359,7 @@ async def _handle_research_agent_leased_impl(
     voice_delivery_bot: Bot | None = None,
 ):
     actual_search_query = search_query if search_query else user_message
+    history = chat_state.recent if isinstance(chat_state, DirectResearchInput) else chat_state.history
 
     await _retire_placeholder_notice(placeholder_message)
     await metrics_collector.record_search_query()
@@ -484,7 +497,7 @@ async def _handle_research_agent_leased_impl(
                         on_status=on_status,
                         user_id=trace_user_id,
                         chat_id=trace_chat_id,
-                        history=chat_state.history if chat_state.history else None,
+                        history=history or None,
                         thinking_level=chat_state.thinking_level,
                     )
                     final_answer = result.answer
@@ -610,7 +623,7 @@ async def _handle_research_agent_leased_impl(
             except Exception as tts_err:
                 logging.debug("Auto TTS for research skipped: %s", tts_err)
 
-        if isinstance(chat_state, DirectResearchState):
+        if isinstance(chat_state, DirectResearchInput):
             try:
                 saved = await append_research_turn(
                     user_id,

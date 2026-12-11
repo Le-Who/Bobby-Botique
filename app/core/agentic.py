@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from google.genai import types
 
 from app.config import settings
-from app.core.research_budget import BudgetExhausted, ResearchBudget
+from app.core.research_budget import RESEARCH_HISTORY_WINDOW, BudgetExhausted, ResearchBudget
 from app.observability.events import emit, record_exception
 from app.observability.workload_events import start_workload_attempt
 from app.prompt_registry import get_registry, render_prompt_text
@@ -690,7 +690,7 @@ class AgenticSearch:
 
         try:
             if history:
-                for entry in history[-10:]:
+                for entry in history[-RESEARCH_HISTORY_WINDOW:]:
                     role = entry.get("role", "user")
                     parts_data = entry.get("parts", [])
                     text_parts = []

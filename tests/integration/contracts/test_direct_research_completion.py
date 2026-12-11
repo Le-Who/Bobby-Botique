@@ -15,6 +15,7 @@ from app.middleware import debounce, dedup
 from app.repos import chats
 from app.repos.chat_reset import reset_active_topic
 from app.repos.chat_turns import save_chat_turn
+from app.repos.research_input import DirectResearchInput, get_direct_research_input
 from app.runtime_settings import lifecycle
 from app.runtime_settings.store import SettingsSnapshot
 from tests.integration.contracts.test_first_text_search_state import message
@@ -181,13 +182,13 @@ async def test_origin_distinguishes_missing_and_physical_legacy(db_conn, owner_p
         await db_conn.execute("INSERT INTO chats(user_id,token_count) VALUES($1,NULL)", UID)
         stamp = 0 if change == "legacy-zero" else 912
         await db_conn.execute("UPDATE chats SET memory_epoch=$2 WHERE user_id=$1", UID, stamp)
-    chat = await chats.get_user_chat(UID, direct_research=True)
-    assert isinstance(chat, chats.DirectResearchState) and chat._history_owner_id == UID
+    chat = await get_direct_research_input(UID)
+    assert isinstance(chat, DirectResearchInput) and chat.owner_id == UID and not isinstance(chat, chats.ChatState)
     if change.startswith("legacy"):
-        assert chat._has_persisted_chat and chat._legacy_chat_origin and chat.first_owner is None
-        assert chat.memory_epoch == stamp and chat.history == []
+        assert chat.observed_epoch is not None and chat._legacy_chat_origin and chat.first_owner is None
+        assert chat.observed_epoch == stamp and chat.recent == []
         return
-    assert not chat._has_persisted_chat and chat.first_owner is not None
+    assert chat.observed_epoch is None and chat.first_owner is not None
     if change == "competing-first":
         assert await chats.ensure_chat_generation(UID, expected_epoch=None) is not None
     elif change == "replaced-user":
@@ -209,11 +210,11 @@ async def test_legacy_hidden_tail_is_pinned_without_sending_its_body(db_conn, ow
     await db_conn.execute(
         "INSERT INTO active_chat_messages(id,user_id,role,content) VALUES(0,$1,'model','hidden')", UID
     )
-    chat = await chats.get_user_chat(UID, direct_research=True)
-    assert chat.history == [] and chat._history_tail_id == 0
+    chat = await get_direct_research_input(UID)
+    assert chat.recent == [] and chat._history_tail_id == 0
     if reset:
         assert await reset_active_topic(UID, research="keep")
-    assert await append_research_turn(UID, chat, expected_epoch=chat.memory_epoch, question=QUERY, answer=ANSWER) == (
+    assert await append_research_turn(UID, chat, expected_epoch=chat.observed_epoch, question=QUERY, answer=ANSWER) == (
         "stale" if reset else "saved"
     )
     current = await chats.get_user_chat(UID)

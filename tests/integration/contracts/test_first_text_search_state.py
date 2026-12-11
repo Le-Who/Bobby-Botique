@@ -11,7 +11,7 @@ from app import state
 from app.handlers import callbacks, messages
 from app.handlers.retry_requests import current_request
 from app.middleware import debounce, dedup
-from app.repos import chats
+from app.repos import chats, research_input
 from app.response_delivery.delivery import TelegramResponseDelivery
 from app.runtime_settings import lifecycle, store
 from tests.integration.contracts.test_group_regular_context import Wire
@@ -92,7 +92,7 @@ async def search_surface(monkeypatch):
 
     async def observe(sql, *args, **kwargs):
         result = await original_query(sql, *args, **kwargs)
-        if sql in {chats._CHAT_HISTORY_READ, chats._DIRECT_RESEARCH_READ, chats._CHAT_METADATA_READ}:
+        if sql in {chats._CHAT_HISTORY_READ, research_input._RESEARCH_INPUT, chats._CHAT_METADATA_READ}:
             reads.append(
                 (
                     sql != chats._CHAT_METADATA_READ,
@@ -111,6 +111,7 @@ async def search_surface(monkeypatch):
                 lambda: delivery,
             )
             patch.setattr(chats, "db_query", observe)
+            patch.setattr(research_input, "db_query", observe)
             patch.setattr(debounce, "_DEFAULT_WINDOW_S", 0)
             route_store = store.RuntimeSettingsStore()
             frozen = await route_store.update_values(
@@ -337,8 +338,11 @@ async def test_dispatcher_keeps_full_state_for_other_origins(origin, route, db_c
         ):
 
             async def stop(*args, _name=key, **kwargs):
-                chat = next(value for value in args if isinstance(value, chats.ChatState))
-                reached.append((_name, chat.history, isinstance(chat, chats.DirectResearchState)))
+                chat = next(
+                    value for value in args if isinstance(value, (chats.ChatState, research_input.DirectResearchInput))
+                )
+                scoped = isinstance(chat, research_input.DirectResearchInput)
+                reached.append((_name, chat.recent if scoped else chat.history, scoped))
 
             monkeypatch.setattr(agent, handler, stop)
         await agent.process_long_request(

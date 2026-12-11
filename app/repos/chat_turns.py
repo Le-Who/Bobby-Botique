@@ -4,7 +4,8 @@ from typing import Literal
 from uuid import uuid4
 
 from app.database import ChatState, clear_user_context, db_manager, reconnect_database, set_user_context
-from app.repos.chats import DirectResearchState, PhotoAppendOrigin, SharedTurnState, _extract_message_content
+from app.repos.chats import PhotoAppendOrigin, SharedTurnState, _extract_message_content
+from app.repos.research_input import DirectResearchInput
 from app.repos.users import is_admin
 from app.utils.logging_config import timed_operation
 
@@ -112,9 +113,9 @@ class _ResearchChanged(Exception):
 
 @timed_operation("append_research_turn")
 async def append_research_turn(
-    user_id: int, chat: DirectResearchState, *, expected_epoch: int, question: str, answer: str
+    user_id: int, chat: DirectResearchInput, *, expected_epoch: int, question: str, answer: str
 ) -> TurnWrite:
-    if chat._history_owner_id != user_id or expected_epoch != chat.memory_epoch:
+    if chat.owner_id != user_id or expected_epoch != chat.observed_epoch:
         return "stale"
     try:
         receipt, _ = await _write_turn(
@@ -127,12 +128,12 @@ async def append_research_turn(
 
 async def _write_turn(
     user_id: int,
-    chat: ChatState | PhotoAppendOrigin,
+    chat: ChatState | PhotoAppendOrigin | DirectResearchInput,
     expected_epoch: int,
     roles: list[str],
     contents: list[str],
     *,
-    research: DirectResearchState | None = None,
+    research: DirectResearchInput | None = None,
     complete: bool = False,
     n: int = 0,
     end: int = 0,
@@ -152,7 +153,7 @@ async def _write_turn(
                FOR UPDATE""",
             user_id,
             expected_epoch,
-            research.observed_branch if research is not None else chat.branch_id,
+            chat.branch_id,
             research is None and chat._legacy_chat_origin,
         )
         if owner is None or not await conn.fetchval(
