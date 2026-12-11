@@ -543,8 +543,10 @@ def set_document_mode(user_id: int, enabled: bool, document_id: int | None = Non
     _schedule_persist(state)
 
 
-def clear_document_state(user_id: int):
+def clear_document_state(user_id: int, *, if_current: UserState | None = None):
     """Clear document state and persist."""
+    if if_current is not None and USER_STATES._live_states.get(user_id) is not if_current:
+        return
     state = get_user_state(user_id)
     state.document_mode = False
     state.selected_document_id = None

@@ -612,8 +612,11 @@ after a successful completed `CI` run for a push to this repository's `vps_testa
 branch. Before checkout, and again before preparing SSH secrets, it verifies that
 `workflow_run.head_sha` is still the current branch tip. PR runs, foreign source
 repositories and reruns of superseded commits cannot authorize deployment. It
-builds that exact SHA-tagged image in GHCR and then SSH-deploys the application
-containers.
+builds that exact SHA-tagged image in GHCR and deploys it over SSH through a
+Google Cloud IAP tunnel. Deploy and Natal Smoke use the repository variables
+`GCP_WIF_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`, `GCP_VM_ZONE`,
+and `GCP_VM_NAME`. Configure `VPS_USER`, `IAP_SSH_KEY`, and the trusted SSH host
+fingerprint `VPS_HOST_FINGERPRINT` in Actions secrets.
 
 `CI` requires lint/format and documentation checks, Mypy, unit/E2E tests, isolated
 PostgreSQL/Redis migration and integration tests, Chromium regressions, and a

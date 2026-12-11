@@ -1,5 +1,7 @@
 """Tests for app.handlers.ai_document — document question handling."""
 
+import asyncio
+import gc
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -199,13 +201,15 @@ async def test_message_document_content_is_only_fetched_inside_current_lease(mon
     )
     monkeypatch.setattr("app.providers.request_factory.generation_request_from_history", request)
     monkeypatch.setattr("app.response_delivery.delivery.get_telegram_response_delivery", lambda: delivery)
+    selection = SimpleNamespace(selected_document_id=7)
+    monkeypatch.setattr("app.state.get_user_state", {123: selection}.__getitem__)
     monkeypatch.setattr("app.state.clear_document_state", cleared)
     await handle_document_question(update, SimpleNamespace(), 7)
 
     assert body_reads == ([(7, 123, True)] if case in {"ready", "emptied-after-check"} else [])
     if case == "no-row":
         availability.assert_not_awaited()
-        cleared.assert_called_once_with(123)
+        cleared.assert_called_once_with(123, if_current=selection)
     else:
         availability.assert_awaited_once_with(7, 123)
         cleared.assert_not_called()
@@ -573,3 +577,56 @@ async def test_document_question_exception():
     placeholder.reply_text.assert_awaited()
     text = placeholder.reply_text.call_args[0][0]
     assert "ошибка" in text.lower()
+
+
+@pytest.mark.parametrize("changed_at", ["lookup", "reply", "cancel", "evicted", "retired", "purged"])
+async def test_missing_document_finishes_only_its_current_selection(monkeypatch, changed_at):
+    from app import state
+    from app.handlers.msg_document import handle_document_question
+    from app.i18n import t
+
+    uid = 123
+    writes = []
+    monkeypatch.setattr(state, "USER_STATES", state._UserStateStore(1))
+    monkeypatch.setattr(state, "_schedule_persist", lambda s: writes.append((s.document_mode, s.selected_document_id)))
+    state.set_document_mode(uid, True, 7)
+    message = make_placeholder()
+    message.text = "Which document?"
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=uid), message=message)
+
+    async def missing(doc, owner, *, raise_on_error):
+        assert (doc, owner, raise_on_error) == (7, uid, True)
+        if changed_at == "lookup":
+            state.set_document_mode(uid, True, 8)
+        if changed_at == "evicted":
+            state.get_user_state(0)
+            assert uid not in state.USER_STATES._states
+            gc.collect()
+
+    async def reply(text, *, reply_markup):
+        assert text == t("doc.not_found")
+        assert reply_markup.inline_keyboard[0][0].callback_data == "open_documents"
+        if changed_at in {"retired", "purged"}:
+            state.purge_user_runtime_state(uid)
+        if changed_at == "purged":
+            state.get_user_state(0)
+        if changed_at in {"reply", "retired"}:
+            state.set_document_mode(uid, True, 8)
+        if changed_at == "cancel":
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("app.documents.repository.get_document_by_id", missing)
+    message.reply_text.side_effect = reply
+    if changed_at == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await handle_document_question(update, SimpleNamespace(), 7)
+    else:
+        await handle_document_question(update, SimpleNamespace(), 7)
+    message.reply_text.assert_awaited_once()
+    if changed_at == "purged":
+        assert list(state.USER_STATES._states) == [0] and uid not in state.USER_STATES
+        assert writes == [(True, 7)]
+        return
+    final = (False, None) if changed_at == "evicted" else (True, 7 if changed_at == "cancel" else 8)
+    assert writes == ([(True, 7)] if changed_at == "cancel" else [(True, 7), final])
+    assert (state.is_in_document_mode(uid), state.get_selected_document_id(uid)) == final

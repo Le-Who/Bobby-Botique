@@ -7,17 +7,38 @@ on:
 
 jobs:
   smoke-test:
+    if: github.ref == 'refs/heads/vps_testai'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Open SSH tunnel through IAP
+        id: iap
+        uses: ./.github/actions/open-iap-tunnel
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_VM_NAME: ${{ vars.GCP_VM_NAME }}
+          GCP_VM_ZONE: ${{ vars.GCP_VM_ZONE }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          VPS_HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
+
       - name: Run Natal Smoke Test on VPS
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
         env:
           NATAL_REPORTS_ENABLED: ${{ secrets.NATAL_REPORTS_ENABLED || 'false' }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         with:
-          host: ${{ secrets.VPS_HOST }}
+          host: 127.0.0.1
+          port: ${{ steps.iap.outputs.port }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
           username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
+          key: ${{ secrets.IAP_SSH_KEY }}
           envs: NATAL_REPORTS_ENABLED, WEBHOOK_URL
           script: |
             set -e
@@ -36,3 +57,10 @@ jobs:
             else
               echo "Natal reports disabled, skipping smoke test."
             fi
+
+      - name: Close SSH tunnel
+        if: always() && steps.iap.outputs.pid != ''
+        shell: bash
+        env:
+          TUNNEL_PID: ${{ steps.iap.outputs.pid }}
+        run: kill "$TUNNEL_PID" 2>/dev/null || true

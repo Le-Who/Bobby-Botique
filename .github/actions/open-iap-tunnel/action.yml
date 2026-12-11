@@ -1,0 +1,50 @@
+name: Open SSH tunnel through Google Cloud IAP
+description: Authenticate the workflow and forward SSH to the deployment VM on runner loopback.
+outputs:
+  port:
+    description: Local SSH tunnel port
+    value: ${{ steps.tunnel.outputs.port }}
+  pid:
+    description: PID of the live tunnel process
+    value: ${{ steps.tunnel.outputs.pid }}
+runs:
+  using: composite
+  steps:
+    - name: Authenticate to Google Cloud
+      id: auth
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+      with:
+        workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+        service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        project_id: ${{ env.GCP_PROJECT_ID }}
+        token_format: access_token
+        create_credentials_file: false
+        export_environment_variables: false
+
+    - name: Forward SSH to the runner
+      id: tunnel
+      shell: bash
+      env:
+        CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+      run: |
+        set -euo pipefail
+        : "${CLOUDSDK_AUTH_ACCESS_TOKEN:?missing Google Cloud access token}"
+        [[ "$VPS_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+        port=22022
+        log=$(mktemp "$RUNNER_TEMP/iap-ssh.XXXXXX")
+        gcloud compute start-iap-tunnel "$GCP_VM_NAME" 22 \
+          --project="$GCP_PROJECT_ID" --zone="$GCP_VM_ZONE" \
+          --local-host-port="127.0.0.1:$port" --quiet >"$log" 2>&1 </dev/null &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true' EXIT
+        for attempt in {1..30}; do
+          kill -0 "$pid" 2>/dev/null || break
+          if grep -Fq "pid=$pid," <<< "$(ss -H -ltnp "sport = :$port")"; then
+            printf 'port=%s\npid=%s\n' "$port" "$pid" >> "$GITHUB_OUTPUT"
+            trap - EXIT
+            exit 0
+          fi
+          sleep 2
+        done
+        tail -n 8 "$log" >&2
+        exit 1

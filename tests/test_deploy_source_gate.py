@@ -212,7 +212,7 @@ def test_deploy_guards_run_before_candidate_checkout_and_production_secrets() ->
     deploy_steps = jobs["build-and-deploy"]["steps"]
     recheck = _guard(deploy_steps, GUARDS[1][1])
     prepare = next(step for step in deploy_steps if step.get("name") == "Prepare secrets for SSH")
-    deploy = next(step for step in deploy_steps if step.get("name") == "Deploy to DigitalOcean VPS")
+    deploy = next(step for step in deploy_steps if step.get("name") == "Deploy to VPS over IAP")
     assert deploy_steps.index(recheck) < deploy_steps.index(prepare) < deploy_steps.index(deploy)
     for job_name, step_name in GUARDS:
         job = jobs[job_name]

@@ -87,8 +87,10 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
     if user is None or message is None:
         return
     from app.handlers.ai_document import _reply_once
+    from app.state import clear_document_state, get_user_state
 
     user_id = user.id
+    selection = get_user_state(user_id)
     user_message = message.text
 
     try:
@@ -102,9 +104,8 @@ async def handle_document_question(update: Update, context: ContextTypes.DEFAULT
             return
         if document is None:
             await _reply_once(message, t("doc.not_found"), reply_markup=_open_documents_keyboard())
-            from app.state import clear_document_state
-
-            clear_document_state(user_id)
+            if selection.selected_document_id == document_id:
+                clear_document_state(user_id, if_current=selection)
             return
         if not await has_document_content(document_id, user_id):
             await _reply_once(message, t("doc.content_unavailable"), reply_markup=_open_documents_keyboard())
