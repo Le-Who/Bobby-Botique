@@ -588,6 +588,7 @@ let isDirty = false;
 const settingsEdits = new Map();
 let settingsSaves = 0;
 let settingsLoadGeneration = 0;
+let settingsUnavailable = false;
 let isSavingSettings = false;
 let availableModels = [];
 let groupedModels = [];
@@ -1150,13 +1151,12 @@ function renderSettings(d, r, v) {
   settingsData.effective_reasoning = d.effective_reasoning || null;
   availableModels = d.available_models || [];
   groupedModels = d.grouped_models || [];
-  roleDataCache = r.roles || [];
   
   buildModelSheet();
   document.getElementById('val-model').textContent = `${modelDisplayName(settingsData.model)}${settingsData.model_editable ? ' ❭' : ' · Администратор'}`;
   document.getElementById('setting-model').setAttribute('aria-disabled', String(!settingsData.model_editable));
   
-  renderRoles(settingsData.system_prompt);
+  if (r) { roleDataCache = r.roles || []; renderRoles(settingsData.system_prompt); }
   
   const prev = settingsData.system_prompt || 'Стандартная';
   document.getElementById('val-prompt-preview').textContent = prev.length > 20 ? prev.substring(0, 20)+'...' : prev;
@@ -1170,6 +1170,10 @@ function renderSettings(d, r, v) {
   syncTempControls(settingsData.temperature);
   syncTtsTempControls(settingsData.tts_temperature);
   
+  if (v) renderVoices(v);
+}
+
+function renderVoices(v) {
   const voices = v.voices || [];
   if (!voices.some(voice => voice.id === settingsData.voice_id)) settingsData.voice_id = null;
   const activeVoice = settingsData.voice_id || v.default_voice;
@@ -1198,10 +1202,65 @@ function renderSettings(d, r, v) {
   });
 }
 
+// A missing catalog is different from a confirmed empty one: do not reset a saved voice.
+function renderSettingsCatalog(kind, data, retry) {
+  const roles = kind === 'roles';
+  const list = document.getElementById(roles ? 's-roles-wrap' : 'settings-voices-list');
+  if (roles) {
+    roleDataCache = data?.roles || [];
+    renderRoles(settingsData.system_prompt);
+  } else if (data) renderVoices(data);
+  else list.replaceChildren();
+  if (data) return;
+  const name = roles ? 'ролей' : 'голосов';
+  const status = document.createElement(data === null ? 'button' : 'span');
+  status.className = 'chip';
+  if (data === null) {
+    status.type = 'button';
+    status.textContent = 'Повторить загрузку ' + name;
+    status.addEventListener('click', () => retry(status));
+  } else {
+    status.setAttribute('role', 'status');
+    status.textContent = 'Загрузка ' + name + '…';
+  }
+  list.appendChild(status);
+}
+
 async function loadSettings(useCache = true) {
   const generation = ++settingsLoadGeneration;
   const savesAtStart = settingsSaves;
-  let serverSettled = false;
+  let coreSettled = false, confirmed = null, savesAtDisplay;
+  const catalogs = {};
+  const current = () => generation === settingsLoadGeneration;
+  function storeComplete() {
+    // A newer acknowledged write is not part of this snapshot.
+    if (!confirmed || !catalogs.roles || !catalogs.voices || savesAtDisplay !== settingsSaves) return;
+    try { tg.CloudStorage?.setItem('gemaibot_settings_cache',
+      JSON.stringify({d:confirmed, r:catalogs.roles, v:catalogs.voices})); } catch {}
+  }
+  function paint(kind) {
+    renderSettingsCatalog(kind, catalogs[kind], button => readCatalog(kind, button));
+  }
+  async function readCatalog(kind, button) {
+    if (!current() || button?.getAttribute('aria-disabled') === 'true') return;
+    if (button) {
+      button.setAttribute('aria-disabled', 'true');
+      button.setAttribute('aria-busy', 'true');
+    }
+    let data;
+    try {
+      data = await api('/' + kind);
+      if (!Array.isArray(data?.[kind])) data = null;
+    } catch { data = null; }
+    if (!current()) return;
+    catalogs[kind] = data;
+    if (!confirmed) return;
+    const hadFocus = button && document.activeElement === button;
+    const list = button?.parentElement;
+    paint(kind);
+    if (hadFocus) list.querySelector(data ? 'button, [tabindex="0"]' : 'button')?.focus({preventScroll:true});
+    storeComplete();
+  }
   function display(d, r, v, authoritative) {
     const values = {...d.settings}, accepted = {...d.settings};
     for (const [key, edit] of settingsEdits) {
@@ -1218,23 +1277,35 @@ async function loadSettings(useCache = true) {
     updateMainButton();
     return {...d, settings: accepted};
   }
-  try {
-    if (useCache && tg.CloudStorage) {
+  if (useCache && tg.CloudStorage) {
+    try {
       tg.CloudStorage.getItem('gemaibot_settings_cache', (err, val) => {
-        if (generation !== settingsLoadGeneration || serverSettled || err || !val) return;
+        if (!current() || coreSettled || settingsUnavailable || err || !val) return;
         try {
           const {d, r, v} = JSON.parse(val);
           display({...d, thinking_editable:false, effective_reasoning:{source:'loading'}}, r, v, false);
-        } catch(e) {}
+        } catch {}
       });
-    }
-
-    const [d, r, v] = await Promise.all([ api('/settings'), api('/roles'), api('/voices') ]);
-    if (generation !== settingsLoadGeneration) return;
-    serverSettled = true;
-    const accepted = display(d, r, v, true);
-    if (tg.CloudStorage) tg.CloudStorage.setItem('gemaibot_settings_cache', JSON.stringify({d:accepted, r, v}));
-  } catch(e) { showToast('Ошибка загрузки настроек'); }
+    } catch {}
+  }
+  const core = api('/settings');
+  const extras = [readCatalog('roles'), readCatalog('voices')];
+  try {
+    const d = await core;
+    if (!current()) return;
+    coreSettled = true;
+    settingsUnavailable = false;
+    confirmed = display(d, null, null, true);
+    savesAtDisplay = settingsSaves;
+    paint('roles'); paint('voices');
+    storeComplete();
+  } catch {
+    if (!current()) return;
+    coreSettled = settingsUnavailable = true;
+    updateMainButton();
+    showToast('Ошибка загрузки настроек');
+  }
+  await Promise.all(extras);
 }
 
 function renderRoles(activePrompt) {
@@ -1263,7 +1334,7 @@ function markDirty(key, value) {
 
 function updateMainButton() {
   isDirty = Array.from(settingsEdits.values()).some(edit => !edit.savedAt);
-  if (settingsData && stack[stack.length - 1] === 'page-settings' && isDirty) {
+  if (settingsData && !settingsUnavailable && stack[stack.length - 1] === 'page-settings' && isDirty) {
     tg.MainButton.setText('СОХРАНИТЬ НАСТРОЙКИ');
     tg.MainButton.onClick(saveSettings);
     tg.MainButton.show();
@@ -1282,7 +1353,7 @@ function settingsDraft() {
 }
 
 async function saveSettings() {
-  if (!settingsData || !isDirty || isSavingSettings) return;
+  if (!settingsData || settingsUnavailable || !isDirty || isSavingSettings) return;
   chatTemperature.commit(); audioTemperature.commit();
   const pending = settingsDraft();
   if (!pending.size) return;
@@ -1596,7 +1667,7 @@ function switchTab(tab) {
   document.getElementById('tab-' + tab).classList.add('active');
   
   if (tab === 'memories') refreshMemoryPaging();
-  if (tab === 'settings' && !settingsData) loadSettings();
+  if (tab === 'settings' && (!settingsData || settingsUnavailable)) loadSettings();
   updateMainButton();
 }
 

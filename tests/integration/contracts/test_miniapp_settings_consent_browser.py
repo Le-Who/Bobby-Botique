@@ -202,3 +202,35 @@ async def test_admin_managed_model_receipt_matches_persisted_state(
         ((body, receipt, state),) = followup
         assert body == {"ltm_enabled": False} and receipt == {"ok": True}
         assert state[:3] == (model, True, False) and state[3] > epoch and state[4] == 17
+
+
+@pytest.mark.parametrize("endpoint", ["voices", "roles", "settings"])
+async def test_partial_settings_load_preserves_only_the_explicit_draft(db_conn, unused_tcp_port, monkeypatch, endpoint):
+    """Delay/lose one real HTTP response, then retry from the UI and verify the independently committed row."""
+    root = Path(__file__).resolve().parents[3]
+    user = 469284
+    await db_conn.execute("INSERT INTO users(user_id,is_authorized) VALUES($1,1)", user)
+    await db_conn.execute(
+        """INSERT INTO chats(user_id,model,system_prompt,temperature,voice_id,token_count)
+           VALUES($1,'gemini-2.5-flash','original prompt',1.35,'Kore',17)""",
+        user,
+    )
+    await db_conn.execute("INSERT INTO user_roles(user_id,title,prompt) VALUES($1,'Моя роль','Мой промпт')", user)
+    monkeypatch.setattr(db_manager, "_user_auth_cache", {})
+    app = Quart(__name__, template_folder=str(root / "app/templates"), static_folder=str(root / "app/static"))
+    app.register_blueprint(web_miniapp.miniapp_blueprint, url_prefix="/webapp")
+    patches = []
+
+    @app.after_request
+    async def record(response):
+        if request.path == "/webapp/api/settings" and request.method == "PATCH":
+            patches.append((await request.get_json(), response.status_code))
+        return response
+
+    await _run_browser(app, root, unused_tcp_port, user, partial=endpoint)
+    assert patches == [({"temperature": 1.15}, 200)]
+    assert tuple(
+        await db_conn.fetchrow(
+            "SELECT temperature,voice_id,system_prompt,token_count FROM chats WHERE user_id=$1", user
+        )
+    ) == (1.15, "Kore", "original prompt", 17)

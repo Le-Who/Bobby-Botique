@@ -261,7 +261,8 @@ const assert=require('node:assert/strict');
 const rendered=[];let release;
 const pendingSettings=new Promise(resolve=>release=resolve);
 const tg={CloudStorage:{getItem:(key,cb)=>cb(null,JSON.stringify({d:{settings:{thinking_level:'high'}},r:{},v:{}})),setItem:()=>{}}};
-const api=path=>path==='/settings'?pendingSettings:Promise.resolve({});
+const api=path=>path==='/settings'?pendingSettings:Promise.resolve({[path.slice(1)]:[]});
+const renderSettingsCatalog=(kind,data)=>assert.deepEqual(data[kind],[]);
 const document={getElementById:()=>({value:settingsData.system_prompt||'',checked:false})};
 const renderSettings=d=>{
  settingsData={...d.settings,thinking_editable:d.thinking_editable!==false,model_editable:d.model_editable!==false};
