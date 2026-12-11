@@ -50,6 +50,19 @@ def _run_page(page_name: str, scenario: str, *, probe="miniapp_reader_probe.cjs"
         )
         toc = extract_toc(markdown)
         body_html = markdown_to_reader_html(markdown, toc)
+    if scenario == "toc_duplicates":
+        filler = "\n\n".join(f"Строка маршрута {n}." for n in range(22))
+        markdown = "\n\n".join(
+            f"## {title}\n\n{marker}\n\n{filler}"
+            for title, marker in [
+                ("Карта", "Введение."),
+                ("Порт", "Северная стоянка."),
+                ("Порт", "Южная стоянка."),
+                ("Порт-1", "Запасная стоянка."),
+            ]
+        )
+        toc = extract_toc(markdown)
+        body_html = markdown_to_reader_html(markdown, toc)
     html = template.render(
         body_html=body_html,
         toc=toc,
@@ -134,6 +147,7 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
         "tts_navigate",
         "tts_close",
         "toc",
+        "toc_duplicates",
         "clipboard_error",
         "bionic_text",
         "bionic_selection",

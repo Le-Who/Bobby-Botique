@@ -315,6 +315,26 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       assert.equal(await page.locator('#md-body a').count(), 1);
       assert.equal(await page.locator('#md-body a').getAttribute('href'), 'https://example.test/read?a=1&b=2');
       assert.ok((await page.locator('#md-body').textContent()).includes('Unsafe'));
+    } else if (payload.scenario === 'toc_duplicates') {
+      const links = page.locator('#toc-list a');
+      assert.deepEqual(await links.allTextContents(), ['Карта', 'Порт', 'Порт', 'Порт-1']);
+      for (const [index, marker] of [[2, 'Южная стоянка.'], [3, 'Запасная стоянка.']]) {
+        await page.locator('#toc-fab').click();
+        const copied = await links.nth(index).evaluate(a => a.href);
+        await page.evaluate(() => {
+          window.tocScrollDone = false;
+          document.addEventListener('scrollend', () => { window.tocScrollDone = true; }, { once: true });
+        });
+        await links.nth(index).click();
+        await page.waitForFunction(() => window.tocScrollDone);
+        const visible = await page.locator('#md-body h2').evaluateAll(headings =>
+          headings.find(h => Math.abs(h.getBoundingClientRect().top - 64) <= 2)?.nextElementSibling?.textContent);
+        assert.equal(visible, marker, 'TOC activation must show the selected section after scrolling settles');
+        const fresh = await context.newPage();
+        await fresh.goto(copied);
+        assert.equal(await fresh.locator(':target + p').textContent(), marker, 'copied link opened the wrong section');
+        await fresh.close();
+      }
     } else if (payload.scenario === 'toc') {
       assert.deepEqual(await page.locator('#toc-list a').allTextContents(), ['Overview', 'Details']);
       await page.locator('#toc-fab').click();

@@ -13,15 +13,12 @@ import html
 import re
 import urllib.parse
 
-_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)
-
 _SLUG_STRIP_RE = re.compile(r"[^\w\s-]")
 _SLUG_NORM_RE = re.compile(r"[\s_]+")
 
 _TOC_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _TOC_ITALIC_RE = re.compile(r"\*(.+?)\*")
 _TOC_CODE_RE = re.compile(r"`(.+?)`")
-_TOC_FENCE_STRIP_RE = re.compile(r"```.*?```", re.DOTALL)
 
 _SKIP_OPEN_RE = re.compile(r"^<(code|pre|b|strong|a)\b", re.IGNORECASE)
 _SKIP_CLOSE_RE = re.compile(r"^</(code|pre|b|strong|a)\b", re.IGNORECASE)
@@ -51,40 +48,30 @@ def _slug(text: str) -> str:
     return urllib.parse.quote(text.strip("-"), safe="")
 
 
+class _ReaderHeadings:
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.entries: list[dict[str, str]] = []
+
+    def register(self, text: str, depth: int, *, listed: bool) -> str:
+        """Natural slugs never contain ~, so generated fragments cannot displace a literal title."""
+        base = _slug(_HEADING_MD_STRIP_RE.sub("", text).strip()) or "~heading"
+        occurrence = self.counts.get(base, 0) + 1
+        self.counts[base] = occurrence
+        anchor = base if occurrence == 1 else f"{base}~{occurrence}"
+        if listed and depth <= 3:
+            label = _TOC_BOLD_RE.sub(r"\1", text)
+            label = _TOC_ITALIC_RE.sub(r"\1", label)
+            label = _TOC_CODE_RE.sub(r"\1", label)
+            self.entries.append({"level": f"h{depth}", "text": label, "anchor": anchor})
+        return anchor
+
+
 def extract_toc(markdown: str) -> list[dict[str, str]]:
-    """Extract a table of contents from Markdown headings.
-
-    Returns a list of dicts: {"level": "h1"|"h2"|"h3", "text": str, "anchor": str}
-    Only extracts H1–H3 headings and skips headings inside fenced code blocks.
-
-    Args:
-        markdown: Raw markdown text.
-
-    Returns:
-        Ordered list of TOC entries, or empty list if fewer than 2 headings found.
-    """
-    stripped = _TOC_FENCE_STRIP_RE.sub("", markdown)
-
-    entries: list[dict[str, str]] = []
-    seen_anchors: dict[str, int] = {}
-
-    for match in _HEADING_RE.finditer(stripped):
-        level = len(match.group(1))
-        text = match.group(2).strip()
-        text = _TOC_BOLD_RE.sub(r"\1", text)
-        text = _TOC_ITALIC_RE.sub(r"\1", text)
-        text = _TOC_CODE_RE.sub(r"\1", text)
-        anchor = _slug(text)
-
-        if anchor in seen_anchors:
-            seen_anchors[anchor] += 1
-            anchor = f"{anchor}-{seen_anchors[anchor]}"
-        else:
-            seen_anchors[anchor] = 0
-
-        entries.append({"level": f"h{level}", "text": text, "anchor": anchor})
-
-    return entries if len(entries) >= 2 else []
+    """Return the article's H1–H3 menu when at least two headings qualify."""
+    if "#" not in markdown:
+        return []
+    return _read_article(markdown, include_body=False)[1]
 
 
 def apply_bionic_reading(html_text: str) -> str:
@@ -163,22 +150,33 @@ _HR_RE = re.compile(r"^[-*_]{3,}\s*$", re.MULTILINE)
 _HEADING_HTML_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 
 
+def render_reader_article(markdown: str) -> tuple[str, list[dict[str, str]]]:
+    """Render the body and its matching outline together in document order."""
+    return _read_article(markdown, include_body=True)
+
+
 def markdown_to_reader_html(markdown: str, toc: list[dict[str, str]]) -> str:
-    """Render raw Markdown and fenced listings without reparsing the generated HTML."""
-    out: list[str] = []
+    """Render the full body even if the caller omitted the optional navigation menu."""
+    return render_reader_article(markdown)[0]
+
+
+def _read_article(markdown: str, *, include_body: bool) -> tuple[str, list[dict[str, str]]]:
+    out: list[str] | None = [] if include_body else None
+    headings = _ReaderHeadings()
     start = 0
     for fence in _FENCE_RE.finditer(markdown):
         if start < fence.start():
-            _append_reader_prose(markdown[start : fence.start()], out)
+            _append_reader_prose(markdown[start : fence.start()], out, headings)
         end = markdown.find("\n", fence.end())
         if end < 0:
             end = len(markdown)
-        suffix = markdown[fence.end() : end].rstrip()
-        out.append(_fence_html(fence) + html.escape(suffix, quote=False))
+        if out is not None:
+            suffix = markdown[fence.end() : end].rstrip()
+            out.append(_fence_html(fence) + html.escape(suffix, quote=False))
         start = end + 1
     if start < len(markdown):
-        _append_reader_prose(markdown[start:], out)
-    return "\n".join(out)
+        _append_reader_prose(markdown[start:], out, headings)
+    return ("\n".join(out) if out else ""), headings.entries if len(headings.entries) >= 2 else []
 
 
 def _fence_html(m: re.Match[str]) -> str:
@@ -201,7 +199,13 @@ def _fence_html(m: re.Match[str]) -> str:
     )
 
 
-def _append_reader_prose(text: str, out_lines: list[str]) -> None:
+def _append_reader_prose(text: str, out_lines: list[str] | None, headings: _ReaderHeadings) -> None:
+    if out_lines is None:
+        if "#" in text:
+            for raw in text.split("\n"):
+                if "#" in raw and (heading := _BLOCK_HEADING_RE.match(raw.strip())):
+                    headings.register(heading[2].strip(), len(heading[1]), listed=raw.startswith("#"))
+        return
     lines = text.split("\n")
     i = 0
     para_buf: list[str] = []
@@ -221,11 +225,9 @@ def _append_reader_prose(text: str, out_lines: list[str]) -> None:
         if h_match:
             _flush_para()
             level = len(h_match.group(1))
-            level = min(level, 3)
-            tag = f"h{level}"
+            tag = f"h{min(level, 3)}"
             heading_text = h_match.group(2).strip()
-            heading_text_clean = _HEADING_MD_STRIP_RE.sub("", heading_text).strip()
-            anchor = _slug(heading_text_clean)
+            anchor = headings.register(heading_text, level, listed=raw.startswith("#"))
             id_attr = f' id="{html.escape(anchor)}"'
             display = _inline_markup(html.escape(heading_text))
             out_lines.append(f"<{tag}{id_attr}>{display}</{tag}>")

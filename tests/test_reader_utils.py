@@ -3,6 +3,11 @@
 AAA pattern throughout.  No network calls, no I/O, deterministic.
 """
 
+import re
+from urllib.parse import quote
+
+import pytest
+
 from app.utils.reader_utils import (
     apply_bionic_reading,
     extract_text_from_telegraph_html,
@@ -64,6 +69,32 @@ def test_markdown_to_reader_html_renders_headings_with_anchors():
     out = markdown_to_reader_html(md, toc)
     assert '<h1 id="hello">' in out
     assert '<h2 id="world">' in out
+
+
+@pytest.mark.parametrize("literal_first", [False, True])
+def test_reader_toc_targets_its_own_heading_without_stealing_literal_fragments(literal_first):
+    repeated = ["## Порт", "#### Порт", "### **Порт**"]
+    literal = ["# Порт-1", "## Порт-2", "### Порт-1", "## Порт-1-1"]
+    sections = (literal + repeated if literal_first else repeated + literal) + ["## red_blue", "## 🎵", "## 🎵"]
+    markdown = "\n\n".join([*sections, "```text\n## Порт\n```"])
+    toc = extract_toc(markdown)
+    body = markdown_to_reader_html(markdown, toc)
+    ids = re.findall(r'<h[1-3] id="([^"]*)">', body)
+
+    assert len(ids) == len(sections) == len(set(ids))
+    assert all(ids)
+    assert [row["anchor"] for row in toc] == [
+        anchor for line, anchor in zip(sections, ids, strict=True) if not line.startswith("####")
+    ]
+    for line, old_id in (
+        ("## Порт", quote("порт")),
+        ("# Порт-1", quote("порт-1")),
+        ("## Порт-2", quote("порт-2")),
+        ("## Порт-1-1", quote("порт-1-1")),
+        ("## red_blue", "redblue"),
+    ):
+        assert ids[sections.index(line)] == old_id
+    assert "## Порт\n</code>" in body
 
 
 def test_markdown_to_reader_html_renders_fenced_code_blocks():

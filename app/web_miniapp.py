@@ -1456,21 +1456,19 @@ async def reader_page():
     if uid:
         try:
             from app.cache import get_long_message, get_telegraph_url
-            from app.utils.reader_utils import extract_toc, markdown_to_reader_html
+            from app.utils.reader_utils import render_reader_article
 
             markdown = await get_long_message(uid)
 
             if markdown:
-                toc = extract_toc(markdown)
-                body_html = markdown_to_reader_html(markdown, toc)
+                body_html, toc = render_reader_article(markdown)
                 source_label = "redis"
             else:
                 tg_url = await get_telegraph_url(uid)
                 if tg_url:
                     pulled = await _fetch_telegraph_content(tg_url)
                     if pulled:
-                        toc = extract_toc(pulled)
-                        body_html = markdown_to_reader_html(pulled, toc)
+                        body_html, toc = render_reader_article(pulled)
                         source_label = "telegraph"
                     else:
                         telegraph_fallback_url = tg_url
