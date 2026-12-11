@@ -1398,8 +1398,8 @@ async def clear_generated_category(
     *,
     lang: str = "ru",
     topic_id: str | None = None,
-) -> None:
-    """Clear cached AI-generated words for a category from Memory & Persistent Cache."""
+) -> bool:
+    """Clear the generated bank for the active settings and report the storage acknowledgement."""
     from app.games.judgement_cache import clear_cached_generated_words
 
     category_norm = category.strip()
@@ -1414,7 +1414,7 @@ async def clear_generated_category(
 
     _GENERATED_CACHE.pop(cache_key, None)
 
-    await clear_cached_generated_words(lang, category_norm, topic_id=topic_id_norm)
+    return await clear_cached_generated_words(lang, category_norm, topic_id=topic_id_norm)
 
 
 register_controlled_text(

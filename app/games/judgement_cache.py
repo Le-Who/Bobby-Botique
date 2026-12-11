@@ -142,13 +142,15 @@ async def _redis_hash_set(namespace: str, key: str, value: str) -> None:
         logger.debug("Redis %s cache write failed error_type=%s", namespace, type(exc).__name__)
 
 
-async def _redis_hash_delete(namespace: str, key: str) -> None:
+async def _redis_hash_delete(namespace: str, key: str) -> bool:
     if not redis_client:
-        return
+        return False
     try:
         await _redis_hash_operation(namespace, "delete", key)
     except Exception as exc:
         logger.debug("Redis %s cache delete failed error_type=%s", namespace, type(exc).__name__)
+        return False
+    return True
 
 
 async def _redis_hash_operation(namespace: str, action: str, key: str, value: str = "") -> bytes | str | None:
@@ -186,7 +188,7 @@ def _load_snapshot(path: Path, store: OrderedDict[str, str], capacity: int, labe
             logger.warning(f"{label} cache load failed: %s — starting empty", exc)
 
 
-def _write_snapshot(path: Path, store: OrderedDict[str, str], lock: threading.Lock, label: str) -> None:
+def _write_snapshot(path: Path, store: OrderedDict[str, str], lock: threading.Lock, label: str) -> bool:
     """Called in a worker: take this cache's snapshot and replace only its own file under its lock."""
     with lock:
         try:
@@ -196,6 +198,8 @@ def _write_snapshot(path: Path, store: OrderedDict[str, str], lock: threading.Lo
             tmp.replace(path)
         except Exception as exc:
             logger.debug(f"{label} cache persist failed: %s", exc)
+            return False
+        return True
 
 
 def _load_from_disk() -> None:
@@ -406,8 +410,8 @@ def _load_generated_words_from_disk() -> None:
     _load_snapshot(_GEN_WORDS_CACHE_PATH, _generated_words_store, _MAX_GEN_WORDS, "Generated word-bank")
 
 
-async def _persist_generated_words() -> None:
-    await asyncio.to_thread(
+async def _persist_generated_words() -> bool:
+    return await asyncio.to_thread(
         _write_snapshot, _GEN_WORDS_CACHE_PATH, _generated_words_store, _PERSIST_GEN_WORDS_LOCK, "Generated word-bank"
     )
 
@@ -479,11 +483,10 @@ async def clear_cached_generated_words(
     category: str,
     *,
     topic_id: str | None = "",
-) -> None:
-    """Clear AI-generated words for a category from all caches."""
+) -> bool:
+    """Drop the local entry and report whether this backing store confirmed the clear."""
     key = _generated_words_key(lang, category, topic_id)
     _generated_words_store.pop(key, None)
     if redis_client:
-        await _redis_hash_delete("generated_words", key)
-    else:
-        await _persist_generated_words()
+        return await _redis_hash_delete("generated_words", key)
+    return await _persist_generated_words()
