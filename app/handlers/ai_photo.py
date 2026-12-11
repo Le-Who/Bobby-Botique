@@ -26,6 +26,7 @@ from app.handlers.ai_search import (
     _handle_qna_search,
     _handle_research_agent,
 )
+from app.handlers.chat_audience import shared_audience
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
 from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
 from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
@@ -379,16 +380,13 @@ async def process_media_group_request(
     context,
     messages: list[Message],
     caption: str,
+    *,
+    native_album: bool = False,
 ) -> None:
     """Обрабатывает группу изображений как единое целое"""
     user_id = _media_group_user_id(messages)
     if update.effective_user is None or int(update.effective_user.id) != user_id:
         raise ValueError("media group sender does not match update identity")
-    chat_state = await get_user_chat(user_id)
-
-    count = len(messages) if messages else 0
-    logging.info("Processing group of %d images for user %s", count, user_id)
-
     search_prefix = None
     if caption:
         if caption.startswith("??"):
@@ -396,6 +394,20 @@ async def process_media_group_request(
         elif caption.startswith("?"):
             search_prefix = "?"
 
+    if (
+        native_album
+        and not search_prefix
+        and len(messages) > 1
+        and all(
+            shared_audience(message, user_id) is None and getattr(message, "forward_origin", ...) is None
+            for message in messages
+        )
+    ):
+        chat_state = await get_user_chat(user_id, include_history=False)
+    else:
+        chat_state = await get_user_chat(user_id)
+
+    logging.info("Processing group of %d images for user %s", len(messages), user_id)
     if search_prefix:
         await _handle_complex_media_group_search(placeholder_message, messages, caption, search_prefix, chat_state)
     else:

@@ -286,3 +286,84 @@ async def test_album_stale_or_denied_private_lease_prevents_download_and_provide
         assert boundary.leases == []
     else:
         assert boundary.lease_exited
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caption,source,chat_kind,second_chat,forwarded,reads_history",
+    [
+        ("describe the photos", "album", "private", 71, False, False),
+        ("extract text", "album", "private", 71, False, False),
+        ("", "album", "private", 71, False, False),
+        ("?find", "album", "private", 71, False, True),
+        ("??research", "album", "private", 71, False, True),
+        ("describe", "album", "private", 71, True, True),
+        ("describe", "album", "group", 71, False, True),
+        ("describe", "album", "private", 72, False, True),
+        ("describe", "dispatcher", "private", 71, False, True),
+        ("describe", "singleton", "private", 71, False, True),
+    ],
+)
+async def test_album_materializes_history_only_for_existing_history_paths(
+    monkeypatch, caption, source, chat_kind, second_chat, forwarded, reads_history
+):
+    from app.handlers import msg_media
+
+    owner = 71
+    messages = [photo_message(i, user_id=owner) for i in range(1 if source == "singleton" else 2)]
+    for i, message in enumerate(messages):
+        message.chat = SimpleNamespace(id=owner if i == 0 else second_chat, type=chat_kind)
+        message.forward_origin = object() if forwarded and i == 1 else None
+
+    states = [SimpleNamespace(model=m, memory_epoch=n) for n, m in enumerate(("before", "after"))]
+    reader = AsyncMock(side_effect=states)
+    photo, search = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(ai_photo, "get_user_chat", reader)
+    monkeypatch.setattr(ai_photo, "_handle_media_group_photos", photo)
+    monkeypatch.setattr(ai_photo, "_handle_complex_media_group_search", search)
+    placeholder = SimpleNamespace(edit_text=AsyncMock())
+    group = {
+        "messages": messages,
+        "caption": caption,
+        "placeholder_message": placeholder,
+        "update_id": 1,
+        "user_id": owner,
+    }
+    monkeypatch.setattr(msg_media, "MEDIA_GROUPS", {"fixture": group})
+    for state in states:
+        if source == "album":
+            await msg_media._process_media_group("fixture", None)
+        else:
+            update = SimpleNamespace(effective_user=messages[0].from_user)
+            await ai_photo.process_media_group_request(placeholder, update, None, messages, caption)
+        if caption.startswith("?"):
+            search.assert_awaited_with(placeholder, messages, caption, "??" if caption.startswith("??") else "?", state)
+            photo.assert_not_awaited()
+        else:
+            photo.assert_awaited_with(placeholder, messages, caption, state)
+            search.assert_not_awaited()
+    assert [c.args for c in reader.await_args_list] == [(owner,), (owner,)]
+    assert [c.kwargs.get("include_history", True) for c in reader.await_args_list] == [reads_history] * 2
+    placeholder.edit_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_album_metadata_read_failure_never_generates_without_persisted_state(monkeypatch):
+    from app.handlers import msg_media
+
+    messages = [photo_message(i) for i in range(2)]
+    for message in messages:
+        message.chat = SimpleNamespace(id=71, type="private")
+        message.forward_origin = None
+    placeholder = SimpleNamespace(edit_text=AsyncMock())
+    group = {"messages": messages, "caption": "", "placeholder_message": placeholder, "update_id": 1, "user_id": 71}
+    monkeypatch.setattr(msg_media, "MEDIA_GROUPS", {"fixture": group})
+    reader = AsyncMock(side_effect=ConnectionError("synthetic read failure"))
+    generate = AsyncMock()
+    monkeypatch.setattr(ai_photo, "get_user_chat", reader)
+    monkeypatch.setattr(ai_photo, "_handle_media_group_photos", generate)
+    await msg_media._process_media_group("fixture", None)
+    reader.assert_awaited_once_with(71, include_history=False)
+    generate.assert_not_awaited()
+    placeholder.edit_text.assert_awaited_once()
+    assert placeholder.edit_text.await_args.args == (msg_media.t("image.group_error_retry"),)

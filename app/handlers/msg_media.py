@@ -246,7 +246,9 @@ async def _process_media_group(media_group_id: str, context: ContextTypes.DEFAUL
 
             from app.handlers.agent import process_media_group_request
 
-            await process_media_group_request(placeholder_message, original_update, context, messages, caption)
+            await process_media_group_request(
+                placeholder_message, original_update, context, messages, caption, native_album=True
+            )
 
     except Exception as e:
         logging.error("Error processing media group %s: %s", media_group_id, e, exc_info=True)
