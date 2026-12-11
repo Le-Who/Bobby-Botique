@@ -33,7 +33,8 @@ async def test_single_photo_album_reaches_real_dispatcher_with_effective_message
     async def capacity():
         yield
 
-    async def analyze(_placeholder, original, _chat):
+    async def analyze(_placeholder, original, _chat, *, direct_photo):
+        assert direct_photo is False
         processed.append(original)
 
     monkeypatch.setattr(agent, "heavy_request_semaphore", capacity())

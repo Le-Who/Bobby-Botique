@@ -135,7 +135,16 @@ async def process_long_request(
                 return
 
             if is_photo and effective_msg:
-                await _handle_photo(placeholder_message, effective_msg, chat_state)
+                direct_photo = (
+                    update.message is effective_msg
+                    and forwarded_photos is None
+                    and _inplace_override is None
+                    and not (effective_msg.caption or "").startswith("?")
+                    and getattr(effective_msg, "forward_origin", ...) is None
+                    and getattr(effective_msg, "media_group_id", ...) is None
+                    and shared_audience(effective_msg, user_id) is None
+                )
+                await _handle_photo(placeholder_message, effective_msg, chat_state, direct_photo=direct_photo)
                 return
 
             if text.startswith("??"):

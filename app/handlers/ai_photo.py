@@ -8,6 +8,7 @@ import logging
 import time
 from typing import Any
 
+import asyncpg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.config import (
@@ -18,6 +19,7 @@ from app.config import (
     settings,
 )
 from app.database import ChatState
+from app.errors import DatabaseError
 from app.handlers.ai_core import (
     _get_ai_response_with_routing,
     handle_ai_response_error,
@@ -28,6 +30,7 @@ from app.handlers.ai_search import (
 )
 from app.handlers.chat_audience import shared_audience
 from app.prompt_registry import get_prompt_text, get_registry, register_controlled_text, render_prompt_text
+from app.repos.chat_turns import save_chat_turn
 from app.repos.chats import ensure_chat_generation, get_user_chat, update_user_chat
 from app.response_delivery.cooldown import TelegramWriteCooldown, edit_status
 from app.response_delivery.renderer import TelegramFloodWait
@@ -245,7 +248,9 @@ async def _process_ai_vision(
     return outcome
 
 
-async def _handle_photo(placeholder_message: Message, original_message: Message, chat_state: ChatState):
+async def _handle_photo(
+    placeholder_message: Message, original_message: Message, chat_state: ChatState, *, direct_photo: bool = False
+):
     user = original_message.from_user
     if user is None:
         return
@@ -272,6 +277,7 @@ async def _handle_photo(placeholder_message: Message, original_message: Message,
             chat_state,
             user_id=user_id,
             _expected_epoch=expected_epoch,
+            direct_photo=direct_photo,
         )
 
 
@@ -282,7 +288,10 @@ async def _handle_photo_leased_impl(
     *,
     user_id: int,
     _expected_epoch: int,
+    direct_photo: bool = False,
 ):
+    input_length = len(chat_state.history)
+    previous_summary = chat_state.context_summary
     stop_heartbeat(placeholder_message.message_id)
     cooldown = TelegramWriteCooldown()
     try:
@@ -335,7 +344,25 @@ async def _handle_photo_leased_impl(
         response_text = outcome.content_text
         chat_state.history.append({"role": "user", "parts": [formatted_prompt]})
         chat_state.history.append({"role": "model", "parts": [response_text]})
-        await update_user_chat(user_id, chat_state, expected_epoch=_expected_epoch)
+        if direct_photo:
+            try:
+                receipt = await save_chat_turn(
+                    user_id,
+                    chat_state,
+                    expected_epoch=_expected_epoch,
+                    input_length=input_length,
+                    previous_summary=previous_summary,
+                    complete=False,
+                )
+            except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+                logging.warning("Could not confirm private photo history: %s", type(exc).__name__)
+                mark_operation_failed()
+                return
+            if receipt not in ("saved", "kept_newer_summary"):
+                mark_operation_failed()
+                return
+        else:
+            await update_user_chat(user_id, chat_state, expected_epoch=_expected_epoch)
 
         _photo_bytes = compressed or img_raw
         from app.repos.memory_consent import capture_epoch
