@@ -70,7 +70,10 @@ class Wire(BaseRequest):
 
 
 @pytest.mark.parametrize("scenario", ["ordinary", "failed", "compacted", "changed_summary", "reset"])
-async def test_regular_turn_does_not_restore_an_old_chat_snapshot(db_conn, contract_pool, monkeypatch, scenario):
+async def test_regular_turn_does_not_restore_an_old_chat_snapshot(
+    db_conn, contract_pool, monkeypatch, scenario, single_text_windows
+):
+    single_text_windows()
     uid = 917043
     model = "gemini-2.5-flash"
     question, answer = "Как сыграть вдвоём?", "Раздайте карты каждому."

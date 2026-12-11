@@ -130,8 +130,12 @@ class Wire(BaseRequest):
         "next-private",
     ],
 )
-async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(db_conn, monkeypatch, case):
+async def test_registered_regular_turn_keeps_personal_and_visible_context_apart(
+    db_conn, monkeypatch, case, single_text_windows
+):
     from app.repos.chats import SharedTurnState
+
+    single_text_windows(2 if case in ("next-private", "continue-other-topic") else 1, real_time=case == "private-on")
 
     writer = ai_chat.save_chat_turn
     written = []

@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import uuid
+from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
@@ -72,3 +73,26 @@ def force_test_db_conn(contract_pool, monkeypatch):
 async def db_conn(contract_pool):
     async with contract_pool.acquire() as connection:
         yield connection
+
+
+@pytest.fixture
+def single_text_windows(monkeypatch):
+    """Advance only the ordinary debounce clock; keep the actual registered slot and its waiter."""
+    from app.middleware import debounce
+
+    expected = []
+    completed = []
+
+    def select(count=1, *, real_time=False):
+        expected.extend([1.0] * count)
+
+        async def sleep(seconds):
+            await asyncio.sleep(seconds if real_time or seconds != 1.0 else 0)
+            completed.append(seconds)
+
+        local_clock = SimpleNamespace(**vars(asyncio))
+        local_clock.sleep = sleep
+        monkeypatch.setattr(debounce, "asyncio", local_clock)
+
+    yield select
+    assert expected and completed == expected
