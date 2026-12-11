@@ -467,7 +467,9 @@ _ORDINARY_PREFERENCE_FIELDS = frozenset(
 )
 
 
-async def update_ordinary_preferences(row: OrdinaryPreferencesRow, changes: dict[str, object]) -> bool:
+async def update_ordinary_preferences(
+    row: OrdinaryPreferencesRow, changes: dict[str, object], *, require_authorization: bool = False
+) -> bool:
     """Commit the caller's named fields, not a copy of any other owner's state."""
     if not changes or changes.keys() - _ORDINARY_PREFERENCE_FIELDS:
         raise ValueError("Unknown or empty ordinary preference update")
@@ -479,11 +481,17 @@ async def update_ordinary_preferences(row: OrdinaryPreferencesRow, changes: dict
         params.append(value)
         return f"${len(params)}"
 
+    authorization = ""
+    if require_authorization:
+        from app.repos.users import is_admin
+
+        authorization = f""" AND EXISTS (SELECT FROM public.users u WHERE u.user_id=$1
+                                          AND (u.is_authorized=1 OR {bind(is_admin(row.user_id))}::boolean))"""
     if row.epoch is None:
         initial = {"model": _default_model(), **changes}
         sql = f"""INSERT INTO public.chats (user_id, {", ".join(initial)})
                   SELECT user_id, {", ".join(bind(v) for v in initial.values())}
-                  FROM public.users WHERE user_id = $1 ON CONFLICT (user_id) DO NOTHING"""
+                  FROM public.users WHERE user_id = $1{authorization} ON CONFLICT (user_id) DO NOTHING"""
     else:
         where = f"user_id = $1 AND memory_epoch = {bind(row.epoch)} AND NOT private_data_blocked"
         assignments = [f"{key} = {bind(value)}" for key, value in changes.items()]
@@ -496,14 +504,35 @@ async def update_ordinary_preferences(row: OrdinaryPreferencesRow, changes: dict
             where += " AND token_count IS NOT NULL"
         if "thinking_level" in changes and "model" not in changes:
             where += f" AND COALESCE(NULLIF(model, ''), {bind(_default_model())}) = {bind(row.model)}"
-        sql = f"UPDATE public.chats SET {', '.join(assignments)} WHERE {where}"
+        sql = f"UPDATE public.chats SET {', '.join(assignments)} WHERE {where}{authorization}"
     async with db_manager.pool.acquire() as conn, conn.transaction():
         await set_user_context(row.user_id, False, conn=conn)
         if row.epoch is None:
             await conn.execute("SELECT pg_advisory_xact_lock($1)", row.user_id)
-        written = await db_query(sql + " RETURNING user_id", tuple(params), conn=conn)
+        written = await conn.fetchval(sql + " RETURNING TRUE", *params)
         await clear_user_context(conn=conn, raise_on_error=True)
     return bool(written)
+
+
+async def read_telegram_prompt(user_id: int) -> tuple[bool, str | None]:
+    """Keep a failed lookup distinct from a valid unset prompt. Never include the instruction in logs."""
+    try:
+        return True, (await _read_chat_settings(user_id, "c.system_prompt")).system_prompt
+    except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        logging.warning("Could not read Telegram prompt: %s", type(exc).__name__)
+        return False, None
+
+
+async def write_telegram_prompt(user_id: int, prompt: str | None) -> bool:
+    """Observe after the caller's interaction drain; do not replay an uncertain commit."""
+    try:
+        row = await get_ordinary_preferences_row(user_id)
+        return row is not None and await update_ordinary_preferences(
+            row, {"system_prompt": prompt}, require_authorization=True
+        )
+    except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        logging.warning("Could not confirm Telegram prompt: %s", type(exc).__name__)
+        return False
 
 
 _LIVE_PREFERENCE_FIELDS = ("live_voice_name", "live_thinking_level", "live_connection_mode")

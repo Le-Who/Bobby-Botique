@@ -34,8 +34,10 @@ from app.repos.chats import (
     get_chat_settings,
     get_thinking_settings,
     get_user_chat,
+    read_telegram_prompt,
     toggle_search_preference,
     update_user_chat,
+    write_telegram_prompt,
 )
 from app.repos.conversations import get_conversation_count
 from app.utils.decorators import authorized_only, safe_handler
@@ -230,10 +232,11 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-
     if not context.args:
-        current_prompt = chat_state.system_prompt
+        confirmed, current_prompt = await read_telegram_prompt(user_id)
+        if not confirmed:
+            await update.message.reply_text("Не удалось загрузить текущую инструкцию. Попробуйте ещё раз.")
+            return
         prompt_display = f"`{current_prompt}`" if current_prompt else "_(не задана, используется стандартная)_"
 
         help_text = (
@@ -255,10 +258,10 @@ async def set_prompt_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     clear = command_arg in ("clear", "reset") and len(context.args) == 1
     async with state.get_user_lock(user_id):
         await state.cancel_interaction(user_id)
-        chat_state = await get_user_chat(user_id)
-        chat_state.system_prompt = None if clear else prompt
-        if not await update_user_chat(user_id, chat_state):
-            await update.message.reply_text("❌ Не удалось сохранить инструкцию. Попробуйте снова.")
+        if not await write_telegram_prompt(user_id, None if clear else prompt):
+            await update.message.reply_text(
+                "Не удалось подтвердить изменение. Откройте /setprompt, чтобы проверить инструкцию."
+            )
             return
     if clear:
         await update.message.reply_text("✅ Системная инструкция сброшена. Использую стандартное поведение.")
