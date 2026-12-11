@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.games import daily_entry_keyboard as entry
+from app.games.daily_telegram_delivery import enqueue_daily_audiences
 from app.repos import crocodile_daily as repo
 from app.repos.daily_2048 import get_active_daily_game_mode, resolve_daily_game_mode
 from app.repos.settings_repo import get_global_setting
@@ -474,25 +475,4 @@ async def _check_daily_crocodile_only(context: ContextTypes.DEFAULT_TYPE, game_m
         logger.info("daily Crocodile delivery disabled by admin switch; pre-generation kept running")
         return
 
-    due_delivery = await repo.get_due_deliveries(
-        puzzle_date=today, now=now, game_mode="crocodile", default_game_mode=game_mode
-    )
-    from app.broadcast_jobs import enqueue_scheduled
-
-    if due_delivery:
-        await enqueue_scheduled(
-            channel="daily_challenge",
-            user_ids=[int(item["user_id"]) for item in due_delivery],
-            effective_date=today,
-            variant="crocodile",
-            mode="delivery",
-        )
-    discovery = await repo.get_discovery_candidates(now=now) if game_mode == "crocodile" else []
-    if discovery:
-        await enqueue_scheduled(
-            channel="daily_challenge",
-            user_ids=[int(item["user_id"]) for item in discovery],
-            effective_date=today,
-            variant="crocodile",
-            mode="offer",
-        )
+    await enqueue_daily_audiences(game="crocodile", default_game=game_mode, today=today, now=now)
