@@ -241,6 +241,64 @@ async def _insert_exchange(conn, user_id: int, question: str, answer: str) -> bo
     return len(inserted) == 2
 
 
+async def toggle_search_preference(user_id: int, *, menu: bool = False) -> ChatStateRow | None:
+    """Flip only the current owner's search flag. Do not repeat a toggle after an uncertain commit."""
+    from app.repos.users import is_admin
+
+    allowed = "u.user_id=$1 AND (u.is_authorized=1 OR $2::boolean)"
+    flip = "search_enabled = NOT COALESCE(c.search_enabled,false)"
+    fields = "c.search_enabled, c.model, c.system_prompt" if menu else "c.search_enabled"
+    args = user_id, is_admin(user_id)
+    try:
+        if not db_manager.is_connected:
+            await reconnect_database()
+        async with db_manager.pool.acquire() as conn, conn.transaction():
+            await set_user_context(user_id, False, conn=conn)
+            origin = await conn.fetchrow(
+                f"""SELECT c.memory_epoch, c.token_count IS NULL AS legacy, c.private_data_blocked FROM public.users u
+                    LEFT JOIN public.chats c USING (user_id) WHERE {allowed}""",
+                *args,
+            )
+            row = None
+            if origin is not None and not origin["private_data_blocked"]:
+                if origin["memory_epoch"] is None:
+                    row = await conn.fetchrow(
+                        f"""INSERT INTO public.chats AS c (user_id, model, search_enabled)
+                            SELECT u.user_id,$3,true FROM public.users u WHERE {allowed}
+                            ON CONFLICT (user_id) DO UPDATE SET {flip}
+                            WHERE NOT c.private_data_blocked AND c.token_count IS NOT NULL RETURNING {fields}""",
+                        *args,
+                        _default_model(),
+                    )
+                else:
+                    params = [*args, origin["memory_epoch"]]
+                    assignment, only_active = flip, "AND c.token_count IS NOT NULL"
+                    if origin["legacy"]:
+                        assignment = """search_enabled=CASE WHEN c.token_count IS NULL THEN true
+                                            ELSE NOT COALESCE(c.search_enabled,false) END,
+                                        token_count=COALESCE(c.token_count,0),
+                                        model=CASE WHEN c.token_count IS NULL THEN COALESCE(NULLIF(c.model,''),$4)
+                                            ELSE c.model END"""
+                        only_active = ""
+                        params.append(_default_model())
+                    row = await conn.fetchrow(
+                        f"""UPDATE public.chats c SET {assignment} FROM public.users u WHERE {allowed}
+                            AND c.user_id=u.user_id AND c.memory_epoch=$3 AND NOT c.private_data_blocked
+                            {only_active} RETURNING {fields}""",
+                        *params,
+                    )
+            await clear_user_context(conn=conn, raise_on_error=True)
+    except (DatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+        logging.warning("Could not confirm search preference: %s", type(exc).__name__)
+        return None
+    if row is None:
+        return None
+    result = dict(row)
+    if menu:
+        result["model"] = result["model"] or _default_model()
+    return ChatStateRow.model_validate(result)
+
+
 RoleChange = Literal["changed", "unchanged", "refused", "not_found", "invalid_prompt"]
 
 

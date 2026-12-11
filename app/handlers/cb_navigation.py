@@ -37,7 +37,14 @@ from app.handlers.callback_input import callback_argument, editable_callback
 from app.handlers.callbacks import _BUSY_TOAST, _is_user_busy
 from app.handlers.tarot_chat import leave_tarot_for_chat
 from app.i18n import t
-from app.repos.chats import get_chat_settings, get_thinking_settings, get_user_chat, set_ltm_enabled, update_user_chat
+from app.repos.chats import (
+    get_chat_settings,
+    get_thinking_settings,
+    get_user_chat,
+    set_ltm_enabled,
+    toggle_search_preference,
+    update_user_chat,
+)
 from app.utils.formatting import TelegramFormatter
 
 
@@ -277,10 +284,9 @@ async def toggle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer(_BUSY_TOAST, show_alert=True)
         return
 
-    chat_state = await get_user_chat(user_id)
-    chat_state.search_enabled = not chat_state.search_enabled
-    if not await update_user_chat(user_id, chat_state):
-        await _report_chat_write_rejected(query, _lang(update))
+    chat_state = await toggle_search_preference(user_id, menu=True)
+    if chat_state is None:
+        await query.answer(t("search.unconfirmed", _lang(update)), show_alert=True)
         return
 
     formatted_text, parse_mode, reply_markup = await menus.get_start_menu_content(chat_state)

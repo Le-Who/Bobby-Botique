@@ -129,12 +129,14 @@ async def test_stale_chat_write_preserves_menu_and_retry(handler, data, initial_
     query.message = MagicMock(spec=Message, is_accessible=True)
     query.message.reply_text = AsyncMock()
     snapshot = SimpleNamespace(history=[{"role": "user"}], search_enabled=True, thinking_level="low", model=None)
-    save = AsyncMock(return_value=False)
+    save = AsyncMock(return_value=None if data == "toggle_search" else False)
     clear_retry = MagicMock()
     leave_tarot = AsyncMock()
     menu = AsyncMock(return_value=("menu", "HTML", None))
     monkeypatch.setattr(cb_navigation, "get_user_chat", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(cb_navigation, "update_user_chat", save)
+    monkeypatch.setattr(
+        cb_navigation, "toggle_search_preference" if data == "toggle_search" else "update_user_chat", save
+    )
     monkeypatch.setattr(cb_navigation, "leave_tarot_for_chat", leave_tarot)
     monkeypatch.setattr(cb_navigation.state, "clear_retry_request", clear_retry)
     monkeypatch.setattr(cb_navigation, "_is_user_busy", lambda _user_id: False)
@@ -142,7 +144,13 @@ async def test_stale_chat_write_preserves_menu_and_retry(handler, data, initial_
 
     await getattr(cb_navigation, handler)(update, SimpleNamespace())
 
-    save.assert_awaited_once_with(42, snapshot)
+    if data == "toggle_search":
+        from app.i18n import t
+
+        save.assert_awaited_once_with(42, menu=True)
+        alert = t("search.unconfirmed", language)
+    else:
+        save.assert_awaited_once_with(42, snapshot)
     if initial_answer is None:
         query.answer.assert_awaited_once_with(alert, show_alert=True)
         query.message.reply_text.assert_not_awaited()
@@ -194,21 +202,12 @@ class TestToggleSearchCallback:
 
         update, query = _make_update("toggle_search")
 
-        mock_chat_state = MagicMock()
-        mock_chat_state.search_enabled = False
-
-        with (
-            patch(
-                "app.handlers.cb_navigation.get_user_chat",
-                new_callable=AsyncMock,
-                return_value=mock_chat_state,
-            ),
-            patch("app.handlers.cb_navigation.update_user_chat", new_callable=AsyncMock) as mock_update,
-        ):
+        confirmed = SimpleNamespace(search_enabled=True, model="model", system_prompt="role")
+        with patch("app.handlers.cb_navigation.toggle_search_preference", AsyncMock(return_value=confirmed)) as write:
             await toggle_search_callback(update, MagicMock())
 
-        assert mock_chat_state.search_enabled is True
-        mock_update.assert_awaited_once()
+        write.assert_awaited_once_with(42, menu=True)
+        assert "🟢" in query.edit_message_text.await_args.args[0]
 
 
 class TestToggleLtmCallback:

@@ -34,6 +34,7 @@ from app.repos.chats import (
     get_chat_settings,
     get_thinking_settings,
     get_user_chat,
+    toggle_search_preference,
     update_user_chat,
 )
 from app.repos.conversations import get_conversation_count
@@ -349,9 +350,11 @@ async def research_mode_command(update: Update, context: ContextTypes.DEFAULT_TY
     if update.message is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
-    chat_state = await get_user_chat(user_id)
-    chat_state.search_enabled = not chat_state.search_enabled
-    await update_user_chat(user_id, chat_state)
+    chat_state = await toggle_search_preference(user_id)
+    if chat_state is None:
+        lang = language_from_telegram(getattr(update.effective_user, "language_code", None))
+        await update.message.reply_text(t("search.unconfirmed", lang))
+        return
     status_text = "ВКЛЮЧЕН" if chat_state.search_enabled else "ВЫКЛЮЧЕН"
 
     formatted_text, parse_mode = TelegramFormatter.format_text(f"🌐 Постоянный режим исследования *{status_text}*.")

@@ -448,6 +448,8 @@ async def test_busy_state_mutating_callbacks_have_no_effects(module_name, handle
             if module_name == "cb_models"
             else ("get_user_chat", "update_user_chat")
         )
+        if handler_name == "toggle_search_callback":
+            setter = "toggle_search_preference"
         get_chat = stack.enter_context(patch.object(module, getter, new_callable=AsyncMock))
         update_chat = stack.enter_context(patch.object(module, setter, new_callable=AsyncMock))
         menus = stack.enter_context(patch.object(module, "menus"))

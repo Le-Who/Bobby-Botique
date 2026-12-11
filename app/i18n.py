@@ -1133,6 +1133,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     "help.command.compatibility": {"ru": "Проверить совместимость пары", "en": "Check partner compatibility"},
     "help.command.horoscope_settings": {"ru": "Настроить ежедневный гороскоп", "en": "Set up daily horoscopes"},
     "help.command.horoscope_stop": {"ru": "Остановить доставку гороскопа", "en": "Stop horoscope delivery"},
+    "search.unconfirmed": {
+        "ru": "Не удалось подтвердить изменение. Откройте /settings, чтобы проверить режим поиска.",
+        "en": "Could not confirm the change. Open /settings to check search mode.",
+    },
     "search.on": {
         "ru": "ВКЛЮЧЕН",
         "en": "ON",
