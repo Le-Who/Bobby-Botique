@@ -88,6 +88,37 @@ async def create_custom_role(user_id: int, title: str, prompt: str) -> None:
     )
 
 
+async def save_telegram_manual_role(user_id: int, title: str, prompt: str, *, expected_epoch: int) -> bool:
+    """Commit this draft and its active instruction together, or neither. An uncertain commit is never retried."""
+    from app.repos.chats import _default_model
+    from app.repos.users import is_admin
+
+    if not db.db_manager.is_connected:
+        await db.reconnect_database()
+    async with db.db_manager.pool.acquire() as conn, conn.transaction():
+        await db.set_user_context(user_id, False, conn=conn)
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+        saved = await conn.fetchval(
+            """WITH owner AS (
+                   SELECT user_id FROM public.users WHERE user_id=$1 AND (is_authorized=1 OR $5::boolean)
+                   FOR KEY SHARE
+               ), applied AS (
+                   UPDATE public.chats c SET system_prompt=$3, token_count=COALESCE(c.token_count,0),
+                       model=CASE WHEN c.token_count IS NULL THEN COALESCE(NULLIF(c.model,''),$6) ELSE c.model END
+                   FROM owner WHERE c.user_id=owner.user_id AND c.memory_epoch=$4 AND NOT c.private_data_blocked
+                   RETURNING c.user_id
+               ) INSERT INTO public.user_roles(user_id,title,prompt) SELECT user_id,$2,$3 FROM applied RETURNING id""",
+            user_id,
+            title,
+            prompt,
+            expected_epoch,
+            is_admin(user_id),
+            _default_model(),
+        )
+        await db.clear_user_context(conn=conn, raise_on_error=True)
+    return saved is not None
+
+
 async def delete_custom_role(role_id: int, user_id: int) -> None:
     """Deletes a custom role by ID (scoped to user_id for security)."""
     await db.db_query("DELETE FROM user_roles WHERE id = $1 AND user_id = $2", (role_id, user_id))

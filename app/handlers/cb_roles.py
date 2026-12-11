@@ -28,6 +28,7 @@ from app.repos.roles import (
     create_custom_role,
     delete_telegram_role,
     get_user_custom_roles,
+    save_telegram_manual_role,
 )
 from app.repos.users import is_authorized as _is_authorized
 from app.state import (
@@ -857,6 +858,7 @@ async def role_manual_cancel_callback(update: Update, context: ContextTypes.DEFA
 
 async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from app.handlers.interaction_work import interaction_current, private_interaction
+    from app.repos.chats import ensure_chat_generation, get_ordinary_preferences_row
     from app.state import (
         begin_interaction,
         clear_manual_role_state,
@@ -873,13 +875,16 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
     await ensure_state_loaded(user_id)
     if await reject_busy_interaction(user_id, query.answer):
         return
-    await query.answer()
     state = get_user_state(user_id)
     owner = state.interaction
     supplied = _callback_token(query, "role_manual_save")
     expected = owner.token if owner is not None and owner.kind == "manual_role" else None
     if supplied != expected or (owner is not None and (owner.kind != "manual_role" or owner.task is not None)):
-        await query.edit_message_text("Запрос уже устарел. Создайте роль заново.")
+        await query.answer("Запрос уже устарел.")
+        return
+    await query.answer()
+    if state.interaction is not owner or (owner is not None and owner.task is not None):
+        # Cancellation, replacement or another confirmed click won while Telegram acknowledged this button.
         return
     title = get_manual_role_title(user_id)
     prompt_text = get_manual_role_prompt(user_id)
@@ -889,35 +894,44 @@ async def role_manual_save_callback(update: Update, context: ContextTypes.DEFAUL
     if owner is None:
         owner = begin_interaction(user_id, "manual_role")
 
+    async def receipt(text, *, parse_mode=None, reply_markup=None):
+        try:
+            await _edit_role_menu(query, text, parse_mode, reply_markup)
+        except telegram.error.BadRequest:
+            # Only an explicitly rejected edit warrants a second delivery, never a second database write.
+            if state.interaction is None and isinstance(message := query.message, Message):
+                await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup, do_quote=False)
+
     async def save() -> None:
         try:
-            chat_state = await get_user_chat(user_id)
-            async with private_interaction(owner, chat_state) as allowed:
+            if owner.epoch is None:
+                row = await get_ordinary_preferences_row(user_id)
+                if row is None or not owner.current():
+                    return
+                owner.epoch = await ensure_chat_generation(user_id, expected_epoch=row.epoch)
+            if owner.epoch is None or not owner.current():
+                return
+            async with private_interaction(owner) as allowed:
                 if not allowed:
                     return
-                await create_custom_role(user_id, title, prompt_text)
-                if not await interaction_current(owner):
+                saved = await save_telegram_manual_role(user_id, title, prompt_text, expected_epoch=owner.epoch)
+                visible = await interaction_current(owner)
+                if owner.current():
+                    # This exact preview cannot be replayed, even if the confirmation card fails to render.
+                    clear_manual_role_state(user_id)
+                if not visible:
+                    return
+                if not saved:
+                    await receipt("Не удалось сохранить и применить роль: запрос устарел.")
                     return
                 await role_conv_metrics.record_custom_role_creation()
-                if not await interaction_current(owner):
-                    return
-                chat_state.system_prompt = prompt_text
-                applied = await update_user_chat(user_id, chat_state, expected_epoch=owner.epoch)
-                if not await interaction_current(owner):
-                    return
-                if applied is False:
-                    await query.edit_message_text(
-                        "Роль сохранена. Не удалось применить её к текущему диалогу: запрос устарел. Выберите роль заново."
-                    )
-                    return
                 kb = InlineKeyboardMarkup([[InlineKeyboardButton("🎭 Меню ролей", callback_data="open_roles")]])
                 text, parse_mode = TelegramFormatter.format_text(f"💾 Роль **{title}** сохранена и применена!")
-                await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=kb)
-                if owner.current():
-                    clear_manual_role_state(user_id)
+                await receipt(text, parse_mode=parse_mode, reply_markup=kb)
         except Exception as exc:
-            logging.error("Error saving manual role: %s", exc, exc_info=True)
-            if await interaction_current(owner):
-                await query.edit_message_text("❌ Ошибка сохранения роли. Попробуйте позже.")
+            logging.warning("Could not confirm manual role or display its receipt: %s", type(exc).__name__)
+            if owner.current():
+                clear_manual_role_state(user_id)
+                await receipt("Не удалось подтвердить сохранение роли. Проверьте «Мои роли».")
 
     await run_interaction(owner, save)
