@@ -1004,7 +1004,7 @@ function connectWS({ mode, reconnectAttempt = 0 } = {}) {
         break;
 
       case 'go_away': {
-        const leadMs = Math.max((msg.time_left_seconds || 60) - 5, 1) * 1000;
+        const leadMs = Math.max((Number.isFinite(msg.time_left_seconds) ? msg.time_left_seconds : 60) - 5, 1) * 1000;
         console.log(`[live] GoAway: reconnecting proactively in ${leadMs}ms`);
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(() => {

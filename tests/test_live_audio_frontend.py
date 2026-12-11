@@ -87,6 +87,10 @@ def test_manual_mode_still_uses_explicit_turn_boundaries():
     _run_lifecycle("manual_stop")
 
 
+def test_go_away_uses_the_provided_remaining_time_or_defaults_if_it_is_not_a_number():
+    _run_lifecycle("go_away")
+
+
 def test_reconnect_backoff_grows_until_provider_setup_and_restarts_after_a_terminal_error():
     _run_lifecycle("setup_backoff")
 

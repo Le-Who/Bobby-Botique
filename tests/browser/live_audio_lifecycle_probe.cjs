@@ -27,7 +27,7 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
-    if (payload.scenario === 'setup_backoff' || payload.scenario.startsWith('cancel_')) {
+    if (payload.scenario === 'setup_backoff' || payload.scenario === 'go_away' || payload.scenario.startsWith('cancel_')) {
       await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
       await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
     }
@@ -116,6 +116,31 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       releaseSettings();
     }
     await page.locator(`[data-live-connection-mode="${initialConnectionMode}"].active`).waitFor({ state: 'attached' });
+    if (payload.scenario === 'go_away') {
+      await page.locator('#mic-btn').press('Enter');
+      const count = () => page.evaluate(() => metrics.sockets.length);
+      for (const [seconds, delay] of [[0, 1000], [0.25, 1000], [12.5, 7500], [60, 55000], [null, 55000], [undefined, 55000], ['invalid', 55000]]) {
+        const before = await count();
+        await page.evaluate(value => {
+          const socket = metrics.sockets.at(-1);
+          socket.receive({ type: 'connected' });
+          socket.receive({ type: 'resumption_token', token: 'test-go-away-handle' });
+          socket.receive(value === undefined ? { type: 'go_away' } : { type: 'go_away', time_left_seconds: value });
+        }, seconds);
+        await page.clock.fastForward(delay - 1);
+        assert.equal(await count(), before);
+        await page.clock.fastForward(1);
+        assert.equal(await count(), before + 1);
+        assert.equal(await page.evaluate(() => new URL(metrics.sockets.at(-1).url).searchParams.get('resumptionToken')), 'test-go-away-handle');
+      }
+      await page.evaluate(() => metrics.sockets.at(-1).receive({ type: 'go_away', time_left_seconds: 0 }));
+      await page.locator('#end-btn').press('Enter');
+      const ended = await count();
+      await page.clock.fastForward(60000);
+      assert.equal(await count(), ended);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (payload.scenario === 'setup_backoff') {
       const count = () => page.evaluate(() => metrics.sockets.length);
       const failedSetup = () => page.evaluate(() => {
