@@ -27,13 +27,13 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       }
       return route.fulfill({ body: '', contentType: 'application/javascript' });
     });
-    if (payload.scenario === 'setup_backoff' || payload.scenario === 'go_away' || payload.scenario.startsWith('cancel_')) {
+    if (['setup_backoff', 'go_away', 'meter_recovery'].includes(payload.scenario) || payload.scenario.startsWith('cancel_')) {
       await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
       await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
     }
     await page.addInitScript(({ scenario }) => {
-      if (scenario === 'setup_backoff') Math.random = () => 0.25;
-      window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0 };
+      if (scenario === 'setup_backoff' || scenario === 'meter_recovery') Math.random = () => 0.25;
+      window.metrics = { streams: [], contexts: [], worklets: [], permissionCalls: 0, sockets: [], playbackResumes: 0, meterReads: 0 };
       if (scenario === 'manual_stop') localStorage.setItem('liveTurnMode', 'manual');
       if (scenario === 'rejected_resume') sessionStorage.setItem('liveResumptionToken', 'expired-handle');
       if (scenario.startsWith('cancel_first_')) sessionStorage.setItem('liveResumptionToken', 'kept-handle');
@@ -84,7 +84,11 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
           } };
         }
         createMediaStreamSource() { return node(); }
-        createAnalyser() { return { ...node(), frequencyBinCount: 128, getByteFrequencyData() {} }; }
+        createAnalyser() {
+          return { ...node(), frequencyBinCount: 128, getByteFrequencyData(bins) {
+            if (scenario === 'meter_recovery') { bins.fill(128); metrics.meterReads++; }
+          } };
+        }
         createGain() { return { ...node(), gain: { value: 1 } }; }
         close() { this.closeCount++; return Promise.resolve(); }
       };
@@ -138,6 +142,52 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       const ended = await count();
       await page.clock.fastForward(60000);
       assert.equal(await count(), ended);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (payload.scenario === 'meter_recovery') {
+      const mic = page.locator('#mic-btn');
+      const emit = message => page.evaluate(value => metrics.sockets.at(-1).receive(value), message);
+      const frames = async expected => {
+        await page.evaluate(() => {
+          window.frameSamples = [];
+          function sample() {
+            frameSamples.push(metrics.meterReads);
+            if (frameSamples.length < 5) requestAnimationFrame(sample);
+          }
+          requestAnimationFrame(sample);
+        });
+        await page.clock.runFor(100);
+        const result = await page.evaluate(() => {
+          const canvas = document.getElementById('visualizer');
+          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          return { counts: frameSamples.slice(1).map((value, i) => value - frameSamples[i]),
+            visible: pixels.some((value, i) => i % 4 === 3 && value > 0) };
+        });
+        assert.deepEqual(result, { counts: Array(4).fill(expected), visible: expected === 1 });
+      };
+      await mic.press('Enter');
+      await emit({ type: 'connected' });
+      await frames(1);
+      await page.evaluate(() => metrics.sockets.at(-1).close());
+      await page.clock.runFor(625);
+      assert.equal(await page.evaluate(() => metrics.sockets.length), 2);
+      await frames(0);
+      await emit({ type: 'connected' });
+      await frames(1);
+      await emit({ type: 'connected' });
+      await frames(1);
+      await emit({ type: 'go_away', time_left_seconds: 0 });
+      await page.clock.runFor(1000);
+      assert.equal(await page.evaluate(() => metrics.sockets.length), 3);
+      await frames(1);
+      await emit({ type: 'connected' });
+      await frames(1);
+      assert.deepEqual(await page.evaluate(() => [metrics.permissionCalls, metrics.worklets.length]), [1, 1]);
+      await mic.press('Enter');
+      await frames(0);
+      await page.locator('#end-btn').press('Enter');
+      await frames(0);
       assert.deepEqual(errors, []);
       return;
     }

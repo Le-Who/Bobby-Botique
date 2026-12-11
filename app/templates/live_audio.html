@@ -755,10 +755,10 @@ function setStatus(text, cls = '') {
 }
 
 let vizAnimId = null;
-let vizAnalyser = null;
 
-function startViz(analyser) {
-  vizAnalyser = analyser;
+function startViz() {
+  const analyser = activeMicCapture?.analyser;
+  if (!analyser || vizAnimId !== null) return;
   const bufLen = analyser.frequencyBinCount;
   const dataArr = new Uint8Array(bufLen);
 
@@ -793,7 +793,7 @@ function startViz(analyser) {
 }
 
 function stopViz() {
-  if (vizAnimId) cancelAnimationFrame(vizAnimId);
+  if (vizAnimId !== null) cancelAnimationFrame(vizAnimId);
   vizAnimId = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
@@ -960,6 +960,7 @@ function connectWS({ mode, reconnectAttempt = 0 } = {}) {
           setStatus('Настройки применены. Возвращаю микрофон…', '');
           void startMicCapture();
         } else if (recording && ws && ws.readyState === WebSocket.OPEN) {
+          startViz();
           if (liveSettings.live_turn_mode === 'manual') ws.send(JSON.stringify({ type: 'activity_start' }));
           setStatus('Соединение восстановлено. Продолжайте говорить.', 'active');
         } else if (controlledReconnectState) {
@@ -1193,9 +1194,9 @@ async function startMicCapture() {
     if (capture.context.state === 'suspended') await capture.context.resume();
     if (!isCurrent()) return;
     capture.source = capture.context.createMediaStreamSource(stream);
-    const analyser = capture.context.createAnalyser();
-    analyser.fftSize = 256;
-    capture.source.connect(analyser);
+    capture.analyser = capture.context.createAnalyser();
+    capture.analyser.fftSize = 256;
+    capture.source.connect(capture.analyser);
 
     failureMessage = 'AudioWorklet не поддерживается в этом браузере';
     await capture.context.audioWorklet.addModule('/static/js/audio-processor.js');
@@ -1225,7 +1226,7 @@ async function startMicCapture() {
     }
     setMicState({ isRecording: true, isConnecting: false });
     vizWrap.classList.add('recording');
-    startViz(analyser);
+    startViz();
     setStatus(liveSettings.live_turn_mode === 'manual' ? 'Слушаю… Нажмите ⏸️ в конце реплики.' : 'Слушаю… Можно говорить без нажатий между репликами.', 'active');
     haptic?.impactOccurred('medium');
   } catch (err) {

@@ -91,6 +91,10 @@ def test_go_away_uses_the_provided_remaining_time_or_defaults_if_it_is_not_a_num
     _run_lifecycle("go_away")
 
 
+def test_recording_meter_resumes_once_after_recovery_and_stops_on_pause_or_end():
+    _run_lifecycle("meter_recovery")
+
+
 def test_reconnect_backoff_grows_until_provider_setup_and_restarts_after_a_terminal_error():
     _run_lifecycle("setup_backoff")
 
