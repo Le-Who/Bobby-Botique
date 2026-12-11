@@ -1318,6 +1318,7 @@ function endSession() {
   resumptionToken = '';
   sessionStorage.removeItem('liveResumptionToken');
   
+  finalizeTranscriptDraft();
   if (ws) { ws.close(); ws = null; }
   
   flushPlayback();

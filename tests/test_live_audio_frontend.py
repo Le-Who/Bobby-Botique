@@ -58,6 +58,10 @@ def test_explicit_cancel_abandons_only_the_initial_microphone_connection(scenari
     _run_lifecycle(scenario)
 
 
+def test_ending_a_call_keeps_both_speakers_partial_transcripts_when_the_next_call_starts():
+    _run_lifecycle("end_transcript")
+
+
 def test_ending_a_call_then_cancelling_another_preserves_the_partial_transcript():
     _run_lifecycle("cancel_transcript")
 

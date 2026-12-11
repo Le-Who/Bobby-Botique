@@ -161,6 +161,34 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
       assert.deepEqual(errors, []);
       return;
     }
+    if (payload.scenario === 'end_transcript') {
+      const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
+      const rows = page.locator('#transcript-area p');
+      const receive = (input, output, first) => page.evaluate(({input, output, first}) => {
+        const socket = metrics.sockets.at(-1);
+        if (first) socket.receive({ type: 'connected' });
+        socket.receive({ type: 'input_transcript', text: input, finished: false });
+        socket.receive({ type: 'output_transcript', text: output });
+      }, {input, output, first});
+      const oldRows = ['Вы: Первый вопрос', 'AI: Первый ответ'];
+      await mic.press('Enter');
+      await receive('Первый вопрос', 'Первый ответ', true);
+      await page.waitForFunction(() => recording);
+      assert.deepEqual(await rows.allTextContents(), oldRows);
+      await page.evaluate(() => {
+        const s = metrics.sockets[0], onclose = s.onclose;
+        s.onclose = event => { window.deliverOldClose = () => onclose(event); };
+      });
+      await end.press('Enter');
+      assert.deepEqual(await rows.allTextContents(), oldRows);
+      await mic.press('Enter');
+      await receive('Новый', 'Начало', true);
+      await page.evaluate(() => window.deliverOldClose());
+      await receive('Новый вопрос', 'Начало ответа', false);
+      assert.deepEqual(await rows.allTextContents(), [...oldRows, 'Вы: Новый вопрос', 'AI: Начало ответа']);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (payload.scenario === 'cancel_transcript') {
       const mic = page.locator('#mic-btn'), end = page.locator('#end-btn');
       const rows = page.locator('#transcript-area .t-ai');
