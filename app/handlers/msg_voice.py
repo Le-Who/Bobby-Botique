@@ -197,44 +197,6 @@ async def _process_voice_pipeline_leased_impl(
             voice,
             ltm_epoch=ltm_epoch,
         )
-    elif intent == "search":
-        from app.intent_router import try_direct_intent
-
-        intent_result = await try_direct_intent(transcript)
-        if intent_result and intent_result.handled:
-            logging.info("Voice fast intent routing handled for user %s", user_id)
-            try:
-                await placeholder.edit_text(intent_result.text, parse_mode="Markdown")
-            except Exception:
-                pass
-            return
-
-        should_auto = _should_auto_route(transcript)
-        if should_auto and not attached_image:
-            logging.info("Voice auto-route triggered for user %s (SEARCH intent)", user_id)
-            await _auto_route_to_search(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                context,
-            )
-        else:
-            await _show_confirmation_ui(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                context,
-                intent=intent,
-                attached_image=attached_image,
-                memory_epoch=memory_epoch,
-                ltm_epoch=ltm_epoch,
-            )
     else:
         from app.intent_router import try_direct_intent
 
@@ -248,20 +210,7 @@ async def _process_voice_pipeline_leased_impl(
             return
 
         should_auto = _should_auto_route(transcript)
-
-        if should_auto and not attached_image:
-            logging.info("Voice auto-route triggered for user %s (LOW complexity)", user_id)
-            await _auto_route_to_chat(
-                placeholder,
-                transcript,
-                lang,
-                user_id,
-                voice_bytes,
-                voice,
-                update.message or placeholder,
-                ltm_epoch=ltm_epoch,
-            )
-        else:
+        if not should_auto or attached_image:
             await _show_confirmation_ui(
                 placeholder,
                 transcript,
@@ -273,6 +222,29 @@ async def _process_voice_pipeline_leased_impl(
                 intent=intent,
                 attached_image=attached_image,
                 memory_epoch=memory_epoch,
+                ltm_epoch=ltm_epoch,
+            )
+        elif intent == "search":
+            logging.info("Voice auto-route triggered for user %s (SEARCH intent)", user_id)
+            await _auto_route_to_search(
+                placeholder,
+                transcript,
+                lang,
+                user_id,
+                voice_bytes,
+                voice,
+                context,
+            )
+        else:
+            logging.info("Voice auto-route triggered for user %s (LOW complexity)", user_id)
+            await _auto_route_to_chat(
+                placeholder,
+                transcript,
+                lang,
+                user_id,
+                voice_bytes,
+                voice,
+                update.message or placeholder,
                 ltm_epoch=ltm_epoch,
             )
 
