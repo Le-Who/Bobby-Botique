@@ -90,7 +90,7 @@ async def _handle_document_clear_all_confirm(query, context, user_id):
     await query.answer(f"🗑️ Удалено {deleted_count} документов.")
 
 
-async def _handle_document_use_existing(query, context, user_id):
+async def _show_selected_document(query, user_id, *, heading, show_back=False):
     document_id = int(query.data.split(":")[2])
 
     document = await get_document_by_id(document_id, user_id)
@@ -105,13 +105,20 @@ async def _handle_document_use_existing(query, context, user_id):
 
     set_document_mode(user_id, True, document_id)
 
-    text = f"✅ **Используется существующий документ**\n\n📄 **{document['filename']}**\n📊 Страниц: {document['pages']}\n📅 Загружен: {document['created_at'][:10]}\n\nТеперь вы можете задавать вопросы по этому документу.\n\n💡 **Просто напишите ваш вопрос** - система автоматически найдет ответ в документе.\n\n🔄 **Для выхода из режима документов:**\n• Нажмите кнопку '❌ Отмена' ниже\n• Или отправьте команду /documents"
-    formatted_text, parse_mode = TelegramFormatter.format_text(text)
-    await query.edit_message_text(
-        formatted_text,
-        parse_mode=parse_mode,
-        reply_markup=build_keyboard(cancel_button("doc:cancel")),
+    text = (
+        f"✅ **{heading}**\n\n📄 **{document['filename']}**\n📊 Страниц: {document['pages']}\n"
+        f"📅 Загружен: {document['created_at'][:10]}\n\nТеперь вы можете задавать вопросы по этому документу.\n\n"
+        "💡 **Просто напишите ваш вопрос** - система автоматически найдет ответ в документе.\n\n"
+        "🔄 **Для выхода из режима документов:**\n• Нажмите кнопку '❌ Отмена' ниже\n• Или отправьте команду /documents"
     )
+    formatted_text, parse_mode = TelegramFormatter.format_text(text)
+    rows = [back_button("doc:select_document", "⬅️ Назад к списку")] if show_back else []
+    rows.append(cancel_button("doc:cancel"))
+    await query.edit_message_text(formatted_text, parse_mode=parse_mode, reply_markup=build_keyboard(*rows))
+
+
+async def _handle_document_use_existing(query, context, user_id):
+    await _show_selected_document(query, user_id, heading="Используется существующий документ")
 
 
 async def _handle_document_force_upload(query, context, user_id):
@@ -140,54 +147,28 @@ async def _handle_document_select_document(query, context, user_id):
                 raise e
         return
 
-    keyboard = []
-    for doc in documents[:10]:
-        keyboard.append(
-            [
-                InlineKeyboardButton(
-                    f"📄 {doc['filename'][:30]}...",
-                    callback_data=f"doc:select:{doc['id']}",
-                ),
-                InlineKeyboardButton("🗑️", callback_data=f"doc:delete_document:{doc['id']}"),
-            ]
-        )
+    await _edit_document_picker(
+        query, documents, "**Выберите документ для работы:**", back_button("doc:list", "↩️ Назад")
+    )
 
-    keyboard.append([InlineKeyboardButton("↩️ Назад", callback_data="doc:list")])
 
-    text = "📋 **Выберите документ для работы:**\n\nНажмите на документ, чтобы начать работу с ним."
-    formatted_text, parse_mode = TelegramFormatter.format_text(text)
+async def _edit_document_picker(query, documents, heading, last_row):
+    rows = [
+        [
+            InlineKeyboardButton(f"📄 {doc['filename'][:30]}...", callback_data=f"doc:select:{doc['id']}"),
+            InlineKeyboardButton("🗑️", callback_data=f"doc:delete_document:{doc['id']}"),
+        ]
+        for doc in documents[:10]
+    ]
+    text = f"📋 {heading}\n\nНажмите на документ, чтобы начать работу с ним."
+    formatted, parse_mode = TelegramFormatter.format_text(text)
     await query.edit_message_text(
-        formatted_text,
-        parse_mode=parse_mode,
-        reply_markup=InlineKeyboardMarkup(keyboard),
+        formatted, parse_mode=parse_mode, reply_markup=InlineKeyboardMarkup([*rows, last_row])
     )
 
 
 async def _handle_document_select(query, context, user_id):
-    document_id = int(query.data.split(":")[2])
-
-    document = await get_document_by_id(document_id, user_id)
-    if not document:
-        from app.utils.keyboards import error_with_back_keyboard
-
-        await query.edit_message_text(
-            t("doc.not_found"),
-            reply_markup=error_with_back_keyboard("doc:list", t("doc.to_documents")),
-        )
-        return
-
-    set_document_mode(user_id, True, document_id)
-
-    text = f"✅ **Выбран документ**\n\n📄 **{document['filename']}**\n📊 Страниц: {document['pages']}\n📅 Загружен: {document['created_at'][:10]}\n\nТеперь вы можете задавать вопросы по этому документу.\n\n💡 **Просто напишите ваш вопрос** - система автоматически найдет ответ в документе.\n\n🔄 **Для выхода из режима документов:**\n• Нажмите кнопку '❌ Отмена' ниже\n• Или отправьте команду /documents"
-    formatted_text, parse_mode = TelegramFormatter.format_text(text)
-    await query.edit_message_text(
-        formatted_text,
-        parse_mode=parse_mode,
-        reply_markup=build_keyboard(
-            back_button("doc:select_document", "⬅️ Назад к списку"),
-            cancel_button("doc:cancel"),
-        ),
-    )
+    await _show_selected_document(query, user_id, heading="Выбран документ", show_back=True)
 
 
 async def _handle_document_delete_document(query, context, user_id):
@@ -209,25 +190,8 @@ async def _handle_document_delete_document(query, context, user_id):
             text, parse_mode, reply_markup = await menus.get_documents_menu_content(user_id)
             await query.edit_message_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
         else:
-            keyboard = []
-            for doc in documents[:10]:
-                keyboard.append(
-                    [
-                        InlineKeyboardButton(
-                            f"📄 {doc['filename'][:30]}...",
-                            callback_data=f"doc:select:{doc['id']}",
-                        ),
-                        InlineKeyboardButton("🗑️", callback_data=f"doc:delete_document:{doc['id']}"),
-                    ]
-                )
-            keyboard.append([InlineKeyboardButton("❌ Отмена", callback_data="doc:cancel")])
-
-            text = "📋 *Выберите документ для работы:*\n\nНажмите на документ, чтобы начать работу с ним."
-            formatted_text, parse_mode = TelegramFormatter.format_text(text)
-            await query.edit_message_text(
-                formatted_text,
-                parse_mode=parse_mode,
-                reply_markup=InlineKeyboardMarkup(keyboard),
+            await _edit_document_picker(
+                query, documents, "*Выберите документ для работы:*", cancel_button("doc:cancel")
             )
 
         await query.answer(f"🗑️ Документ '{document['filename']}' удален.")
