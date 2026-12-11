@@ -14,6 +14,33 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_reader_highlight_downloads_follow_real_fences(monkeypatch):
+    import re
+
+    from app.web import quart_app
+
+    article = ""
+    monkeypatch.setattr("app.cache.get_long_message", AsyncMock(side_effect=lambda _: article))
+    client = quart_app.test_client()
+    for article, needed in [
+        ("Only `inline`.", False),
+        ('Example <div class="code-block" data-lang="py">.', False),
+        ("```py\nunclosed", False),
+        ("  ```py\n  x\n  ```", False),
+        ("~~~py\nx\n~~~", False),
+        ("```\n```", True),
+        ("# Notes\n\n```py\nx\n```", True),
+    ]:
+        response = await client.get("/webapp/reader?id=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        assert response.status_code == 200
+        head, body = (await response.get_data(as_text=True)).split("</head>", 1)
+        assert ('<div class="code-block" data-lang="' in body) == needed
+        resources = re.findall(r'(?:href|src)="[^"]*/highlight\.js/[^"]+"', head)
+        assert len(resources) == (3 if needed else 0), article
+        assert 'id="hljs-theme-light"' in head and 'id="hljs-theme-dark"' in head
+
+
+@pytest.mark.asyncio
 async def test_reader_all_shell_controls_and_article_headings_keep_distinct_targets(monkeypatch):
     import json
     import re

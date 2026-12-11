@@ -40,6 +40,10 @@ def _run_page(page_name: str, scenario: str, *, probe="miniapp_reader_probe.cjs"
             '<p><code>строка</code><a href="#test">пример</a><strong>привет</strong>'
             "<b>важно</b></p><pre>First</pre>"
         )
+    if scenario == "highlight_assets":
+        markdown = fixtures["markdown"]
+        toc = extract_toc(markdown)
+        body_html = markdown_to_reader_html(markdown, toc)
     if scenario == "code_actions":
         fences = "\n".join(f"```{lang}\n{snippet}```" for lang, snippet in fixtures["snippets"])
         body_html = markdown_to_reader_html(fences, [])
@@ -168,6 +172,14 @@ def test_memory_delete_window_has_exact_request_and_visible_result(scenario):
 )
 def test_reader_controls_have_observable_browser_results(scenario):
     _run_page("reader", scenario)
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["inline-only", "fenced-listing"])
+def test_reader_highlight_assets_do_not_gate_plain_articles(fenced):
+    markdown = "# Обзор\n\nСтрока с `примером`.\n\n## Подробности\n\nПолный ответ."
+    if fenced:
+        markdown += '\n\n```python\nprint("ёж & <лёд>")\n```'
+    _run_page("reader", "highlight_assets", probe="reader_highlight_probe.cjs", markdown=markdown, fenced=fenced)
 
 
 def test_reader_code_actions_keep_literal_program_text():

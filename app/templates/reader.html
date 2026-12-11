@@ -18,12 +18,17 @@
   <title>GemAI — Полный ответ</title>
   <meta name="description" content="Полный ответ ИИ GemAI Bot" />
 
+  {% if '<div class="code-block" data-lang="' in body_html -%}
   <link id="hljs-theme-light" rel="stylesheet"
         href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css"
         media="print" onload="this.media='all'; this.removeAttribute('onload')" />
   <link id="hljs-theme-dark" rel="stylesheet" disabled
         href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+  {%- else -%}
+  <link id="hljs-theme-light" rel="stylesheet" />
+  <link id="hljs-theme-dark" rel="stylesheet" disabled />
+  {%- endif %}
 
   <style>
     :root {
