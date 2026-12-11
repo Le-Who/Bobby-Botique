@@ -1,9 +1,16 @@
 import html
 import re
+from xml.etree import ElementTree
 
 import pytest
 
-from app.utils.text_format import format_text, sanitize_html_tags, split_text_safe
+from app.utils.text_format import (
+    format_text,
+    markdown_to_html,
+    sanitize_html_tags,
+    split_text_safe,
+    telegram_html_excerpt,
+)
 
 
 @pytest.fixture
@@ -470,3 +477,46 @@ class TestMarkdownToHtmlHorizontalRules:
 )
 def test_plain_split_preserves_exact_unicode_breaks(text, limit, chunks):
     assert split_text_safe(text, max_length=limit) == chunks
+
+
+def test_excerpt_keeps_all_reader_links_when_source_exceeds_visible_budget():
+    urls = [f"https://example.invalid/reader?часть={i}&имя={'глава' * 10}" for i in range(65)]
+    body = "\n".join(f"[Статья {i}]({url})" for i, url in enumerate(urls))
+    markup = "<b>Источники</b>\n\n" + markdown_to_html(body)
+    assert 4096 < len(markup.encode()) < 32_768
+    assert telegram_html_excerpt(markup, visible_limit=4011, overflow_prefix=4008) == markup
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_excerpt_distinguishes_whole_html_utf8_budget_from_visible_limit(extra):
+    prefix = '<b>Заголовок</b>\n\n<a href="https://example.invalid/'
+    suffix = '">🧪 ссылка &amp; текст</a>'
+    room = 32_768 - len((prefix + suffix).encode())
+    markup = prefix + "я" * (room // 2) + "x" * (room % 2 + extra) + suffix
+    assert len(markup.encode()) == 32_768 + extra
+    result = telegram_html_excerpt(markup, visible_limit=4000, overflow_prefix=3997)
+    root = ElementTree.fromstring(f"<root>{result}</root>")
+    assert len(result.encode()) <= 32_768
+    assert "".join(root.itertext()) == "Заголовок\n\n🧪 ссылка & текст"
+    assert (root.find("a") is not None) == (extra == 0)
+
+
+def test_excerpt_preserves_existing_many_span_wire_without_hiding_text():
+    markup = "<b>📑 Подробнее</b>\n\n" + " ".join(f"<b>{i}</b>" for i in range(105))
+    result = telegram_html_excerpt(markup, visible_limit=4013, overflow_prefix=4010)
+    root = ElementTree.fromstring(f"<root>{result}</root>")
+    assert result == markup
+    assert [tag.text for tag in root.iter("b")] == ["📑 Подробнее", *(str(i) for i in range(105))]
+    assert "".join(root.itertext()) == "📑 Подробнее\n\n" + " ".join(map(str, range(105)))
+
+
+@pytest.mark.parametrize("count", [55, 99, 100])
+def test_excerpt_keeps_both_html_tags_of_each_fenced_language_block(count):
+    codes = [f"print({i})" for i in range(count)]
+    markdown = "\n".join(f"```python\n{code}\n```" for code in codes)
+    card = "<b>📑 Подробнее</b>\n\n" + markdown_to_html(markdown)
+    root = ElementTree.fromstring(
+        f"<root>{telegram_html_excerpt(card, visible_limit=4013, overflow_prefix=4010)}</root>"
+    )
+    assert "".join(root.itertext()) == "📑 Подробнее\n\n" + "\n".join(codes)
+    assert [(s.get("class"), s.text) for s in root.findall("pre/code")] == [("language-python", code) for code in codes]

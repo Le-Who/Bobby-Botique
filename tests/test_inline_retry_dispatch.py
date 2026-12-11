@@ -4,6 +4,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from xml.etree import ElementTree
 
 import pytest
 from telegram import Update
@@ -182,3 +183,69 @@ async def test_selected_tone_uses_the_language_of_its_preview(registered, monkey
     generate.assert_awaited_once()
     assert t(f"inline.tone_hint_{tone}", expected) in generate.await_args.kwargs["system_instruction"]
     assert generate.await_args.kwargs["user_id"] == 7
+
+
+@pytest.mark.parametrize("case", ["code", "long-emphasis", "escape-at-cut", "emoji"])
+async def test_issued_details_button_edits_one_balanced_card(registered, monkeypatch, case):
+    app, wire = registered
+    jobs = []
+    code = "\n".join(['print("A & B")'] * 160)
+    content, expected = {
+        "code": (f"```python\n{code}\n```", code),
+        "long-emphasis": ("**" + "ж" * 4100 + "**", "ж" * 3997 + "…"),
+        "escape-at-cut": ("а" * 3995 + " & дальше", "а" * 3995 + " &…"),
+        "emoji": ("🧪" * 4000, "🧪" * 4000),
+    }[case]
+    answer = f"<tldr>Кратко</tldr><details>{content}</details><sources>Источник</sources>"
+    generate = AsyncMock(return_value=(answer, [], "fixture-model"))
+    monkeypatch.setattr("app.utils.background_tasks.get_task_manager", lambda: SimpleNamespace(submit=jobs.append))
+    monkeypatch.setattr(inline, "_inline_tabs_store", {})
+    monkeypatch.setattr(inline, "_generate_inline_answer", generate)
+    monkeypatch.setattr(inline, "get_inline_model", AsyncMock(return_value="fixture-model"))
+    monkeypatch.setattr(inline, "get_global_setting", AsyncMock(return_value="on"))
+    monkeypatch.setattr(inline, "store_inline_context", AsyncMock(return_value=False))
+    monkeypatch.setattr(inline, "api_logger", Mock())
+    monkeypatch.setattr(inline, "metrics_collector", AsyncMock())
+    user = {"id": 7, "is_bot": False, "first_name": "Fixture", "language_code": "ru"}
+    question = "Поясни пример"
+
+    async def dispatch(serial, field, **values):
+        update = Update.de_json({"update_id": serial, field: {"from": user, **values}}, app.bot)
+        await app.process_update(update)
+
+    await dispatch(1, "inline_query", id="choose", query=question, offset="")
+    article = next(card for card in wire.calls[0][1]["results"] if card["id"] == "friendly")
+    await dispatch(2, "chosen_inline_result", result_id=article["id"], query=question, inline_message_id="example")
+    [job] = jobs
+    await job
+    issued = wire.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]
+    assert issued["text"] == "📑 Подробнее"
+    wire.release.set()
+    await dispatch(
+        3,
+        "callback_query",
+        id="open",
+        chat_instance="fixture",
+        inline_message_id="example",
+        data=issued["callback_data"],
+    )
+    await app.stop()
+
+    assert [name for name, _ in wire.calls] == [
+        "answerInlineQuery",
+        "editMessageText",
+        "answerCallbackQuery",
+        "editMessageText",
+    ]
+    generate.assert_awaited_once()
+    card = wire.calls[-1][1]
+    assert card["inline_message_id"] == "example" and card["parse_mode"] == "HTML"
+    assert [button["text"] for button in card["reply_markup"]["inline_keyboard"][0]] == ["🔼 TL;DR", "🔗 Источники"]
+    root = ElementTree.fromstring(f"<root>{card['text']}</root>")
+    assert "".join(root.itertext()) == "📑 Подробнее\n\n" + expected
+    assert root[0].tag == "b"
+    if case == "code":
+        rendered = root.find("pre/code")
+        assert rendered is not None and rendered.get("class") == "language-python" and rendered.text == code
+    if case == "long-emphasis":
+        assert root[-1].tag == "b" and root[-1].text == "ж" * 3997 and root[-1].tail == "…"

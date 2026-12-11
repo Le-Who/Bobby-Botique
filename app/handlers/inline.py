@@ -65,7 +65,7 @@ from app.runtime_settings.pollinations_images import KEY as POLLINATIONS_IMAGE_S
 from app.tarot import SpreadType
 from app.utils.api_logger import api_logger
 from app.utils.metrics_middleware import MetricsMiddleware
-from app.utils.text_format import markdown_to_html, strip_formatting
+from app.utils.text_format import markdown_to_html, strip_formatting, telegram_html_excerpt
 
 register_controlled_text(
     "inline.system",
@@ -1694,10 +1694,6 @@ async def handle_inline_tab_switch(update: Update, context: ContextTypes.DEFAULT
         await query.answer("ℹ️ Этот раздел пуст.", show_alert=True)
         return
 
-    body = markdown_to_html(content)
-    if len(body) > 4000:
-        body = body[:3997] + "…"
-
     if segment_key == "tldr":
         has_sources = bool(segments.get("sources", "").strip())
         btn_row = [InlineKeyboardButton("📑 Подробнее", callback_data=f"inl_tab:details:{inline_message_id}")]
@@ -1717,11 +1713,17 @@ async def handle_inline_tab_switch(update: Update, context: ContextTypes.DEFAULT
         )
 
     _LABELS = {"tldr": "TL;DR", "details": "📑 Подробнее", "sources": "🔗 Источники"}
-    label = _LABELS.get(segment_key, segment_key)
+    label = _LABELS[segment_key]
+    heading_width = len(label) + 2
+    card = telegram_html_excerpt(
+        f"<b>{label}</b>\n\n{markdown_to_html(content)}",
+        visible_limit=heading_width + 4000,
+        overflow_prefix=heading_width + 3997,
+    )
 
     try:
         await query.edit_message_text(
-            text=f"<b>{label}</b>\n\n{body}",
+            text=card,
             parse_mode="HTML",
             reply_markup=reply_markup,
         )

@@ -3,6 +3,7 @@ import re
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 
 from telegram.constants import MessageLimit
 
@@ -285,6 +286,43 @@ def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
         for char in token:
             encoded = _ESCAPED_TEXT.get(char, char)
             yield _HtmlAtom(encoded, 1, char.isspace(), fitting_markup(len(encoded)))
+
+
+def telegram_html_excerpt(text: str, *, visible_limit: int, overflow_prefix: int) -> str:
+    """Fit one edit to both visible-code-point and raw UTF-8 limits, including any heading."""
+    if not 0 <= overflow_prefix < visible_limit <= MAX_MESSAGE_LENGTH:
+        raise ValueError("Invalid Telegram excerpt budget")
+    raw_limit = 32_768
+    if len(text) <= raw_limit:
+        balanced = sanitize_html_tags(text)
+        if len(balanced.encode()) <= raw_limit and (
+            len(balanced) <= visible_limit or len(html.unescape(_TAG_RE.sub("", balanced))) <= visible_limit
+        ):
+            return balanced
+
+    atoms = list(islice(_html_atoms(text, raw_limit), visible_limit + 1))
+    clipped = len(atoms) > visible_limit
+    if clipped:
+        del atoms[overflow_prefix:]
+    suffix = "…" if clipped else ""
+    markup_left = raw_limit - len(("".join(atom.encoded for atom in atoms) + suffix).encode())
+    active = _NO_MARKUP
+    pieces: list[str] = []
+    for atom in atoms:
+        markup = atom.markup
+        transition, opened = markup.from_previous(active)
+        if opened:
+            shared = len(markup.tags) - opened
+            for index, (name, opening) in enumerate(markup.tags[shared:], start=shared):
+                width = len(opening.encode()) + len(name) + 3
+                if width > markup_left:
+                    markup = _Markup.from_tags(markup.tags[:index])
+                    transition, _ = markup.from_previous(active)
+                    break
+                markup_left -= width
+        pieces.append(transition + atom.encoded)
+        active = markup
+    return "".join(pieces) + active.closing + suffix
 
 
 def _split_plain_text(text: str, window: int) -> list[str]:
