@@ -1191,7 +1191,6 @@ async def get_monthly_leaderboard(year: int, month: int, limit: int = 10, *, con
 
 async def get_admin_stats(today: date, *, conn=None) -> dict[str, Any]:
     delivery = await get_delivery_status(today, conn=conn)
-    total_subbed = delivery["total_subscribed"]
 
     played_rows = await db.db_query(
         """
@@ -1237,7 +1236,7 @@ async def get_admin_stats(today: date, *, conn=None) -> dict[str, Any]:
     recent_bank_fact_count = int(_row_get(bank_rows[0], "recent_fact_count", 0) or 0) if bank_rows else 0
 
     return {
-        "total_subscribed": total_subbed,
+        **delivery,
         "played_today": total_played,
         "finished_today": finished_count,
         "active_today": active_count,

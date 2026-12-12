@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.errors import ErrorCode, user_message_for_error_code
+from app.providers.stream_tasks import drain_provider_tasks
 from app.providers.stream_types import (
     FailurePhase,
     FinishKind,
@@ -148,16 +150,24 @@ class AIStreamCoordinator:
         raw_parts: list[str] = []
         terminal = None
         iterator = self._router.stream(request)
+        feedback_task: asyncio.Task[None] | None = None
+
+        async def _stop_feedback() -> None:
+            nonlocal feedback_task
+            if feedback_task is None:
+                return
+            task, feedback_task = feedback_task, None
+            task.cancel()
+            await drain_provider_tasks((task,))
+            if not task.cancelled() and (error := task.exception()) is not None:
+                logging.warning("Delayed feedback failed (%s)", type(error).__name__)
 
         async def _first_text() -> None:
             nonlocal first_visible
             if first_visible:
                 return
             first_visible = True
-            if feedback_task and not feedback_task.done():
-                feedback_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await feedback_task
+            await _stop_feedback()
             if user_id is not None:
                 await _invoke(self._mark_alive, user_id)
             await _invoke(self._on_first_text)
@@ -213,6 +223,7 @@ class AIStreamCoordinator:
                 if not is_terminal_event(event):
                     raise ProviderStreamProtocolError(f"Unsupported router event: {type(event).__name__}")
                 terminal = event
+                await _stop_feedback()
 
             if terminal is None:
                 raise ProviderStreamProtocolError("Router ended without a terminal event")
@@ -288,19 +299,18 @@ class AIStreamCoordinator:
                 voice_requested=voice_requested,
                 receipt=receipt,
             )
-        except asyncio.CancelledError:
-            raise
         finally:
-            aclose = getattr(iterator, "aclose", None)
-            if aclose is not None:
-                with contextlib.suppress(Exception, asyncio.CancelledError):
-                    await aclose()
-            if not feedback_task.done():
-                feedback_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await feedback_task
-            if user_id is not None:
-                await _invoke(self._clear_stall, user_id)
+            try:
+                await _stop_feedback()
+            finally:
+                try:
+                    aclose = getattr(iterator, "aclose", None)
+                    if aclose is not None:
+                        with contextlib.suppress(Exception):
+                            await aclose()
+                finally:
+                    if user_id is not None:
+                        await _invoke(self._clear_stall, user_id)
 
 
 __all__ = ["AIStreamCoordinator"]

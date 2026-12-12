@@ -239,7 +239,10 @@ class TaskQueue:
             or (not_before is not None and not math.isfinite(not_before))
         ):
             return QueueAdmission(AdmissionState.REJECTED, None, "invalid_schedule", store.storage_mode)
-        task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"queue:v2:{user_id}:{idempotency_key}"))
+        try:
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"queue:v2:{user_id}:{idempotency_key}"))
+        except UnicodeEncodeError:
+            return QueueAdmission(AdmissionState.REJECTED, None, "invalid_operation_id", store.storage_mode)
         try:
             payload = json.dumps(
                 {"data": data, "context": export_job_context()},
@@ -247,6 +250,8 @@ class TaskQueue:
                 separators=(",", ":"),
                 default=_encode,
             )
+            if not payload.isascii():
+                payload.encode("utf-8")
         except TypeError, ValueError:
             return QueueAdmission(AdmissionState.REJECTED, task_id, "invalid_job_payload", store.storage_mode)
         epoch = None
@@ -636,7 +641,7 @@ class TaskQueue:
 
     async def _worker(self, lane: str):
         idle_delay = MIN_IDLE_POLL_SECONDS
-        while True:
+        while self.running:
             work_available = self._work_available[lane]
             claim = None
             execution = heartbeat = None
@@ -708,7 +713,8 @@ class TaskQueue:
                 raise
             except Exception as error:
                 logging.warning("Queue worker unavailable (%s)", type(error).__name__)
-                idle_delay = await self._wait_for_work(work_available, idle_delay)
+                if self.running:
+                    idle_delay = await self._wait_for_work(work_available, idle_delay)
             finally:
                 if heartbeat is not None:
                     heartbeat.cancel()

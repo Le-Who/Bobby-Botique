@@ -149,6 +149,15 @@ async def test_malformed_race_winner_raises_without_terminal_or_mixed_text_and_a
 
 
 @pytest.mark.asyncio
+async def test_pre_text_failure_cannot_claim_that_a_winner_already_delivered_text(monkeypatch):
+    router, request, providers, _ = install_race(monkeypatch, [failure(FailurePhase.AFTER_TEXT)])
+    with pytest.raises(ProviderStreamProtocolError, match="AFTER_TEXT"):
+        async for event in router.stream(request):
+            pytest.fail(f"Unexpected event {event!r}")
+    assert all(provider.closed and provider.task.done() for provider in providers.values())
+
+
+@pytest.mark.asyncio
 async def test_loser_exception_before_winner_is_explicit_and_both_producers_are_awaited(monkeypatch):
     router, request, providers, _boundary = install_race(monkeypatch, [TextDelta("Winner"), completion()])
     winner_waiting = asyncio.Event()

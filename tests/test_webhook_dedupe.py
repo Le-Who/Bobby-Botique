@@ -158,6 +158,54 @@ async def test_rejected_command_claim_does_not_mirror_partial_redis_admission(mo
     assert "telegram:webhook:update:1" not in redis.claims
 
 
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_pending_command_conflict_does_not_block_retry_of_the_other_update(monkeypatch, accepted):
+    redis = _RedisClaims()
+    monkeypatch.setattr("app.webhook_dedupe.redis_client", redis)
+
+    async def claim(update_id):
+        return await claim_webhook_update(update_id, {}, asyncio.Lock(), payload=_command_payload())
+
+    owner = await claim(1)
+    with pytest.raises(WebhookDedupeUnavailable):
+        await claim(2)
+    if accepted:
+        await owner.confirm_enqueued()
+        assert await claim(2) is None
+    else:
+        await owner.release()
+        assert await claim(2) is not None
+
+
+async def test_renewed_first_key_does_not_mask_expiry_or_change_the_ttl_boundary(monkeypatch):
+    redis = _RedisClaims()
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr("app.webhook_dedupe.redis_client", redis)
+    monkeypatch.setattr("app.webhook_dedupe.time", SimpleNamespace(monotonic=lambda: clock.now))
+    seen, lock = {}, asyncio.Lock()
+    for clock.now, key in enumerate((1, 2, 1)):
+        redis.claims.clear()
+        assert await should_accept_webhook_update(key, seen, lock, ttl_seconds=3)
+    monkeypatch.setattr("app.webhook_dedupe.redis_client", None)
+    clock.now = 4
+    assert not await should_accept_webhook_update(2, seen, lock, ttl_seconds=3)
+    clock.now = 5
+    assert not await should_accept_webhook_update(1, seen, lock, ttl_seconds=3)
+    assert await should_accept_webhook_update(2, seen, lock, ttl_seconds=3)
+
+
+async def test_reclaimed_command_survives_eviction_of_its_tied_update_id(monkeypatch):
+    redis = _RedisClaims()
+    monkeypatch.setattr("app.webhook_dedupe.redis_client", redis)
+    seen, lock = {}, asyncio.Lock()
+    for update_id in (1, 2):
+        redis.claims.clear()
+        assert await should_accept_webhook_update(update_id, seen, lock, capacity=2, payload=_command_payload())
+    assert await should_accept_webhook_update(3, seen, lock, capacity=2)
+    redis.available = False
+    assert not await should_accept_webhook_update(4, seen, lock, capacity=2, payload=_command_payload())
+
+
 @pytest.mark.parametrize("cancel_at", [1, 2])
 async def test_unacknowledged_redis_write_is_not_mirrored_as_confirmed(monkeypatch, cancel_at):
     redis = _RedisClaims()

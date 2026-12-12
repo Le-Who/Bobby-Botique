@@ -1798,27 +1798,6 @@ def _parse_admin_trivia_question(raw, index: int):
     return parse_admin_question(raw, index)
 
 
-def _serialize_trivia_conflict(exc):
-    conflict = exc.conflict
-    return {
-        "message": str(exc),
-        "method": conflict.match.method,
-        "confidence": conflict.match.score,
-        "reason": conflict.match.reason,
-        "existing": {
-            "date": conflict.existing.puzzle_date.isoformat() if conflict.existing.puzzle_date else None,
-            "lane": conflict.existing.lane,
-            "position": conflict.existing.position,
-            "question": conflict.existing.question,
-            "identity": {
-                "subject": conflict.existing.identity.subject,
-                "relation": conflict.existing.identity.relation,
-                "answer": conflict.existing.identity.answer,
-            },
-        },
-    }
-
-
 def _serialize_daily_trivia_puzzle(puzzle):
     from app.repos.daily_trivia import editor_question_payload
 
@@ -1867,9 +1846,6 @@ async def api_admin_dailytrivia_stats():
             ]
         )
     )
-    delivery_info = await daily_trivia_repo.get_delivery_status(today)
-    stats["sent_today"] = delivery_info.get("sent_today", 0)
-    stats["pending_today"] = delivery_info.get("pending_today", 0)
     return jsonify(stats)
 
 

@@ -246,6 +246,17 @@ class _HtmlAtom:
     whitespace: bool
     markup: _Markup
 
+    def text_slice(self, start: int, end: int | None = None) -> _HtmlAtom:
+        text = self.encoded[start:end]
+        return _HtmlAtom(text, len(text), text[-1].isspace(), self.markup)
+
+    def trailing_word_length(self) -> int:
+        if self.whitespace:
+            return 0
+        if self.visible_length == 1:
+            return len(self.encoded)
+        return len(self.encoded.rsplit(None, 1)[-1])
+
 
 _NO_MARKUP = _Markup()
 _ESCAPED_TEXT = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
@@ -282,6 +293,12 @@ def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
             markup = _Markup.from_tags(tuple(tags)) if tags else _NO_MARKUP
             markup_changed = False
             by_encoded_length.clear()
+        if token[0] not in _ESCAPED_TEXT:
+            width = min(MAX_MESSAGE_LENGTH, max_length)
+            for offset in range(0, len(token), width):
+                run = token[offset : offset + width]
+                yield _HtmlAtom(run, len(run), run[-1].isspace(), fitting_markup(1))
+            continue
         if token.startswith("&") and token.endswith(";"):
             visible = _decode_entity(token)
             if visible and len(token) <= max_length and (token in _NAMED_TELEGRAM_ENTITIES or token.startswith("&#")):
@@ -368,42 +385,49 @@ def split_text_safe(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str
         chunk_atoms: list[_HtmlAtom] = []
         active = _NO_MARKUP
         raw_length = visible_length = formatting_count = 0
-        preferred: tuple[int, str] | None = None
+        preferred: tuple[int, int] | None = None
 
         while atom is not None:
             markup = atom.markup
             transition, opened_tags = markup.from_previous(active)
-            piece = transition + atom.encoded
-            proposed_length = raw_length + len(piece)
+            available = max_length - raw_length - len(transition) - len(markup.closing)
+            remaining = MAX_MESSAGE_LENGTH - visible_length
+            take = min(available, remaining)
+            if 0 < take < atom.visible_length and formatting_count + opened_tags <= _MAX_FORMATTING_ENTITIES:
+                pending.appendleft(atom.text_slice(take))
+                atom = atom.text_slice(0, take)
             if (
-                proposed_length + len(markup.closing) > max_length
-                or visible_length + atom.visible_length > MAX_MESSAGE_LENGTH
+                len(atom.encoded) > available
+                or atom.visible_length > remaining
                 or formatting_count + opened_tags > _MAX_FORMATTING_ENTITIES
             ):
+                pending.appendleft(atom)
                 if preferred is not None:
-                    cut, closing = preferred
-                    pending.extendleft(reversed([*chunk_atoms[cut:], atom]))
-                    chunks.append("".join(pieces[:cut]) + closing)
-                else:
-                    pending.appendleft(atom)
-                    chunks.append("".join(pieces) + active.closing)
+                    cut, tail = preferred
+                    pending.extendleft(reversed(chunk_atoms[cut:]))
+                    del pieces[cut:]
+                    active = chunk_atoms[cut - 1].markup
+                    if tail:
+                        pending.appendleft(chunk_atoms[cut - 1].text_slice(-tail))
+                        pieces[-1] = pieces[-1][:-tail]
                 break
 
+            piece = transition + atom.encoded
             pieces.append(piece)
             chunk_atoms.append(atom)
             active = markup
-            raw_length = proposed_length
+            raw_length += len(piece)
             visible_length += atom.visible_length
             formatting_count += opened_tags
-            if atom.whitespace and (
-                raw_length + len(markup.closing) >= max_length // 2
-                or visible_length >= MAX_MESSAGE_LENGTH // 2
+            tail = atom.trailing_word_length()
+            if tail < len(atom.encoded) and (
+                raw_length - tail + len(markup.closing) >= max_length // 2
+                or visible_length - tail >= MAX_MESSAGE_LENGTH // 2
                 or formatting_count >= _MAX_FORMATTING_ENTITIES // 2
             ):
-                preferred = len(pieces), markup.closing
+                preferred = len(pieces), tail
             atom = pending.popleft() if pending else next(atoms, None)
-        else:
-            chunks.append("".join(pieces) + active.closing)
+        chunks.append("".join(pieces) + active.closing)
 
     return chunks
 

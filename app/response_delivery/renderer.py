@@ -683,6 +683,11 @@ class TelegramRenderSession:
             start = max(0, len(self._draft_text) - len(text) - 2)
             self._literal_draft = _DRAFT_MARKDOWN.search(self._draft_text, start) is None
         limit = self._renderer._message_limit
+        now = time.monotonic()
+        edit_due = (
+            self._pending_chars >= self._renderer._min_chunk_size
+            and now - self._last_edit >= self._renderer._debounce_seconds
+        )
         if type(text) is not str or limit > MAX_MESSAGE_LENGTH:
             self._literal_chars = None
         if self._literal_draft and self._literal_chars is not None:
@@ -694,6 +699,9 @@ class TelegramRenderSession:
             formatted = None
             fits = self._literal_chars <= limit
         else:
+            size = len(self._draft_text)
+            if not edit_due and not (size - len(text) <= limit < size):
+                return
             visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
             if not visible_draft.strip():
                 return
@@ -703,33 +711,23 @@ class TelegramRenderSession:
             self._long_read_pending = True
             frozen = self._renderer._summary(visible_draft)
             frozen += "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
-            try:
-                await self._renderer._edit_with_retry(
-                    frozen,
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
-                record_first_visible_text()
-            except Exception as exc:
-                logging.debug("Could not freeze pending Long Read draft: %s", exc)
+            if not fits_telegram_html(frozen, MAX_MESSAGE_LENGTH):
+                return
+            formatted = frozen
+        elif not edit_due:
             return
-
-        now = time.monotonic()
-        if (
-            self._pending_chars >= self._renderer._min_chunk_size
-            and now - self._last_edit >= self._renderer._debounce_seconds
-        ):
-            try:
-                await self._renderer._edit_with_retry(
-                    (formatted if formatted is not None else html.escape(visible_draft)) + " ▌",
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
-                self._last_edit = now
-                self._pending_chars = 0
-                record_first_visible_text()
-            except Exception as exc:
-                logging.debug("Progressive Telegram edit failed: %s", exc)
+        else:
+            if formatted is None:
+                formatted = html.escape(visible_draft)
+            if fits_telegram_html(formatted + " ▌", limit):
+                formatted += " ▌"
+        try:
+            await self._renderer._edit_with_retry(formatted, parse_mode="HTML", reply_markup=None)
+            self._last_edit = now
+            self._pending_chars = 0
+            record_first_visible_text()
+        except Exception as exc:
+            logging.debug("Progressive Telegram edit failed: %s", exc)
 
     async def show_status(
         self,

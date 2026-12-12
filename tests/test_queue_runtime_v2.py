@@ -90,6 +90,36 @@ async def test_actual_worker_cancel_during_uncertain_effect_is_unknown(monkeypat
         await queue.stop()
 
 
+async def test_stopping_worker_never_claims_again_when_handler_returns_on_cancellation():
+    queue = TaskQueue(max_workers=1, store=MemoryQueueStore())
+    entered = asyncio.Event()
+    effects = []
+
+    async def handler(index):
+        effects.append(index)
+        if index == 0:
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return JobResult(JobOutcome.UNKNOWN_DELIVERY)
+        return JobResult(JobOutcome.SUCCEEDED)
+
+    queue.register_handler("test_shutdown", handler, lane="deferred")
+    first, second = [
+        await queue.enqueue_job(0, "test_shutdown", {"index": i}, idempotency_key=str(i), lane="deferred")
+        for i in range(2)
+    ]
+    await queue.start()
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+    finally:
+        await asyncio.wait_for(queue.stop(), 1)
+    assert effects == [0]
+    assert (await queue.read_job(first.task_id)).state is JobState.UNKNOWN_DELIVERY
+    assert (await queue.read_job(second.task_id)).state is JobState.QUEUED
+
+
 async def test_three_delayed_jobs_leave_maintenance_worker_free():
     queue = TaskQueue(store=MemoryQueueStore())
     finished = asyncio.Event()
@@ -113,6 +143,23 @@ async def test_three_delayed_jobs_leave_maintenance_worker_free():
         assert stats["lanes"]["deferred"]["running"] == 0
     finally:
         await queue.stop()
+
+
+@pytest.mark.parametrize("field", ["payload", "operation_id"])
+async def test_malformed_unicode_rejected_before_any_storage_mutation(field):
+    store = MemoryQueueStore()
+    queue = TaskQueue(store=store)
+    invalid = chr(0xD800)
+    result = await queue.enqueue_job(
+        0,
+        "deferred_ai_response",
+        {"value": invalid if field == "payload" else "valid"},
+        idempotency_key=invalid if field == "operation_id" else "valid",
+        lane="deferred",
+    )
+    assert result.state is AdmissionState.REJECTED
+    assert result.reason_code == ("invalid_job_payload" if field == "payload" else "invalid_operation_id")
+    assert not store.jobs and not store.lanes
 
 
 async def test_unknown_kind_rejected_before_any_storage_mutation():

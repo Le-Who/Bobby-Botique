@@ -1028,8 +1028,12 @@ async def test_admin_trivia_stats_exposes_aliases_and_configured_gemini_models()
     with (
         patch("app.web._is_authenticated", return_value=True),
         patch("app.web.settings", SimpleNamespace(AVAILABLE_MODELS=["gemini-3.7-flash", "gemini-3.6-flash"])),
-        patch("app.repos.daily_trivia.get_admin_stats", new_callable=AsyncMock, return_value={}),
-        patch("app.repos.daily_trivia.get_delivery_status", new_callable=AsyncMock, return_value={}),
+        patch("app.repos.daily_trivia.db.db_query", new_callable=AsyncMock, return_value=[]),
+        patch(
+            "app.repos.daily_trivia.get_delivery_status",
+            new_callable=AsyncMock,
+            return_value={"total_subscribed": 7, "sent_today": 3, "pending_today": 4},
+        ) as delivery,
         patch(
             "app.repos.settings_repo.get_global_setting",
             new_callable=AsyncMock,
@@ -1040,6 +1044,8 @@ async def test_admin_trivia_stats_exposes_aliases_and_configured_gemini_models()
 
     body = await response.get_json()
     assert response.status_code == 200
+    delivery.assert_awaited_once()
+    assert (body["total_subscribed"], body["sent_today"], body["pending_today"]) == (7, 3, 4)
     assert body["llm_models"] == [
         "gemini-primary",
         "gemini-economy",

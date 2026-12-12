@@ -55,12 +55,22 @@ def _play_button(label: str = "🧠 Пройти снова") -> InlineKeyboardB
     return daily_trivia_play_button(label)
 
 
+type _Rankings = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+
+
+async def _load_rankings(puzzle_date: date) -> _Rankings:
+    daily = await repo.get_daily_leaderboard(puzzle_date, limit=100)
+    monthly = await repo.get_monthly_leaderboard(puzzle_date.year, puzzle_date.month, limit=3)
+    return daily, monthly
+
+
 async def render_result_body(
     user_id: int,
     puzzle_date: date,
+    *,
+    rankings: _Rankings | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     result = await repo.get_or_create_result(user_id, puzzle_date)
-    leaderboard = await repo.get_daily_leaderboard(puzzle_date, limit=5)
 
     if result.status != "completed":
         answered = result.current_question
@@ -77,7 +87,8 @@ async def render_result_body(
         )
         return text, keyboard
 
-    rank_rows = await repo.get_daily_leaderboard(puzzle_date, limit=100)
+    rank_rows, monthly_lb = rankings if rankings is not None else await _load_rankings(puzzle_date)
+    leaderboard = rank_rows[:5]
     rank = None
     for idx, row in enumerate(rank_rows, start=1):
         if int(row.get("user_id", 0)) == user_id:
@@ -107,7 +118,6 @@ async def render_result_body(
     else:
         lines.append("Пока нет завершённых результатов.")
 
-    monthly_lb = await repo.get_monthly_leaderboard(puzzle_date.year, puzzle_date.month, limit=3)
     if monthly_lb:
         month_medals = ["🥇", "🥈", "🥉"]
         lines.append("")
@@ -208,21 +218,24 @@ async def refresh_stale_result_messages(
     _log = _logging.getLogger(__name__)
 
     stale_prompts = await repo.get_stale_active_prompts(puzzle_date, stale_seconds)
+    rankings = None
 
     for prompt in stale_prompts:
         uid = int(prompt["user_id"])
         if uid == exclude_user_id:
             continue
+        if rankings is None:
+            try:
+                rankings = await _load_rankings(puzzle_date)
+            except Exception as exc:
+                _log.warning("trivia: rankings unavailable (%s)", type(exc).__name__)
+                return
         try:
-            text, keyboard = await render_result_body(uid, puzzle_date)
+            text, keyboard = await render_result_body(uid, puzzle_date, rankings=rankings)
             ok = await _edit_prompt_to_result(bot, prompt, text, keyboard)
             if ok:
                 await repo.mark_prompt_refreshed(uid, puzzle_date)
             else:
                 await repo.deactivate_prompt_message(uid, puzzle_date)
         except Exception as exc:
-            _log.warning("trivia: stale refresh failed user=%s: %s", uid, exc)
-            try:
-                await repo.deactivate_prompt_message(uid, puzzle_date)
-            except Exception:
-                pass
+            _log.warning("trivia: stale refresh failed user=%s (%s)", uid, type(exc).__name__)

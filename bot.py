@@ -23,6 +23,7 @@ import signal
 import threading
 import time
 from asyncio import QueueFull
+from collections import OrderedDict
 
 from telegram import Update
 from telegram.ext import Application, CallbackQueryHandler, ContextTypes
@@ -475,7 +476,7 @@ async def run_bot_with_retry():
             webhook_path = _telegram_webhook_path(settings.TELEGRAM_BOT_TOKEN)
             full_url = f"{webhook_url.rstrip('/')}{webhook_path}"
             webhook_secret = (settings.WEBHOOK_SECRET_TOKEN or "").strip()
-            seen_update_ids: dict[object, float] = {}
+            seen_update_ids: OrderedDict[object, float] = OrderedDict()
             seen_lock = asyncio.Lock()
             webhook_admission = WebhookAdmissionGate()
             dedup_ttl_seconds = 86_400.0

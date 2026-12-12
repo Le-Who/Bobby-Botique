@@ -297,6 +297,16 @@ class WireRedis(QueueRedis):
         return json.dumps(result)
 
 
+async def test_redis_cancel_replay_when_job_has_expired(monkeypatch):
+    from app.queue_contracts import QueueConflict
+    from app.queue_store import RedisQueueStore
+
+    store = RedisQueueStore(WireRedis())
+    monkeypatch.setattr(store, "_script", AsyncMock(return_value="null"))
+    with pytest.raises(QueueConflict, match="revision_conflict"):
+        await store.request_cancel("expired", expected_revision=2, actor="admin", operation_id="later")
+
+
 @pytest.fixture(autouse=True)
 def offline_runtime_settings(monkeypatch):
     @asynccontextmanager

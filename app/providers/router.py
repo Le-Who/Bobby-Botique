@@ -1622,6 +1622,8 @@ class ProviderRouter:
                             record_race_outcome(model_used, "winner", kind="key")
                             first_delta = race_event
                             break
+                        if isinstance(race_event, StreamFailed) and race_event.phase is FailurePhase.AFTER_TEXT:
+                            raise ProviderStreamProtocolError("Provider reported AFTER_TEXT before text")
                         if (
                             isinstance(race_event, StreamFailed)
                             and race_event.retry is not RetryDisposition.TRY_NEXT_KEY

@@ -7,6 +7,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping
+from itertools import islice, takewhile
 
 try:
     from app.cache import redis_client
@@ -70,13 +71,12 @@ class WebhookUpdateClaim:
         async with self.lock:
             now = time.monotonic()
             remembered = self.keys[-self.capacity :]
-            overflow = len(self.history) + sum(key not in self.history for key in remembered) - self.capacity
+            for key in remembered:
+                self.history.pop(key, None)
+            overflow = len(self.history) + len(remembered) - self.capacity
             if overflow > 0:
-                oldest = sorted(
-                    ((key, ts) for key, ts in self.history.items() if key not in remembered), key=lambda item: item[1]
-                )[: max(overflow, max(1, self.capacity // 10))]
-                for key, _ in oldest:
-                    self.history.pop(key, None)
+                for key in list(islice(self.history, max(overflow, self.capacity // 10))):
+                    del self.history[key]
             for key in remembered:
                 self.history[key] = now
         if self.client:
@@ -149,7 +149,8 @@ async def claim_webhook_update(
 
     Redis is the primary guard so overlapping old/new bot containers cannot both
     process the same webhook update during deploys. The in-process map remains a
-    bounded history of confirmed admissions and supports no-Redis local/dev mode.
+    bounded history of confirmed admissions in monotonic confirmation order.
+    Start it empty and only mutate it through this protocol.
     Pending, legacy and unknown claims remain retryable. An accepted marker is
     bounded evidence of the local queue handoff, not crash-durable processing.
     """
@@ -163,30 +164,33 @@ async def claim_webhook_update(
     redis_failure = None
     if redis_client:
         try:
-            for redis_key in claim.redis_keys:
+            for index, redis_key in enumerate(claim.redis_keys):
                 claimed = await redis_client.set(redis_key, claim.pending, ex=ttl, nx=True)
                 if not claimed:
-                    value = await redis_client.get(redis_key)
+                    try:
+                        value = await redis_client.get(redis_key)
+                    finally:
+                        if index:
+                            await claim.release()
                     if isinstance(value, bytes):
                         value = value.decode("ascii", errors="replace")
                     if isinstance(value, str) and value.startswith("accepted:"):
-                        await claim.release()
                         return None
                     raise WebhookDedupeUnavailable("Webhook reservation is pending or unknown")
         except Exception as exc:
             redis_failure = exc
             logger.warning("Webhook Redis dedupe unavailable; deferring new admission type=%s", type(exc).__name__)
 
-    now = time.monotonic()
     async with seen_lock:
-        stale = [uid for uid, ts in seen_update_ids.items() if now - ts > ttl_seconds]
-        for uid in stale:
-            seen_update_ids.pop(uid, None)
+        now = time.monotonic()
+        stale = takewhile(lambda uid: now - seen_update_ids[uid] > ttl_seconds, seen_update_ids)
+        for uid in list(stale):
+            del seen_update_ids[uid]
+        duplicate = (not redis_client or redis_failure is not None) and any(key in seen_update_ids for key in keys)
 
-        if (not redis_client or redis_failure is not None) and any(key in seen_update_ids for key in keys):
-            await claim.release()
-            return None
-        if redis_failure is not None:
-            raise WebhookDedupeUnavailable from redis_failure
-
-        return claim
+    if duplicate:
+        await claim.release()
+        return None
+    if redis_failure is not None:
+        raise WebhookDedupeUnavailable from redis_failure
+    return claim

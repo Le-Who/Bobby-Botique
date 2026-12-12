@@ -95,7 +95,7 @@ async def test_literal_draft_freezes_at_the_full_formatter_boundary(limit, chunk
         if prefix.strip() and not frozen:
             escaped = html.escape(prefix)
             if fits_telegram_html(escaped, limit):
-                expected.append(escaped + " ▌")
+                expected.append(escaped + " ▌" if fits_telegram_html(escaped + " ▌", limit) else escaped)
             else:
                 expected.append(
                     renderer._summary(prefix) + "\n\n... 📝 <i>[Текст получается очень длинным, формирую статью]</i>"
@@ -173,6 +173,55 @@ async def test_literal_draft_spanning_deltas_switches_to_full_markdown_rendering
         _formatted_html(prefix + "---\n\n**после**") + " ▌",
     ]
     assert [edit["text"] for edit in transport.edits] == expected
+
+
+@pytest.mark.asyncio
+async def test_debounced_edits_keep_skipped_text_and_final_keyboard(monkeypatch):
+    now = 1.0
+    monkeypatch.setattr("app.response_delivery.renderer.time", SimpleNamespace(monotonic=lambda: now))
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, min_chunk_size=1).open()
+    await session.append("Start ")
+    await session.append("**bold")
+    assert [edit["text"] for edit in transport.edits] == ["Start  ▌"]
+    now += 1
+    await session.append("**")
+    assert transport.edits[-1]["text"] == "Start <b>bold</b> ▌"
+    await session.append(" end")
+    await session.finalize(displayed_text="Start **bold** end", title="Answer", actions=_actions())
+    assert [edit["text"] for edit in transport.edits][-1] == "Start <b>bold</b> end"
+    assert transport.edits[-1]["reply_markup"] == _actions()
+
+
+@pytest.mark.asyncio
+async def test_crossing_the_long_read_limit_freezes_the_draft_even_during_debounce(monkeypatch):
+    monkeypatch.setattr("app.response_delivery.renderer.time", SimpleNamespace(monotonic=lambda: 10))
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport).open()
+    await session.append("a" * 24)
+    await session.append("b" * 4000)
+    await session.append("c" * 4000)
+    assert len(transport.edits) == 2
+    assert "формирую статью" in transport.edits[-1]["text"]
+    assert len(transport.edits[-1]["text"]) <= 4000
+
+
+@pytest.mark.asyncio
+async def test_filtered_trace_crossing_the_raw_limit_respects_debounce(monkeypatch):
+    monkeypatch.setattr("app.response_delivery.renderer.time", SimpleNamespace(monotonic=lambda: 10))
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, message_limit=30).open()
+    await session.append("a" * 24)
+    await session.append("\n[tool_code]\n")
+    assert len(transport.edits) == 1
+
+
+@pytest.mark.asyncio
+async def test_draft_cursor_never_overflows_the_formatted_message_budget():
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, message_limit=30, min_chunk_size=1, debounce_seconds=0).open()
+    await session.append("**" + "x" * 23 + "**")
+    assert [edit["text"] for edit in transport.edits] == ["<b>" + "x" * 23 + "</b>"]
 
 
 @pytest.mark.asyncio

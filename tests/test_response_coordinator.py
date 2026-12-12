@@ -262,6 +262,62 @@ async def test_cancellation_rethrows_after_request_lifecycle_cleanup():
 
 
 @pytest.mark.asyncio
+async def test_terminal_without_text_retires_delayed_feedback_before_finalizing():
+    events = []
+
+    class SlowSession(FakeSession):
+        async def finalize(self, **kwargs):
+            events.append("final")
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return await super().finalize(**kwargs)
+
+    coordinator = AIStreamCoordinator(
+        FakeRouter([StreamDeferred("task")]),
+        SlowSession(),
+        delayed_feedback=lambda: events.append("late status"),
+        clear_network_stall=lambda _: events.append("cleared"),
+        feedback_delay=0,
+    )
+    assert isinstance(await coordinator.run(_request(), _presentation()), DeferredDelivery)
+    assert events == ["final", "cleared"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_while_retiring_feedback_waits_for_cleanup_and_stops_delivery():
+    started, cleaning, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def feedback():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await asyncio.sleep(0)
+            finished.set()
+
+    class Router:
+        async def stream(self, request):
+            await started.wait()
+            yield TextDelta("ready")
+            yield _completed()
+
+    session = FakeSession()
+    cleared = []
+    coordinator = AIStreamCoordinator(
+        Router(), session, delayed_feedback=feedback, feedback_delay=0, clear_network_stall=cleared.append
+    )
+    owner = asyncio.create_task(coordinator.run(_request(), _presentation()))
+    await cleaning.wait()
+    owner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert finished.is_set()
+    assert cleared == [7]
+    assert not session.appended and not session.finalize_calls
+
+
+@pytest.mark.asyncio
 async def test_default_delayed_status_keeps_cancel_generation_action():
     status_visible = asyncio.Event()
 

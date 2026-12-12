@@ -10,6 +10,7 @@ All tests run fully offline:
 from __future__ import annotations
 
 import json
+from itertools import product
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -429,6 +430,13 @@ class TestPickRandomWord:
 
 class TestDamerauLevenshtein:
     """Verify the string distance metric covers all four edit operations."""
+
+    def test_typo_thresholds_preserve_exact_decisions_including_transpositions(self):
+        words = ["".join(chars) for size in range(5) for chars in product("аб", repeat=size)]
+        for left, right in product(words, repeat=2):
+            distance = _damerau_levenshtein(left, right)
+            for limit in (0, 1, 2):
+                assert _damerau_levenshtein(left, right, limit=limit) == min(distance, limit + 1)
 
     def test_equal_strings(self):
         assert _damerau_levenshtein("кот", "кот") == 0

@@ -37,6 +37,8 @@ from app.games.ai_budget import (
     record_result,
 )
 from app.games.edit_distance import restricted_edit_distance
+from app.games.typos import LATIN_TO_CYRILLIC
+from app.games.typos import allowed_edits as _allowed_edits
 from app.observability.workload_events import observe_workload_call
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
 from app.providers.gemini_config import build_generate_content_config
@@ -148,23 +150,6 @@ _HINTS_PROMPT = (
 register_controlled_text("crocodile.hints.classic", _HINTS_PROMPT, "Крокодил: три подсказки")
 
 
-_EN_TO_RU_HOMOGLYPHS = {
-    "a": "а",
-    "c": "с",
-    "e": "е",
-    "o": "о",
-    "p": "р",
-    "x": "х",
-    "y": "у",
-    "k": "к",
-    "m": "м",
-    "t": "т",
-    "h": "н",
-    "b": "в",
-}
-_RU_TO_EN_HOMOGLYPHS = {v: k for k, v in _EN_TO_RU_HOMOGLYPHS.items()}
-
-
 _YO_MAP = str.maketrans("ёЁ", "еЕ")
 _STRIP_PUNCT = str.maketrans("", "", ".,!?;:…—–-")
 
@@ -189,31 +174,12 @@ def _homogenize_pair(target: str, guess: str) -> tuple[str, str]:
     g_ru = sum(1 for c in g if "\u0400" <= c <= "\u04ff")
 
     if t_ru > 0 or g_ru > 0:
-        t_clean = "".join(_EN_TO_RU_HOMOGLYPHS.get(c, c) for c in t)
-        g_clean = "".join(_EN_TO_RU_HOMOGLYPHS.get(c, c) for c in g)
-    else:
-        t_clean = "".join(_RU_TO_EN_HOMOGLYPHS.get(c, c) for c in t)
-        g_clean = "".join(_RU_TO_EN_HOMOGLYPHS.get(c, c) for c in g)
-
-    return t_clean, g_clean
+        return t.translate(LATIN_TO_CYRILLIC), g.translate(LATIN_TO_CYRILLIC)
+    return t, g
 
 
 def _damerau_levenshtein(s: str, t: str, *, limit: int | None = None) -> int:
     return restricted_edit_distance(s, t, limit=limit)
-
-
-def _allowed_edits(length: int) -> int:
-    """Max edit distance to still consider a guess a correct typo.
-
-    ≤4 chars  → 0 edits  (Кот ≠ Кит — distinct short words)
-    5–7 chars → 1 edit   (Мангуст → Монгуст ✓)
-    ≥8 chars  → 2 edits  (Крокодил → Крокодил ✓, longer words allow more)
-    """
-    if length <= 4:
-        return 0
-    if length <= 7:
-        return 1
-    return 2
 
 
 @functools.lru_cache(maxsize=4096)

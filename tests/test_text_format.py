@@ -195,6 +195,11 @@ def test_italic_substitutions_only_scan_text_that_contains_their_delimiter(monke
     assert visited == {"__", "*", "_"}
 
 
+def test_preferred_break_replays_the_word_after_unicode_whitespace_and_keeps_entities_whole():
+    source = "<b>alpha beta&amp;gamma</b>"
+    assert split_text_safe(source, max_length=17) == ["<b>alpha </b>", "<b>beta&amp;g</b>", "<b>amma</b>"]
+
+
 def test_format_text_basic():
     text = "Hello world"
     result, mode = format_text(text)

@@ -16,23 +16,11 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from app.games.edit_distance import restricted_edit_distance as _damerau_levenshtein
+from app.games.typos import LATIN_TO_CYRILLIC
+from app.games.typos import allowed_edits as _allowed_edits
 
 SemanticJudge = Callable[[str, str], Awaitable[tuple[bool, float, str]]]
 
-_EN_TO_RU_HOMOGLYPHS = {
-    "a": "а",
-    "c": "с",
-    "e": "е",
-    "o": "о",
-    "p": "р",
-    "x": "х",
-    "y": "у",
-    "k": "к",
-    "m": "м",
-    "t": "т",
-    "h": "н",
-    "b": "в",
-}
 _WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 
@@ -41,7 +29,7 @@ def normalize_fact_text(value: str) -> str:
     text = unicodedata.normalize("NFKC", value or "").casefold().replace("ё", "е")
     has_cyrillic = any("а" <= char <= "я" for char in text)
     if has_cyrillic:
-        text = "".join(_EN_TO_RU_HOMOGLYPHS.get(char, char) for char in text)
+        text = text.translate(LATIN_TO_CYRILLIC)
     return " ".join(_WORD_RE.sub(" ", text).split())
 
 
@@ -58,14 +46,6 @@ def _text_similarity(left_norm: str, right_norm: str) -> float:
     right_tokens = set(right_norm.split())
     token_score = len(left_tokens & right_tokens) / max(1, len(left_tokens | right_tokens))
     return 1.0 if token_score == 1.0 else max(token_score, SequenceMatcher(None, left_norm, right_norm).ratio())
-
-
-def _allowed_edits(length: int) -> int:
-    if length <= 4:
-        return 0
-    if length <= 7:
-        return 1
-    return 2
 
 
 def _is_typo_equivalent(left_norm: str, right_norm: str) -> bool:

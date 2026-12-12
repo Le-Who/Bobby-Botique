@@ -50,9 +50,10 @@ _ACTIVE = {"queued", "delayed", "running", "cancel_requested"}
 _FRONTIER_SIZE = 32
 
 
-def _bounded_policy(lane: str, policy: QueuePolicy) -> QueuePolicy:
-    ceiling = LANE_POLICIES[lane]
-    return QueuePolicy(**{name: min(value, ceiling.as_dict()[name]) for name, value in policy.as_dict().items()})
+def _bounded_policy(policy: QueuePolicy, ceiling: QueuePolicy) -> QueuePolicy:
+    if policy == ceiling:
+        return policy
+    return QueuePolicy(**{name: min(value, getattr(ceiling, name)) for name, value in policy.as_dict().items()})
 
 
 def _normalized_conflicts(keys: tuple[str, ...]) -> tuple[str, ...]:
@@ -105,9 +106,7 @@ def _identity(job: JobEnvelope) -> str:
 
 
 def _fingerprint(job: JobEnvelope) -> str:
-    body = asdict(job)
-    body.pop("task_id")
-    body.pop("public_summary")
+    body = {name: getattr(job, name) for name in job.__dataclass_fields__ if name not in {"task_id", "public_summary"}}
     try:
         payload = json.loads(body["payload"])
         if isinstance(payload, dict) and "data" in payload and "context" in payload:
@@ -157,16 +156,14 @@ class MemoryQueueStore:
     def _admit(self, job: JobEnvelope, policy: QueuePolicy, *, payload_credit: int = 0) -> QueueAdmission:
         if job.lane not in LANE_POLICIES:
             return QueueAdmission(AdmissionState.REJECTED, None, "unknown_lane")
-        policy = _bounded_policy(job.lane, policy)
+        policy = _bounded_policy(policy, LANE_POLICIES[job.lane])
         now = self.clock()
         identity, fingerprint = _identity(job), _fingerprint(job)
         previous = self.identities.get(identity)
         if previous and previous[2] > now:
-            return QueueAdmission(
-                AdmissionState.EXISTING if previous[1] == fingerprint else AdmissionState.REJECTED,
-                previous[0],
-                None if previous[1] == fingerprint else "idempotency_conflict",
-            )
+            if previous[1] != fingerprint:
+                return QueueAdmission(AdmissionState.REJECTED, previous[0], "idempotency_conflict")
+            return QueueAdmission(AdmissionState.EXISTING, previous[0])
         for key in job.conflict_keys:
             owner = self.conflicts.get((job.lane, job.user_id, key))
             if owner and self.jobs.get(owner, {}).get("state") in _ACTIVE:
@@ -176,32 +173,27 @@ class MemoryQueueStore:
                 aliases.append(identity)
                 self._save_identity(identity, owner, fingerprint, now + METADATA_RETENTION)
                 return QueueAdmission(AdmissionState.EXISTING, owner, "conflict_existing")
-        reason = None
         size = len(job.payload.encode("utf-8"))
-        active = [
-            m
-            for m in self.jobs.values()
-            if m["lane"] == job.lane and m["state"] in {"queued", "delayed", "running", "cancel_requested"}
-        ]
-        used = sum(
-            m["payload_bytes"] for m in self.jobs.values() if m["lane"] == job.lane and m["task_id"] in self.payloads
-        )
         lane = self.lanes.setdefault(
             job.lane, {"revision": 0, "admission_paused": False, "claim_paused": False, "policy": policy}
         )
-        policy = QueuePolicy(
-            **{name: min(value, lane["policy"].as_dict()[name]) for name, value in policy.as_dict().items()}
-        )
+        policy = _bounded_policy(policy, lane["policy"])
         if lane["admission_paused"]:
-            reason = "admission_paused"
-        elif size > policy.max_payload_bytes:
-            reason = "payload_too_large"
-        elif len(active) >= policy.max_jobs:
-            reason = "job_capacity"
-        elif used + size - payload_credit > policy.max_total_payload_bytes:
-            reason = "byte_capacity"
-        if reason:
-            return QueueAdmission(AdmissionState.REJECTED, None, reason)
+            return QueueAdmission(AdmissionState.REJECTED, None, "admission_paused")
+        if size > policy.max_payload_bytes:
+            return QueueAdmission(AdmissionState.REJECTED, None, "payload_too_large")
+        active = used = 0
+        for record in self.jobs.values():
+            if record["lane"] != job.lane:
+                continue
+            if record["state"] in _ACTIVE:
+                active += 1
+                if active >= policy.max_jobs:
+                    return QueueAdmission(AdmissionState.REJECTED, None, "job_capacity")
+            if record["task_id"] in self.payloads:
+                used += record["payload_bytes"]
+        if used + size - payload_credit > policy.max_total_payload_bytes:
+            return QueueAdmission(AdmissionState.REJECTED, None, "byte_capacity")
         self.sequence += 1
         record = {
             **asdict(job),
@@ -825,7 +817,7 @@ class RedisQueueStore:
     async def admit(self, job: JobEnvelope, policy: QueuePolicy) -> QueueAdmission:
         if job.lane not in LANE_POLICIES:
             return QueueAdmission(AdmissionState.REJECTED, None, "unknown_lane", "redis")
-        policy = _bounded_policy(job.lane, policy)
+        policy = _bounded_policy(policy, LANE_POLICIES[job.lane])
         serialized = asdict(job)
         serialized["conflict_keys"] = [
             hashlib.sha256(f"{job.user_id}:{key}".encode()).hexdigest() for key in job.conflict_keys
@@ -969,6 +961,8 @@ class RedisQueueStore:
     ) -> JobSnapshot:
         args = self._operation(actor, operation_id, ["cancel", task_id, expected_revision])
         data = await self._mutate("cancel", task_id=task_id, expected_revision=expected_revision, **args)
+        if data is None:
+            raise QueueConflict("revision_conflict")
         return _snapshot(data, "redis")
 
     async def private_record(self, task_id: str) -> dict[str, Any] | None:
