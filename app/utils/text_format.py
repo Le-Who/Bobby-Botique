@@ -263,7 +263,7 @@ _ESCAPED_TEXT = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 _NAMED_TELEGRAM_ENTITIES = frozenset({"&amp;", "&lt;", "&gt;", "&quot;"})
 
 
-def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
+def _html_atoms(text: str, max_length: int, *, group_text: bool) -> Iterator[_HtmlAtom]:
     tags: list[tuple[str, str]] = []
     markup = _NO_MARKUP
     markup_changed = False
@@ -293,7 +293,7 @@ def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
             markup = _Markup.from_tags(tuple(tags)) if tags else _NO_MARKUP
             markup_changed = False
             by_encoded_length.clear()
-        if token[0] not in _ESCAPED_TEXT:
+        if group_text and token[0] not in _ESCAPED_TEXT:
             width = min(MAX_MESSAGE_LENGTH, max_length)
             for offset in range(0, len(token), width):
                 run = token[offset : offset + width]
@@ -322,7 +322,7 @@ def telegram_html_excerpt(text: str, *, visible_limit: int, overflow_prefix: int
         ):
             return balanced
 
-    atoms = list(islice(_html_atoms(text, raw_limit), visible_limit + 1))
+    atoms = list(islice(_html_atoms(text, raw_limit, group_text=False), visible_limit + 1))
     clipped = len(atoms) > visible_limit
     if clipped:
         del atoms[overflow_prefix:]
@@ -378,7 +378,7 @@ def split_text_safe(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str
         return _split_plain_text(text, min(max_length, MAX_MESSAGE_LENGTH))
 
     chunks: list[str] = []
-    atoms = iter(_html_atoms(text, max_length))
+    atoms = iter(_html_atoms(text, max_length, group_text=True))
     pending: deque[_HtmlAtom] = deque()
     while (atom := pending.popleft() if pending else next(atoms, None)) is not None:
         pieces: list[str] = []
