@@ -73,11 +73,17 @@ async def test_queued_events_keep_their_kyiv_day_across_midnight(monkeypatch):
     await collector.record_request("handle_message", 1, user_id=42)
     await collector.record_model_response("winner", user_id=42)
     await collector.record_api_call("gemini", "winner")
+    await collector.record_search_query()
+    await collector.record_cache_hit()
+    await collector.record_cache_miss()
     instant = datetime(2026, 7, 1, 21, 1, tzinfo=UTC)
     collector._drain_events()
     assert collector._user_daily["2026-07-01"][42] == {"request_count": 1, "model_usage": {"winner": 1}}
     assert "2026-07-02" not in collector._user_daily
     assert collector._api_daily == {"2026-07-01": 1}
+    assert set(collector.daily_metrics) == {"2026-07-01"}
+    day = collector.daily_metrics["2026-07-01"]
+    assert (day.search_queries, day.cache_hits, day.cache_misses) == (1, 1, 1)
 
 
 @pytest.mark.asyncio
@@ -227,7 +233,6 @@ async def test_traffic_read_waits_for_flush_then_adds_only_unsaved_user_deltas(m
 
     monkeypatch.setattr(metrics.db, "db_query", query)
     monkeypatch.setattr(metrics.db, "db_execute_many", users)
-    monkeypatch.setattr("app.repos.analytics.record_daily_activity", AsyncMock())
     save = asyncio.create_task(collector._save_metrics_to_db())
     await started.wait()
     read = asyncio.create_task(collector.get_traffic_summary(now=now))

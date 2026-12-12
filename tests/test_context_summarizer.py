@@ -12,6 +12,7 @@ from app.context.summarizer import (
     _run_llm_summarization,
     split_into_chunks,
 )
+from app.errors import ErrorCode, tag_error
 
 
 @pytest.fixture(autouse=True)
@@ -125,6 +126,27 @@ class TestSplitIntoChunks:
 
         with pytest.raises(SummarizationInputTooLarge):
             summarizer.split_into_chunks([{"role": "user", "parts": ["long-message-" + "x" * 100]}])
+
+
+async def test_no_eligible_text_keeps_the_bounded_local_summary(monkeypatch):
+    provider = AsyncMock()
+    monkeypatch.setattr("app.context.summarizer.execute_text_process", provider)
+    callback = AsyncMock()
+    await _run_llm_summarization(123, 7, [{"role": "user", "parts": [b"attachment"]}], "x" * 90000, callback)
+    provider.assert_not_awaited()
+    callback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invalid", ["", "   ", tag_error(ErrorCode.TIMEOUT, "timeout")])
+@pytest.mark.parametrize("steps", [1, 2])
+async def test_invalid_refinement_never_replaces_local_summary(monkeypatch, invalid, steps):
+    monkeypatch.setattr("app.context.summarizer.CHUNK_SIZE", 4)
+    provider = AsyncMock(side_effect=[(invalid, None), ("later", None)])
+    monkeypatch.setattr("app.context.summarizer.execute_text_process", provider)
+    callback = AsyncMock()
+    await _run_llm_summarization(123, 7, [{"role": "user", "parts": ["one"]}] * steps, "prior", callback)
+    provider.assert_awaited_once()
+    callback.assert_not_awaited()
 
 
 @pytest.mark.asyncio

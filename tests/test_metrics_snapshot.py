@@ -28,6 +28,48 @@ def metrics_collector():
 class TestMetricsSnapshotAtomicity:
     """Test that snapshot-then-reset is atomic under the lock."""
 
+    async def test_retry_previous_day_before_computing_next_streak(self, metrics_collector):
+        today = datetime.now(time_utils.get_kyiv_tz()).date()
+        yesterday = today - timedelta(days=1)
+        for day in (yesterday, today):
+            metrics_collector._user_daily[day.isoformat()][1] = {"request_count": 1, "model_usage": {}}
+        metrics_collector.daily_metrics[today.isoformat()].cache_hits = 1
+        with (
+            patch("app.metrics.db.db_execute_many", side_effect=[OSError(), None, None]) as write,
+            patch("app.metrics.db.db_query") as save_global,
+        ):
+            await metrics_collector._save_metrics_to_db()
+            save_global.assert_awaited_once()
+            assert save_global.await_args.args[1][5] == 1
+            await metrics_collector._save_metrics_to_db()
+            save_global.assert_awaited_once()
+        assert [call.args[1][0][1] for call in write.await_args_list] == [yesterday, yesterday, today]
+        assert not metrics_collector._user_daily
+
+    @pytest.mark.parametrize("failure", [None, OSError, asyncio.CancelledError])
+    async def test_only_unwritten_user_deltas_survive_a_flush(self, metrics_collector, failure):
+        today = datetime.now(time_utils.get_kyiv_tz()).date().isoformat()
+        for uid in range(1, 101):
+            await metrics_collector.record_model_response("model", user_id=uid)
+
+        async def write(_sql, batch):
+            assert len(batch) == 100
+            await metrics_collector.record_model_response("model", user_id=1)
+            metrics_collector._drain_events()
+            if failure:
+                raise failure()
+
+        with patch("app.metrics.db.db_execute_many", side_effect=write) as save:
+            if failure is asyncio.CancelledError:
+                with pytest.raises(asyncio.CancelledError):
+                    await metrics_collector._save_metrics_to_db()
+            else:
+                await metrics_collector._save_metrics_to_db()
+        save.assert_awaited_once()
+        pending = metrics_collector._user_daily[today]
+        assert len(pending) == (100 if failure else 1)
+        assert sum(row["model_usage"]["model"] for row in pending.values()) == (101 if failure else 1)
+
     @pytest.mark.parametrize("timestamp", ["2026-11-14T21:36:11+02:00", "2026-11-14T21:36:11"])
     async def test_error_flush_preserves_occurrence_time(self, metrics_collector, timestamp):
         occurred_at = datetime.fromisoformat("2026-11-14T21:36:11+02:00")
@@ -73,9 +115,11 @@ class TestMetricsSnapshotAtomicity:
                 metrics_collector.daily_metrics[today].total_response_time += 1.0
                 metrics_collector.daily_metrics[today].cache_hits += 2
 
+                summary = await metrics_collector.get_metrics_summary(include_traffic=False)
                 db_write_done.set()
                 await asyncio.wait_for(save_task, timeout=2.0)
 
+        assert summary["daily_metrics"][today]["requests"] == 8
         daily = metrics_collector.daily_metrics[today]
         assert daily.request_count == 3, f"Expected 3 (events during save), got {daily.request_count}"
         assert daily.total_response_time == 1.0
@@ -103,6 +147,23 @@ class TestMetricsSnapshotAtomicity:
         assert daily.model_usage.get("flash") == 4
 
     @pytest.mark.asyncio
+    async def test_request_activity_does_not_issue_per_user_queries(self, metrics_collector):
+        from datetime import date
+
+        day = date.today().isoformat()
+        for uid in range(1, 101):
+            metrics_collector._user_daily[day][uid]["request_count"] = 1
+        metrics_collector.daily_metrics[day].request_count = 100
+        with (
+            patch("app.metrics.db.db_query", AsyncMock(return_value=[])) as query,
+            patch("app.metrics.db.db_execute_many", AsyncMock()) as batch,
+        ):
+            await metrics_collector._save_metrics_to_db()
+        query.assert_awaited_once()
+        batch.assert_awaited_once()
+        assert len(batch.await_args.args[1]) == 100
+
+    @pytest.mark.asyncio
     async def test_per_user_metrics_atomically_snapshotted(self, metrics_collector):
         """Per-user metrics must be snapshotted and reset together with daily metrics."""
         today = datetime.now(time_utils.get_kyiv_tz()).date().isoformat()
@@ -114,7 +175,6 @@ class TestMetricsSnapshotAtomicity:
         with (
             patch("app.metrics.db.db_query", new_callable=AsyncMock),
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock) as execute_many,
-            patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
             await metrics_collector._save_metrics_to_db()
 
@@ -137,7 +197,6 @@ class TestMetricsSnapshotAtomicity:
         with (
             patch("app.metrics.db.db_query", new_callable=AsyncMock),
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock) as execute_many,
-            patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
             await metrics_collector._save_metrics_to_db()
 
@@ -184,7 +243,6 @@ class TestMetricsSnapshotAtomicity:
             patch("app.metrics.datetime", wraps=datetime) as clock,
             patch("app.metrics.db.db_query", new_callable=AsyncMock) as query,
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock) as execute_many,
-            patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
             clock.now.side_effect = lambda tz: instant.astimezone(tz)
             await metrics_collector.record_api_call("gemini", "flash", request_id="test", user_id=42)
@@ -227,7 +285,6 @@ class TestMetricsSnapshotAtomicity:
         with (
             patch("app.metrics.db.db_query", new_callable=AsyncMock) as query,
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock) as execute_many,
-            patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
             await metrics_collector._save_metrics_to_db()
         assert query.await_args.args[1][:2] == (previous_day, 2)
@@ -264,7 +321,6 @@ class TestMetricsSnapshotAtomicity:
             patch("app.metrics.db.db_manager") as manager,
             patch("app.metrics.db.db_query", new_callable=AsyncMock) as query,
             patch("app.metrics.db.db_execute_many", new_callable=AsyncMock),
-            patch("app.repos.analytics.record_daily_activity", new_callable=AsyncMock),
         ):
             manager.is_connected = True
             await metrics_collector.cleanup()

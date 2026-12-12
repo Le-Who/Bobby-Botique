@@ -55,6 +55,44 @@ async def test_failed_hydration_propagates_and_retries_without_losing_saved_fiel
     assert recovered._loaded_from_db
 
 
+async def test_final_flush_owns_due_write_through_memory_cleanup(state_store, monkeypatch):
+    import bot
+
+    started, release = asyncio.Event(), asyncio.Event()
+    written = []
+
+    async def save(**row):
+        started.set()
+        await release.wait()
+        written.append((row["user_id"], row["selected_document_id"]))
+
+    async def memory_step(**kwargs):
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return 0
+
+    monkeypatch.setattr(users, "save_user_state", save)
+    monkeypatch.setattr(users, "load_user_state", AsyncMock(return_value=None))
+    monkeypatch.setattr(state, "_PERSIST_DEBOUNCE_SEC", 0)
+    monkeypatch.setattr("app.repos.memory_autosave.drain_pending_memory_writes", memory_step)
+    monkeypatch.setattr("app.repos.memory_autosave.pre_shutdown_compact", memory_step)
+
+    async def shutdown():
+        state.set_document_mode(42, True, document_id=5)
+        assert await state_store.drain(timeout=1)
+        await bot._flush_request_persistence()
+
+    owner = asyncio.create_task(shutdown())
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        assert not owner.done()
+        assert state_store.metrics_snapshot()["outstanding"] == 0
+    finally:
+        release.set()
+        await owner
+    assert written == [(42, 5)]
+
+
 async def test_absent_state_is_loaded_once_without_retry(state_store, monkeypatch):
     loads = []
 
@@ -68,6 +106,34 @@ async def test_absent_state_is_loaded_once_without_retry(state_store, monkeypatc
     assert loads == [(42,)]
     assert loaded._loaded_from_db
     assert not loaded.document_mode
+
+
+async def test_shutdown_saves_write_cancelled_before_its_first_step(state_store, monkeypatch):
+    import bot
+
+    accepted = asyncio.get_running_loop().create_future()
+
+    def submit(coro, **kwargs):
+        task = state_store.try_submit(coro, **kwargs)
+        task.cancel()
+        monkeypatch.setattr(state, "_PERSIST_DEBOUNCE_SEC", 60)
+        accepted.set_result(task)
+        return task
+
+    save = AsyncMock()
+    monkeypatch.setattr(users, "save_user_state", save)
+    monkeypatch.setattr(state, "_PERSIST_DEBOUNCE_SEC", 0)
+    monkeypatch.setattr("app.utils.background_tasks.try_submit_task", submit)
+    monkeypatch.setattr("app.repos.memory_autosave.drain_pending_memory_writes", AsyncMock(return_value=0))
+    monkeypatch.setattr("app.repos.memory_autosave.pre_shutdown_compact", AsyncMock(return_value=0))
+    state.set_document_mode(42, True, document_id=5)
+    task = await accepted
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await bot._flush_request_persistence()
+    save.assert_awaited_once()
+    assert save.await_args.kwargs["selected_document_id"] == 5
+    assert not state._pending_persists
 
 
 async def test_cancelled_write_retains_marker_for_final_flush(state_store, monkeypatch):

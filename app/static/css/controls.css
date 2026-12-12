@@ -71,6 +71,7 @@ input,select{min-height:44px}
 .audio-parameters .check{align-self:center;flex-direction:row-reverse;justify-content:flex-end}
 .voice-heading{font-size:14px;margin:20px 0 10px}
 .voice-catalog{display:grid;gap:14px}
+html:has(.voice-catalog:focus-within){scroll-behavior:auto}
 .voice-row{margin:0;padding:12px 16px 16px;min-width:0;border:1px solid var(--line);border-radius:8px}
 .voice-row legend{font-size:12px;color:var(--accent);padding:0 6px}
 .voice-fields .field:has(textarea){grid-column:1/-1}

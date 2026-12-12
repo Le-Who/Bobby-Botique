@@ -131,6 +131,19 @@ def test_summary_keeps_last_nonempty_snippets_per_role_in_chronological_order():
     assert result.retained_history == history[-4:]
 
 
+@pytest.mark.parametrize("template,previous,total", [(None, 11840, 17306), ("{summary} {summary}", 5960, 17228)])
+async def test_summary_reserves_the_rendered_utf8_cost(template, previous, total):
+    from app.prompt_registry import prompt_scope
+
+    history = [make_msg("user", "a" * 18000), *[make_msg("user", "b" * 600) for _ in range(6)]]
+    overrides = {"context.summary.preamble": template} if template else {}
+    with prompt_scope(overrides=overrides, revision=1):
+        result = ContextAssembler().assemble(history, "Q", "S", existing_summary="x" * previous, token_budget=total)
+    assert result.budget.used == RESPONSE_RESERVE + 1 + await typed_text_cost(result)
+    assert result.budget.used <= total
+    assert len(result.retained_history) >= MIN_HISTORY_MESSAGES
+
+
 async def test_edited_summary_wrapper_counts_toward_provider_context_budget():
     from app.prompt_registry import prompt_scope
 

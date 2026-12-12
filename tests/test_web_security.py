@@ -1,5 +1,7 @@
 import re
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,10 +31,79 @@ async def test_unauthorized_page_redirects_to_login(client):
 @pytest.mark.asyncio
 async def test_unauthorized_api_returns_401(client):
     """Test that unauthorized API access returns 401 JSON."""
-    endpoints = ["/api/overview", "/api/keys", "/api/cache", "/api/queue"]
+    endpoints = [
+        "/api/overview",
+        "/api/keys",
+        "/api/cache",
+        "/api/queue",
+        "/api/errors",
+        "/api/database",
+        "/api/circuit-breakers",
+        "/api/memory",
+        "/api/key-health",
+    ]
     for endpoint in endpoints:
         response = await client.get(endpoint)
         assert response.status_code == 401
+
+
+async def test_errors_endpoint_skips_unrelated_traffic_reads(client, monkeypatch):
+    from app.metrics import metrics_collector
+
+    traffic = AsyncMock()
+    monkeypatch.setattr(metrics_collector, "get_traffic_summary", traffic)
+    response = await client.get("/api/errors", headers={"X-Auth-Token": "test_token"})
+    assert response.status_code == 200
+    assert set(await response.get_json()) == {"timestamp", "error_count", "error_rate", "recent_errors"}
+    traffic.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_key_health_scopes_admin_context_to_one_transaction(client, monkeypatch, failure):
+    from app import web
+    from app.repos.keys import KeyStatusManager
+
+    events = []
+
+    @asynccontextmanager
+    async def transaction():
+        events.append("begin")
+        try:
+            yield
+        finally:
+            events.append("end")
+
+    async def fetch(sql, *params):
+        if "set_config('app.user_id', $1, true)" in sql:
+            assert params == (str(web.settings.ADMIN_ID), "true")
+            events.append("set")
+        else:
+            assert "set_config('app.user_id', '', true)" in sql
+            events.append("clear")
+        return []
+
+    connection = SimpleNamespace(fetch=fetch, transaction=transaction)
+
+    @asynccontextmanager
+    async def acquire():
+        events.append("acquire")
+        try:
+            yield connection
+        finally:
+            events.append("release")
+
+    async def read(self, *, conn):
+        assert conn is connection
+        events.append("read")
+        if failure:
+            raise RuntimeError("synthetic failure")
+        return {"keys": []}
+
+    monkeypatch.setattr(web.database.db_manager, "pool", SimpleNamespace(acquire=acquire, _closed=False))
+    monkeypatch.setattr(KeyStatusManager, "get_health_summary", read)
+    response = await client.get("/api/key-health", headers={"X-Auth-Token": "test_token"})
+    assert response.status_code == (500 if failure else 200)
+    assert events == ["acquire", "begin", "set", "read", "clear", "end", "release"]
 
 
 @pytest.mark.asyncio

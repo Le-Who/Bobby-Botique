@@ -9,6 +9,7 @@ import asyncio
 import logging
 from typing import Any
 
+from app.errors import extract_error_code
 from app.process_policies import execute_text_process
 from app.prompt_registry import (
     SUMMARIZATION_CHUNK,
@@ -154,18 +155,16 @@ async def _run_llm_summarization_in_scope(
             return
 
         if not chunks:
-            if callback and existing_summary:
-                await callback(existing_summary)
             return
 
         logger.info("Starting refine-chain summarization: %d chunks", len(chunks))
 
-        max_tokens_per_chunk = max(500, SUMMARY_BUDGET // max(len(chunks), 1))
+        max_tokens_per_chunk = max(500, SUMMARY_BUDGET // len(chunks))
 
-        summary = existing_summary or ""
+        summary = truncate_to_token_budget(existing_summary or "", SUMMARY_BUDGET)
 
-        for i, chunk_text in enumerate(chunks):
-            if i == 0 and not summary:
+        for i, chunk_text in enumerate(chunks, 1):
+            if not summary:
                 refine_instruction = get_prompt_text("summary.first")
             else:
                 refine_instruction = render_prompt_text(get_prompt_text("summary.refine"), previous_summary=summary)
@@ -195,17 +194,17 @@ async def _run_llm_summarization_in_scope(
                     system_instruction=get_prompt_text("summary.system"),
                 )
 
+            if not summary or not summary.strip() or extract_error_code(summary.lstrip()) is not None:
+                return
+            summary = truncate_to_token_budget(summary, SUMMARY_BUDGET)
             logger.info(
                 "Refine chain step %d/%d complete, summary ~%d tokens",
-                i + 1,
+                i,
                 len(chunks),
-                estimate_tokens_cyrillic(summary) if summary else 0,
+                estimate_tokens_cyrillic(summary),
             )
 
-        if summary and estimate_tokens_cyrillic(summary) > SUMMARY_BUDGET:
-            summary = truncate_to_token_budget(summary, SUMMARY_BUDGET)
-
-        if callback and summary:
+        if callback:
             await callback(summary)
             logger.info("LLM summarization complete, callback executed")
 

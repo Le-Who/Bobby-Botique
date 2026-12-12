@@ -9,10 +9,27 @@ from app.games import daily_ai, word_bank
 from app.repos import crocodile_daily as repo
 
 
+@pytest.mark.parametrize("candidate", [None, ("ёлка", "ru", "Разное", True)])
+async def test_daily_word_recheck_excludes_spelling_variants(monkeypatch, candidate):
+    async def query(sql, *args, **kwargs):
+        if "SELECT target_word" in sql:
+            return [{"target_word": "  Елка "}]
+        pytest.fail("A spelling variant of a used word reached the insert")
+
+    monkeypatch.setattr(repo, "get_puzzle", AsyncMock(return_value=None))
+    monkeypatch.setattr(repo, "ensure_puzzle_day", AsyncMock())
+    monkeypatch.setattr(repo.db, "db_query", query)
+    monkeypatch.setattr(word_bank, "WORD_BANK", {"ru": {"Разное": ["ёлка"]}})
+    with pytest.raises(repo.DailyCrocNotReady):
+        await repo._create_puzzle_if_missing_with_conn(
+            date(2026, 9, 8), conn=object(), candidate=candidate, image_model="pollinations"
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("regenerate", [False, True])
-@pytest.mark.parametrize("collision", [False, True])
-async def test_ai_candidate_generated_before_transaction_and_rechecked(monkeypatch, regenerate, collision):
+@pytest.mark.parametrize("candidate,collision", [("кот", None), ("кот", "кот"), ("котёнок", "котенок")])
+async def test_ai_candidate_generated_before_transaction_and_rechecked(monkeypatch, regenerate, candidate, collision):
     state = {"transaction": False, "used": {"старое"}, "generated": False}
     day = date(2026, 9, 8)
     old = repo.DailyPuzzle(day, "старое", "Животные", "ru")
@@ -22,7 +39,7 @@ async def test_ai_candidate_generated_before_transaction_and_rechecked(monkeypat
         assert state["generated"], "AI must finish before opening the table transaction"
         state["transaction"] = True
         if collision:
-            state["used"].add("кот")
+            state["used"].add(collision)
         try:
             yield
         finally:
@@ -50,17 +67,19 @@ async def test_ai_candidate_generated_before_transaction_and_rechecked(monkeypat
     async def generate(*args):
         assert not state["transaction"]
         state["generated"] = True
-        return "кот"
+        return candidate
 
     async def fallback(topic, **kwargs):
         assert not state["transaction"], "External fallback must finish before the puzzle transaction"
-        assert "кот" in kwargs["used_words"]
+        assert repo.normalize_daily_word(candidate) in kwargs["used_words"]
         return "собака", "ru", topic.category, False
 
     async def query(sql, params=(), **kwargs):
         assert state["transaction"]
         word = params[0] if "UPDATE" in sql else params[2]
-        assert word not in state["used"], "candidate uniqueness must be checked after locking"
+        assert repo.normalize_daily_word(word) not in state["used"], (
+            "candidate uniqueness must be checked after locking"
+        )
         return [{"puzzle_date": day, "target_word": word, "topic": "Животные", "lang": "ru"}]
 
     monkeypatch.setattr(repo.db.db_manager, "pool", SimpleNamespace(acquire=acquire, _closed=False))
@@ -77,4 +96,4 @@ async def test_ai_candidate_generated_before_transaction_and_rechecked(monkeypat
     result = await (
         repo.regenerate_puzzle_word(day, expected_revision=1) if regenerate else repo.create_puzzle_if_missing(day)
     )
-    assert result.target_word == ("собака" if collision else "кот")
+    assert result.target_word == ("собака" if collision else candidate)

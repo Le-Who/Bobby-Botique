@@ -510,6 +510,21 @@ def test_plain_split_preserves_exact_unicode_breaks(text, limit, chunks):
     assert split_text_safe(text, max_length=limit) == chunks
 
 
+@pytest.mark.parametrize("prefix", [0, 1, 3, 4, 5, 6, 7])
+def test_excerpt_clips_inside_runs_without_cutting_entities_or_markup(prefix):
+    markup = "<b>abc&amp;<i>🛶defghi</i></b>"
+    result = telegram_html_excerpt(markup, visible_limit=8, overflow_prefix=prefix)
+    root = ElementTree.fromstring(f"<root>{result}</root>")
+    assert "".join(root.itertext()) == "abc&🛶defghi"[:prefix] + "…"
+
+
+def test_excerpt_preserves_visible_text_when_numeric_references_exceed_byte_limit():
+    markup = "<b>" + "&#0000000065;" * 3000 + "</b>"
+    result = telegram_html_excerpt(markup, visible_limit=4000, overflow_prefix=3997)
+    assert len(result.encode()) <= 32768
+    assert "".join(ElementTree.fromstring(f"<root>{result}</root>").itertext()) == "A" * 3000
+
+
 def test_excerpt_keeps_all_reader_links_when_source_exceeds_visible_budget():
     urls = [f"https://example.invalid/reader?часть={i}&имя={'глава' * 10}" for i in range(65)]
     body = "\n".join(f"[Статья {i}]({url})" for i, url in enumerate(urls))

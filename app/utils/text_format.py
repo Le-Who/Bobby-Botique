@@ -3,7 +3,6 @@ import re
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import islice
 
 from telegram.constants import MessageLimit
 
@@ -55,6 +54,13 @@ def _decode_entity(entity: str) -> str:
     return html.unescape(entity)
 
 
+def _visible_length(text: str) -> int:
+    visible = _TAG_RE.sub("", text)
+    if "&" in visible:
+        visible = re.sub(_ENTITY_PATTERN, lambda match: _decode_entity(match[0]), visible)
+    return len(visible)
+
+
 def fits_telegram_html(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> bool:
     """Check raw and rendered code-point budgets and explicit formatting count."""
     if len(text) > max_length:
@@ -64,10 +70,7 @@ def fits_telegram_html(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> bool:
         and sum(not match[1] for match in _TAG_RE.finditer(text)) > _MAX_FORMATTING_ENTITIES
     ):
         return False
-    if len(text) <= MAX_MESSAGE_LENGTH:
-        return True
-    visible = re.sub(_ENTITY_PATTERN, lambda match: _decode_entity(match[0]), _TAG_RE.sub("", text))
-    return len(visible) <= MAX_MESSAGE_LENGTH
+    return len(text) <= MAX_MESSAGE_LENGTH or _visible_length(text) <= MAX_MESSAGE_LENGTH
 
 
 def format_text(text: str, parse_mode: str = "HTML") -> tuple[str, str]:
@@ -263,7 +266,7 @@ _ESCAPED_TEXT = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 _NAMED_TELEGRAM_ENTITIES = frozenset({"&amp;", "&lt;", "&gt;", "&quot;"})
 
 
-def _html_atoms(text: str, max_length: int, *, group_text: bool) -> Iterator[_HtmlAtom]:
+def _html_atoms(text: str, max_length: int) -> Iterator[_HtmlAtom]:
     tags: list[tuple[str, str]] = []
     markup = _NO_MARKUP
     markup_changed = False
@@ -293,7 +296,7 @@ def _html_atoms(text: str, max_length: int, *, group_text: bool) -> Iterator[_Ht
             markup = _Markup.from_tags(tuple(tags)) if tags else _NO_MARKUP
             markup_changed = False
             by_encoded_length.clear()
-        if group_text and token[0] not in _ESCAPED_TEXT:
+        if token[0] not in _ESCAPED_TEXT:
             width = min(MAX_MESSAGE_LENGTH, max_length)
             for offset in range(0, len(token), width):
                 run = token[offset : offset + width]
@@ -318,16 +321,35 @@ def telegram_html_excerpt(text: str, *, visible_limit: int, overflow_prefix: int
     if len(text) <= raw_limit:
         balanced = sanitize_html_tags(text)
         if len(balanced.encode()) <= raw_limit and (
-            len(balanced) <= visible_limit or len(html.unescape(_TAG_RE.sub("", balanced))) <= visible_limit
+            len(balanced) <= visible_limit or _visible_length(balanced) <= visible_limit
         ):
             return balanced
 
-    atoms = list(islice(_html_atoms(text, raw_limit, group_text=False), visible_limit + 1))
-    clipped = len(atoms) > visible_limit
-    if clipped:
-        del atoms[overflow_prefix:]
-    suffix = "…" if clipped else ""
+    atoms: list[_HtmlAtom] = []
+    visible = 0
+    suffix = ""
+    for atom in _html_atoms(text, raw_limit):
+        atoms.append(atom)
+        visible += atom.visible_length
+        if visible > visible_limit:
+            while visible > overflow_prefix:
+                last = atoms.pop()
+                visible -= last.visible_length
+                if visible < overflow_prefix:
+                    atoms.append(last.text_slice(0, overflow_prefix - visible))
+            suffix = "…"
+            break
     markup_left = raw_limit - len(("".join(atom.encoded for atom in atoms) + suffix).encode())
+    if markup_left < 0:
+        return (
+            "".join(
+                html.escape(_decode_entity(atom.encoded), quote=False)
+                if atom.encoded.startswith("&#")
+                else atom.encoded
+                for atom in atoms
+            )
+            + suffix
+        )
     active = _NO_MARKUP
     pieces: list[str] = []
     for atom in atoms:
@@ -378,7 +400,7 @@ def split_text_safe(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list[str
         return _split_plain_text(text, min(max_length, MAX_MESSAGE_LENGTH))
 
     chunks: list[str] = []
-    atoms = iter(_html_atoms(text, max_length, group_text=True))
+    atoms = _html_atoms(text, max_length)
     pending: deque[_HtmlAtom] = deque()
     while (atom := pending.popleft() if pending else next(atoms, None)) is not None:
         pieces: list[str] = []

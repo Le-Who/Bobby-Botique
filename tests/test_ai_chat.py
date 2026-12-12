@@ -245,6 +245,48 @@ async def test_external_chat_memory_recall_uses_separate_gemini_embedding_key(mo
     assert inject.await_args.kwargs["api_key"] == "test-gemini-embedding"
 
 
+@pytest.mark.parametrize("recall", ["allowed", "revoked", "superseded"])
+async def test_recalled_memory_counts_toward_the_sent_prompt_budget(mock_boundaries, monkeypatch, recall):
+    from app.context.token_budget import RESPONSE_RESERVE
+    from app.handlers.retry_requests import begin_request
+    from app.prompt_registry import estimate_tokens_cyrillic
+
+    @asynccontextmanager
+    async def lease(*args, purpose, **kwargs):
+        yield recall != "revoked" or purpose != "ltm:chat"
+
+    async def inject(**kwargs):
+        if recall == "superseded":
+            begin_request(123, "chat", "newer request", chat)
+            chat.history = [{"role": "user", "parts": ["newer request"]}]
+            chat.context_summary = "newer summary"
+        return kwargs["system_instruction"] + "memory " * 3000, {"l2_memories": 1}
+
+    monkeypatch.setattr(
+        "app.handlers.ai_chat._setting",
+        lambda name, default: {"MODEL_CONTEXT_BUDGETS": {}, "DEFAULT_CONTEXT_BUDGET": 25000}.get(name, default),
+    )
+    monkeypatch.setattr("app.context.compression.inject_memory_layers", inject)
+    monkeypatch.setattr("app.repos.memory_consent.private_data_lease", lease)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
+    placeholder.chat.type = "private"
+    placeholder.get_bot = MagicMock(return_value=None)
+    messages = [{"role": role, "parts": ["x" * 1200]} for _ in range(10) for role in ("user", "model")]
+    chat = make_chat_state(history=messages, ltm_enabled=True)
+    await _handle_regular_chat(placeholder, 123, "question", chat, capture_text_memory=False)
+    if recall == "superseded":
+        assert chat.history == [{"role": "user", "parts": ["newer request"]}]
+        assert chat.context_summary == "newer summary"
+        mock_boundaries["delivery"].stream.assert_not_awaited()
+        return
+    request = mock_boundaries["delivery"].stream.await_args.args[1]
+    cost = sum(estimate_tokens_cyrillic(part.text) for turn in request.turns for part in turn.parts)
+    assert request.system_instruction.endswith("memory " * 3000) is (recall == "allowed")
+    if recall == "revoked":
+        assert chat.history[:-2] == messages
+    assert cost + estimate_tokens_cyrillic(request.system_instruction) + RESPONSE_RESERVE <= 25000
+
+
 @pytest.mark.asyncio
 async def test_successful_chat_response_appended_to_history(mock_boundaries):
     """

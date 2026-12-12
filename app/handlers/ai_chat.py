@@ -450,25 +450,9 @@ async def _handle_regular_chat(
             break
 
     history_before_request = list(chat_state.history)
-    assembly_history = retry_history(logical_request, chat_state) if retry_request is not None else chat_state.history
-    assembled = assembler.assemble(
-        history=assembly_history,
-        user_message=user_message,
-        system_instruction=system_instruction,
-        existing_summary=existing_summary,
-        token_budget=context_budget,
-        user_parts=user_parts,
+    assembly_history = (
+        retry_history(logical_request, chat_state) if retry_request is not None else history_before_request
     )
-
-    provider_history = assembled.history
-    chat_state.history = [
-        *assembled.retained_history,
-        {"role": "user", "parts": _canonical_user_parts(user_message, user_parts)},
-    ]
-    chat_state.context_summary = assembled.summary
-
-    _memories_injected = 0
-    _graph_triples_count = 0
 
     async def _do_inject():
         if chat_state.ltm_enabled and key_data:
@@ -524,67 +508,13 @@ async def _handle_regular_chat(
             return await placeholder_message.reply_text(t("chat.model_thinking", _lang, model=model_used))
 
     (
-        (system_instruction_new, _injection_stats, _retrieved_edge_ids),
+        (system_instruction, _injection_stats, _retrieved_edge_ids),
         new_placeholder,
     ) = await asyncio.gather(_do_inject(), _do_stage_update())
-    from app.observability.request_metrics import record_stage
-
-    record_stage("context", time.monotonic() - _context_started)
-    system_instruction = system_instruction_new
     placeholder_message = new_placeholder
-    _memories_injected = _injection_stats.get("l2_memories", 0)
-    _graph_triples_count = _injection_stats.get("l2_graph_triples", 0)
-
-    pending_llm_summary: tuple[list[dict], str | None] | None = None
-    if assembled.was_truncated:
-        logging.info(
-            "Context trimmed for user %s: dropped %d msgs, audit=%s, llm_scheduled=%s",
-            user_id,
-            assembled.messages_dropped,
-            assembled.audit_hash,
-            assembled.llm_summarization_scheduled,
-        )
-
-        from app.metrics import role_conv_metrics
-        from app.prompt_registry import estimate_tokens_cyrillic
-
-        summary_len = estimate_tokens_cyrillic(assembled.summary) if assembled.summary else 0
-        tier = "llm" if assembled.llm_summarization_scheduled else "local"
-        await role_conv_metrics.record_summarization(
-            reason=f"{tier}: dropped {assembled.messages_dropped} msgs",
-            tokens_saved=assembled.dropped_tokens,
-            summary_length=summary_len,
-        )
-
-        if assembled.llm_summarization_scheduled and assembled.dropped_messages:
-            pending_llm_summary = (
-                list(assembled.dropped_messages),
-                assembled.summary,
-            )
-
-    _stream_t0 = time.monotonic()
-    _footer_text = (
-        t(
-            "ltm.memories_injected",
-            detect_language(user_message),
-            count=str(_memories_injected),
-        )
-        if _memories_injected > 0
-        else ""
-    )
-
-    effective_thinking_level = chat_state.thinking_level
-    if model_used and model_used.startswith("openai-direct/") and chat_state.thinking_level in (None, "auto"):
-        effective_thinking_level = None
-    elif _setting("ADAPTIVE_THINKING_ENABLED", True):
-        from app.thinking_classifier import resolve_thinking_level
-
-        effective_thinking_level = resolve_thinking_level(
-            user_level=chat_state.thinking_level,
-            message=user_message or "",
-            history=provider_history,
-            model=model_used,
-        )
+    if not request_is_current(user_id, logical_request, chat_state):
+        await _retire_placeholder_notice(placeholder_message)
+        return
 
     _user_msg_id: int | None = None
     _bot = placeholder_message.get_bot()
@@ -604,24 +534,6 @@ async def _handle_regular_chat(
 
     lang = detect_language(user_message)
 
-    def _actions(
-        content: str,
-        intent: str | None,
-        suggestions: list[dict[str, str]],
-    ) -> InlineKeyboardMarkup:
-        return _build_chat_response_markup(
-            content,
-            intent=intent,
-            suggestions=suggestions,
-            lang=lang,
-            branch_id=chat_state.branch_id,
-            is_deep_dive=chat_state.is_deep_dive,
-            is_forward_batch=is_forward_batch,
-            memories_injected=_memories_injected,
-            graph_triples_count=_graph_triples_count,
-            retry_callback=logical_request.callback_data,
-        )
-
     from contextlib import AsyncExitStack
 
     from app.repos.memory_consent import private_data_lease
@@ -638,12 +550,10 @@ async def _handle_regular_chat(
     )
     if not lease_current and memory_context_used:
         await provider_lease.aclose()
-        system_instruction = system_instruction_new = base_system_instruction
+        system_instruction = base_system_instruction
+        memory_context_used = False
         _injection_stats = {}
         _retrieved_edge_ids = []
-        _memories_injected = 0
-        _graph_triples_count = 0
-        _footer_text = ""
         provider_lease = AsyncExitStack()
         lease_current = await provider_lease.enter_async_context(
             private_data_lease(
@@ -659,14 +569,103 @@ async def _handle_regular_chat(
 
         mark_operation_failed()
         await provider_lease.aclose()
-        if request_is_current(user_id, logical_request, chat_state):
-            chat_state.history = history_before_request
-            chat_state.context_summary = existing_summary
         await _retire_placeholder_notice(placeholder_message)
-        await placeholder_message.edit_text(t("error.generic", lang))
+        if request_is_current(user_id, logical_request, chat_state):
+            await placeholder_message.edit_text(t("error.generic", lang))
         return
 
     try:
+        if not request_is_current(user_id, logical_request, chat_state):
+            return
+        assembled = assembler.assemble(
+            history=assembly_history,
+            user_message=user_message,
+            system_instruction=system_instruction,
+            existing_summary=existing_summary,
+            token_budget=context_budget,
+            user_parts=user_parts,
+        )
+        provider_history = assembled.history
+        chat_state.history = [
+            *assembled.retained_history,
+            {"role": "user", "parts": _canonical_user_parts(user_message, user_parts)},
+        ]
+        chat_state.context_summary = assembled.summary
+        from app.observability.request_metrics import record_stage
+
+        record_stage("context", time.monotonic() - _context_started)
+        _memories_injected = _injection_stats.get("l2_memories", 0)
+        _graph_triples_count = _injection_stats.get("l2_graph_triples", 0)
+
+        pending_llm_summary: tuple[list[dict], str | None] | None = None
+        if assembled.was_truncated:
+            logging.info(
+                "Context trimmed for user %s: dropped %d msgs, audit=%s, llm_scheduled=%s",
+                user_id,
+                assembled.messages_dropped,
+                assembled.audit_hash,
+                assembled.llm_summarization_scheduled,
+            )
+
+            from app.metrics import role_conv_metrics
+            from app.prompt_registry import estimate_tokens_cyrillic
+
+            summary_len = estimate_tokens_cyrillic(assembled.summary) if assembled.summary else 0
+            tier = "llm" if assembled.llm_summarization_scheduled else "local"
+            await role_conv_metrics.record_summarization(
+                reason=f"{tier}: dropped {assembled.messages_dropped} msgs",
+                tokens_saved=assembled.dropped_tokens,
+                summary_length=summary_len,
+            )
+
+            if assembled.llm_summarization_scheduled and assembled.dropped_messages:
+                pending_llm_summary = (
+                    list(assembled.dropped_messages),
+                    assembled.summary,
+                )
+
+        _stream_t0 = time.monotonic()
+        _footer_text = (
+            t(
+                "ltm.memories_injected",
+                detect_language(user_message),
+                count=str(_memories_injected),
+            )
+            if _memories_injected > 0
+            else ""
+        )
+
+        effective_thinking_level = chat_state.thinking_level
+        if model_used and model_used.startswith("openai-direct/") and chat_state.thinking_level in (None, "auto"):
+            effective_thinking_level = None
+        elif _setting("ADAPTIVE_THINKING_ENABLED", True):
+            from app.thinking_classifier import resolve_thinking_level
+
+            effective_thinking_level = resolve_thinking_level(
+                user_level=chat_state.thinking_level,
+                message=user_message or "",
+                history=provider_history,
+                model=model_used,
+            )
+
+        def _actions(
+            content: str,
+            intent: str | None,
+            suggestions: list[dict[str, str]],
+        ) -> InlineKeyboardMarkup:
+            return _build_chat_response_markup(
+                content,
+                intent=intent,
+                suggestions=suggestions,
+                lang=lang,
+                branch_id=chat_state.branch_id,
+                is_deep_dive=chat_state.is_deep_dive,
+                is_forward_batch=is_forward_batch,
+                memories_injected=_memories_injected,
+                graph_triples_count=_graph_triples_count,
+                retry_callback=logical_request.callback_data,
+            )
+
         request = await generation_request_from_history(
             process_id=process_id,
             models=(model_for_this_request,) if process_policy.explicit else (model_used,),
@@ -748,9 +747,7 @@ async def _handle_regular_chat(
         )
     finally:
         await provider_lease.aclose()
-        from app.utils.heartbeat import stop_heartbeat
-
-        stop_heartbeat(placeholder_message.message_id)
+        await _retire_placeholder_notice(placeholder_message)
 
 
 async def _complete_regular_chat_response(

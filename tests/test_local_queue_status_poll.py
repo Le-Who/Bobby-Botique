@@ -47,6 +47,26 @@ async def poll(queue, name="observer"):
     return state
 
 
+async def test_full_lane_checks_replays_without_parsing_unadmitted_payloads(local, monkeypatch):
+    from app import queue_store
+
+    _, store, _ = local
+    policy = QueuePolicy(max_jobs=1)
+    assert (await submit(store, "original", policy=policy)).state is AdmissionState.ACCEPTED
+    calls = []
+    fingerprint = queue_store._fingerprint
+
+    def counted(job):
+        calls.append(job.task_id)
+        return fingerprint(job)
+
+    monkeypatch.setattr(queue_store, "_fingerprint", counted)
+    assert (await submit(store, "new", policy=policy)).reason_code == "job_capacity"
+    assert (await submit(store, "original", policy=policy)).state is AdmissionState.EXISTING
+    assert (await submit(store, "original", policy=policy, delay=1)).reason_code == "idempotency_conflict"
+    assert calls == ["original", "original"]
+
+
 async def test_unchanged_status_reuses_the_sweep_but_deadlines_still_apply_to_other_jobs(local):
     clock, store, queue = local
     await submit(store, "delayed", delay=2)

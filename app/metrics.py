@@ -45,6 +45,7 @@ class MetricsCollector:
         self.error_log = deque(maxlen=100)
         self.api_event_log = deque(maxlen=200)
         self.daily_metrics: dict[str, PerformanceMetrics] = defaultdict(PerformanceMetrics)
+        self._flushing_daily: dict[str, PerformanceMetrics] = {}
         self._persisted_daily_metrics: dict[str, PerformanceMetrics] = defaultdict(PerformanceMetrics)
         self._user_daily: dict[str, dict[int, dict[str, Any]]] = defaultdict(
             lambda: defaultdict(lambda: {"request_count": 0, "model_usage": {}})
@@ -206,9 +207,13 @@ class MetricsCollector:
         async with self._flush_lock:
             await self._activate_traffic_epoch()
             self._drain_events()
-            days = sorted(set(self.daily_metrics) | set(self._user_daily) | {date.today().isoformat()})
+            today = datetime.now(time_utils.get_kyiv_tz()).date().isoformat()
+            days = sorted(set(self.daily_metrics) | set(self._user_daily) | {today})
+            save_users = True
             for day in days:
-                await self._save_metrics_day(date.fromisoformat(day))
+                await self._save_metrics_day(date.fromisoformat(day), save_users=save_users)
+                if self._user_daily.get(day):
+                    save_users = False
             await self._save_traffic_to_db()
 
     def _drain_events(self) -> None:
@@ -333,63 +338,22 @@ class MetricsCollector:
             logging.warning("Traffic snapshot unavailable (error_type=%s)", type(error).__name__)
         return traffic
 
-    async def _save_metrics_day(self, metric_date: date):
+    async def _save_metrics_day(self, metric_date: date, *, save_users: bool = True):
         """Сохраняет текущие метрики в базу данных (Non-blocking).
 
         Uses atomic snapshot-then-reset under lock to prevent race conditions:
         events arriving during DB I/O are NOT lost.
         """
-        snapshot_data: dict[str, Any] | None = None
-        user_snapshot: list[tuple[int, dict]] = []
+        day = metric_date.isoformat()
+        async with self._lock:
+            snapshot = self.daily_metrics.pop(day, PerformanceMetrics())
+            users = self._user_daily.pop(day, {}) if save_users else {}
+            self._flushing_daily[day] = snapshot
+
         global_saved = False
         users_saved = False
-
         try:
-            async with self._lock:
-                today = metric_date
-                today_str = today.isoformat()
-
-                daily = self.daily_metrics.get(today_str, PerformanceMetrics())
-
-                snapshot_data = {
-                    "date": today,
-                    "request_count": daily.request_count,
-                    "total_response_time": daily.total_response_time,
-                    "error_count": daily.error_count,
-                    "search_queries": daily.search_queries,
-                    "cache_hits": daily.cache_hits,
-                    "cache_misses": daily.cache_misses,
-                    "api_calls": dict(daily.api_calls),
-                    "model_usage": dict(daily.model_usage),
-                }
-
-                daily.request_count = 0
-                daily.total_response_time = 0.0
-                daily.error_count = 0
-                daily.search_queries = 0
-                daily.cache_hits = 0
-                daily.cache_misses = 0
-                daily.api_calls.clear()
-                daily.model_usage.clear()
-
-                user_snapshot = [
-                    (uid, {"request_count": data["request_count"], "model_usage": dict(data["model_usage"])})
-                    for uid, data in self._user_daily[today_str].items()
-                    if data["request_count"] > 0 or data["model_usage"]
-                ]
-                for _uid, data in self._user_daily[today_str].items():
-                    if data["request_count"] > 0 or data["model_usage"]:
-                        data["request_count"] = 0
-                        data["model_usage"] = {}
-
-            errors_to_process = [error for error in self.error_log if not error.get("saved", False)]
-
-        except Exception as e:
-            logging.error("Error creating metrics snapshot: %s", e, exc_info=True)
-            return
-
-        try:
-            if snapshot_data and any(value for key, value in snapshot_data.items() if key != "date"):
+            if snapshot != PerformanceMetrics():
                 await db.db_query(
                     """
                     INSERT INTO metrics (metric_date, request_count, total_response_time, error_count,
@@ -423,65 +387,78 @@ class MetricsCollector:
                         updated_at = CURRENT_TIMESTAMP
                 """,
                     (
-                        snapshot_data["date"],
-                        snapshot_data["request_count"],
-                        snapshot_data["total_response_time"],
-                        snapshot_data["error_count"],
-                        snapshot_data["search_queries"],
-                        snapshot_data["cache_hits"],
-                        snapshot_data["cache_misses"],
-                        snapshot_data["api_calls"],
-                        snapshot_data["model_usage"],
+                        metric_date,
+                        snapshot.request_count,
+                        snapshot.total_response_time,
+                        snapshot.error_count,
+                        snapshot.search_queries,
+                        snapshot.cache_hits,
+                        snapshot.cache_misses,
+                        snapshot.api_calls,
+                        snapshot.model_usage,
                     ),
                 )
                 global_saved = True
-                persisted = self._persisted_daily_metrics[today_str]
-                persisted.request_count += snapshot_data["request_count"]
-                persisted.total_response_time += snapshot_data["total_response_time"]
-                persisted.error_count += snapshot_data["error_count"]
+                persisted = self._persisted_daily_metrics[day]
+                persisted.request_count += snapshot.request_count
+                persisted.total_response_time += snapshot.total_response_time
+                persisted.error_count += snapshot.error_count
+            self._flushing_daily.pop(day)
 
-            if errors_to_process:
-                unsaved_errors = [e for e in errors_to_process if not e.get("saved", False)]
-                if unsaved_errors:
-                    error_params = []
-                    for error in unsaved_errors:
-                        occurred_at = datetime.fromisoformat(error["timestamp"])
-                        if occurred_at.tzinfo is None:
-                            occurred_at = occurred_at.replace(tzinfo=time_utils.get_kyiv_tz())
-                        error_params.append((error["type"], error["message"], error.get("request_id"), occurred_at))
+            unsaved_errors = [error for error in self.error_log if not error.get("saved", False)]
+            if unsaved_errors:
+                error_params = []
+                for error in unsaved_errors:
+                    occurred_at = datetime.fromisoformat(error["timestamp"])
+                    if occurred_at.tzinfo is None:
+                        occurred_at = occurred_at.replace(tzinfo=time_utils.get_kyiv_tz())
+                    error_params.append((error["type"], error["message"], error.get("request_id"), occurred_at))
 
-                    await db.db_execute_many(
-                        """
-                        INSERT INTO error_logs (error_type, error_message, request_id, created_at)
-                        VALUES ($1, $2, $3, $4)
-                    """,
-                        error_params,
-                    )
+                await db.db_execute_many(
+                    """
+                    INSERT INTO error_logs (error_type, error_message, request_id, created_at)
+                    VALUES ($1, $2, $3, $4)
+                """,
+                    error_params,
+                )
 
-                    for error in unsaved_errors:
-                        error["saved"] = True
+                for error in unsaved_errors:
+                    error["saved"] = True
 
             self._last_save_time = time.time()
-            logging.info("Metrics saved (bg): %s reqs", snapshot_data["request_count"] if snapshot_data else 0)
+            logging.info("Metrics saved (bg): %s reqs", snapshot.request_count)
 
-            if user_snapshot:
+            if users:
                 params_list = [
                     (
                         uid,
-                        snapshot_data["date"],
+                        metric_date,
                         data["request_count"],
                         data["model_usage"],
                     )
-                    for uid, data in user_snapshot
+                    for uid, data in users.items()
+                    if data["request_count"] or data["model_usage"]
                 ]
+                if not params_list:
+                    return
                 await db.db_execute_many(
                     """
-                    INSERT INTO user_metrics (user_id, metric_date, request_count, model_usage, updated_at)
-                    SELECT app_user.user_id, $2, $3, $4, CURRENT_TIMESTAMP
-                    FROM public.users AS app_user
-                    WHERE app_user.user_id = $1
+                    INSERT INTO user_metrics (user_id, metric_date, request_count, model_usage, updated_at,
+                                              current_streak, longest_streak)
+                    SELECT user_id, $2::date, $3::int, $4, CURRENT_TIMESTAMP, streak, streak
+                    FROM (
+                        SELECT app_user.user_id,
+                               CASE WHEN $3::int > 0 THEN GREATEST(previous.current_streak, 0) + 1
+                                    ELSE 0 END AS streak
+                        FROM public.users AS app_user
+                        LEFT JOIN user_metrics AS previous
+                          ON previous.user_id = app_user.user_id AND previous.metric_date = $2::date - 1
+                        WHERE app_user.user_id = $1
+                    ) AS activity
                     ON CONFLICT (user_id, metric_date) DO UPDATE SET
                         request_count = user_metrics.request_count + EXCLUDED.request_count,
+                        current_streak = GREATEST(user_metrics.current_streak, EXCLUDED.current_streak),
+                        longest_streak = GREATEST(user_metrics.longest_streak, EXCLUDED.longest_streak),
                         model_usage = (
                             SELECT COALESCE(jsonb_object_agg(
                                 COALESCE(stored.key, delta.key),
@@ -496,44 +473,31 @@ class MetricsCollector:
                     params_list,
                 )
                 users_saved = True
-                logging.debug("Per-user metrics flushed for up to %s existing users", len(user_snapshot))
-
-                try:
-                    from app.repos.analytics import record_daily_activity
-
-                    if metric_date == date.today():
-                        for uid, data in user_snapshot:
-                            if data["request_count"] > 0:
-                                await record_daily_activity(uid)
-                except Exception as streak_err:
-                    logging.debug("Streak update skipped: %s", streak_err)
+                logging.debug("Per-user metrics flushed for up to %s existing users", len(users))
 
         except (Exception, asyncio.CancelledError) as e:
             logging.error("Error saving metrics to database: %s", e, exc_info=True)
-            if snapshot_data:
-                try:
-                    async with self._lock:
-                        today_str = snapshot_data["date"].isoformat()
-                        daily = self.daily_metrics[today_str]
-                        if not global_saved:
-                            daily.request_count += snapshot_data["request_count"]
-                            daily.total_response_time += snapshot_data["total_response_time"]
-                            daily.error_count += snapshot_data["error_count"]
-                            daily.search_queries += snapshot_data["search_queries"]
-                            daily.cache_hits += snapshot_data["cache_hits"]
-                            daily.cache_misses += snapshot_data["cache_misses"]
-                            for k, v in snapshot_data["api_calls"].items():
-                                daily.api_calls[k] = daily.api_calls.get(k, 0) + v
-                            for k, v in snapshot_data["model_usage"].items():
-                                daily.model_usage[k] = daily.model_usage.get(k, 0) + v
-                        for uid, data in user_snapshot if not users_saved else []:
-                            self._user_daily[today_str][uid]["request_count"] += data["request_count"]
-                            for k, v in data["model_usage"].items():
-                                self._user_daily[today_str][uid]["model_usage"][k] = (
-                                    self._user_daily[today_str][uid]["model_usage"].get(k, 0) + v
-                                )
-                except Exception as comp_err:
-                    logging.error("Metrics compensation failed: %s", comp_err, exc_info=True)
+            async with self._lock:
+                self._flushing_daily.pop(day, None)
+                if not global_saved:
+                    daily = self.daily_metrics[day]
+                    daily.request_count += snapshot.request_count
+                    daily.total_response_time += snapshot.total_response_time
+                    daily.error_count += snapshot.error_count
+                    daily.search_queries += snapshot.search_queries
+                    daily.cache_hits += snapshot.cache_hits
+                    daily.cache_misses += snapshot.cache_misses
+                    for k, v in snapshot.api_calls.items():
+                        daily.api_calls[k] = daily.api_calls.get(k, 0) + v
+                    for k, v in snapshot.model_usage.items():
+                        daily.model_usage[k] = daily.model_usage.get(k, 0) + v
+                if not users_saved:
+                    for uid, data in users.items():
+                        pending = self._user_daily[day][uid]
+                        pending["request_count"] += data["request_count"]
+                        usage = pending["model_usage"]
+                        for k, v in data["model_usage"].items():
+                            usage[k] = usage.get(k, 0) + v
             if isinstance(e, asyncio.CancelledError):
                 raise
 
@@ -722,17 +686,21 @@ class MetricsCollector:
             }
         )
 
+    def _enqueue_counter(self, kind: str) -> None:
+        day = datetime.now(time_utils.get_kyiv_tz()).date().isoformat()
+        self._events_queue.put_nowait({"type": kind, "metric_date": day})
+
     async def record_search_query(self):
         """Записывает поисковый запрос"""
-        self._events_queue.put_nowait({"type": "search_query"})
+        self._enqueue_counter("search_query")
 
     async def record_cache_hit(self):
         """Записывает попадание в кэш"""
-        self._events_queue.put_nowait({"type": "cache_hit"})
+        self._enqueue_counter("cache_hit")
 
     async def record_cache_miss(self):
         """Записывает промах кэша"""
-        self._events_queue.put_nowait({"type": "cache_miss"})
+        self._enqueue_counter("cache_miss")
 
     async def record_error(self, error_type: str, error_message: str, request_id: str | None = None):
         """Записывает ошибку"""
@@ -775,16 +743,14 @@ class MetricsCollector:
         error_rate = self.get_error_rate()
         cache_hit_rate = self.get_cache_hit_rate()
         daily_summary = {}
-        for day in set(self.daily_metrics) | set(self._persisted_daily_metrics):
-            pending = self.daily_metrics.get(day, PerformanceMetrics())
-            persisted = self._persisted_daily_metrics.get(day, PerformanceMetrics())
-            requests = pending.request_count + persisted.request_count
+        sources = (self.daily_metrics, self._flushing_daily, self._persisted_daily_metrics)
+        for day in set().union(*sources):
+            deltas = [source[day] for source in sources if day in source]
+            requests = sum(delta.request_count for delta in deltas)
             daily_summary[day] = {
                 "requests": requests,
-                "errors": pending.error_count + persisted.error_count,
-                "avg_response_time": (
-                    (pending.total_response_time + persisted.total_response_time) / requests if requests else 0
-                ),
+                "errors": sum(delta.error_count for delta in deltas),
+                "avg_response_time": sum(delta.total_response_time for delta in deltas) / requests if requests else 0,
             }
 
         summary = {

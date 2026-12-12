@@ -143,7 +143,7 @@ async def test_user_context_is_transaction_local_for_pgbouncer_pooling():
         pytest.param("app.repos.metrics_repo.get_active_key_info", id="active-key-info"),
         pytest.param("app.documents.repository.get_user_documents", id="documents-list"),
         pytest.param("app.documents.repository._read_document_field", id="document-field-transaction"),
-        pytest.param("app.web.api_key_health", id="key-health-endpoint"),
+        pytest.param("app.web._get_dashboard_key_health", id="key-health-query"),
     ],
 )
 def test_rls_repository_scope_keeps_local_context_inside_transaction(repository_function):

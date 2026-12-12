@@ -15,6 +15,15 @@ not a claim that a particular VPS or provider has been tested today.
 
 The context assembler estimates the UTF-8 token cost of each text part the typed request factory would send. Captions count if the factory sends them as text. Images remain binary: this is a **text** estimate, not the provider's billed multimodal token count. The minimum retained turn count and the current request can exceed a small configured budget; conversation history is not silently erased to meet it. Local and background summaries use a narrower text-only allowlist: references, opaque attachments, and unknown structured captions do not become narrative material.
 
+Chat assembly counts the system instruction after memory retrieval and consent
+checks. A superseded request leaves the newer turn's history untouched. When
+trimming history, the assembler reserves the rendered preamble, up to 3N + 2
+bytes for **each** summary slot at a positive limit of N estimated tokens, and
+the acknowledgment.
+
+Empty input, a blank reply or a provider error in any background summary
+chunk leaves the local summary in place.
+
 ## Runtime and request ownership
 
 Python 3.14 runs PTB and Quart/Hypercorn in one async application lifecycle.
@@ -348,7 +357,9 @@ request lock and debounced persistence. A failed initial read is propagated and
 retried on the next access; it is not treated as an absent saved row. Document,
 role and suggestion entry points hydrate before reading or mutating persisted fields. Failed or
 cancelled ordinary writes retain a retry marker for the latest snapshot. The
-final shutdown flush starts no further retries and reports failed saves.
+debounce timer stays registered until its worker starts. If shutdown cancels a
+queued worker before its first step, the final flush can still find the edit.
+The final shutdown flush starts no further retries and reports failed saves.
 A separate per-state persistence lock
 serializes snapshots and their writes, including database retries, so an older
 write cannot overwrite a newer snapshot. Queued writes recheck account-erasure
@@ -379,8 +390,8 @@ link ingress, provider attempts, immutable delivery outcomes, jobs and storage;
 legacy strings retain the same envelope. See [logging operations](logging.md).
 
 Shutdown stops producers and the deferred queue, drains accepted background
-jobs and dependent writes under one deadline, then flushes final private-memory
-and debounced state writes before closing HTTP/Redis resources. Polling and
+jobs and dependent writes under one deadline, then takes ownership of pending
+state timers before awaiting the final state and private-memory writes. Polling and
 webhook stop operations retain cancellation ownership. State timers submit to
 the tracked task manager; capacity rejection retains their marker and retries
 admission so final cleanup can still persist the latest state.
@@ -512,6 +523,15 @@ markers commit or roll back together. The writer does not acquire a hidden pool
 connection or perform network I/O. See [ADR 0002](adr/0002-provenance-safe-memory-graph-writes.md).
 
 ## Database lifecycle and privacy limits
+
+The process shares an in-flight pool opening, including its failure, across
+concurrent callers. A later call can retry. Closure waits for opening to settle.
+If the opening caller is cancelled, a waiting caller can retry unless a close
+completed while it waited. A fresh request after closure can open a new pool.
+Health checks and query retries compare the failed pool with the current one
+before reconnecting, so a late failure cannot replace a newer connection pool.
+Closing the pool also ends retries already waiting in backoff. A health check
+that spans a close reports failure even if the old pool answered successfully.
 
 `scripts/migrations/*.sql` is discovered by the shared strict manifest validator.
 Versions must be unique; filenames, nonempty SQL and UTF-8 are checked.

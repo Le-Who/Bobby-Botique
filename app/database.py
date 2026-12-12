@@ -73,6 +73,9 @@ class DatabaseManager:
             return
         self._initialized = True
         self.pool = None
+        self._pool_lock = asyncio.Lock()
+        self._close_epoch = 0
+        self._opening: asyncio.Task[Any] | None = None
 
         self._active_keys_cache = TTLCache(maxsize=100, ttl=300)
         self._user_auth_cache = TTLCache(maxsize=1000, ttl=300)
@@ -92,9 +95,35 @@ class DatabaseManager:
         return bool(self.pool and not self._is_pool_closed())
 
     async def create_pool(self):
+        return await self._connect(replace=False)
+
+    async def _connect(self, *, replace: bool):
+        epoch = self._close_epoch
+        previous = self.pool
+        pending = self._opening
+        if pending is not None:
+            await asyncio.wait((pending,))
+            if epoch != self._close_epoch:
+                raise DatabasePoolError("Database closed while waiting to open a pool")
+            if not pending.cancelled():
+                return pending.result()
+        async with self._pool_lock:
+            if epoch != self._close_epoch:
+                raise DatabasePoolError("Database closed while waiting to open a pool")
+            if self.is_connected and (not replace or self.pool is not previous):
+                return self.pool
+            self._opening = asyncio.create_task(self._open_pool())
+            try:
+                return await self._opening
+            finally:
+                self._opening = None
+
+    async def _open_pool(self):
         """Создает пул соединений с базой данных"""
         import os
 
+        if self.pool is not None:
+            await self._close_pool()
         pool_min = int(os.getenv("DB_POOL_MIN_SIZE", "2"))
         pool_max = int(os.getenv("DB_POOL_MAX_SIZE", "10"))
 
@@ -158,6 +187,11 @@ class DatabaseManager:
                 raise DatabasePoolError(f"Database initialization failed: {e}") from e
 
     async def close(self):
+        async with self._pool_lock:
+            await self._close_pool()
+            self._close_epoch += 1
+
+    async def _close_pool(self):
         await self._cancel_background_task("_monitor_task")
 
         if self.pool:
@@ -166,12 +200,8 @@ class DatabaseManager:
             logging.info("Database pool closed")
 
     async def reconnect(self):
-        logging.info("Attempting to reconnect to database...")
-        await self.close()
-
-        await self.create_pool()
-        logging.info("Database reconnected successfully")
-        return True
+        await self._connect(replace=True)
+        return self.is_connected
 
     def _start_background_task(self, task_ref, coro_factory, task_name: str):
         """Запускает фоновую задачу с защитой от повторного старта."""
@@ -231,7 +261,10 @@ class DatabaseManager:
             query_str: The SQL query (used for timeout error messages).
             retries: Number of retry attempts.
         """
+        epoch = self._close_epoch
         last_exception = None
+        attempts = 0
+        failure_reason = {}
         operation_id = uuid.uuid4().hex
         statement_fingerprint = hashlib.sha256(query_str.encode()).hexdigest()[:16]
         statement_kind = query_str.lstrip().partition(" ")[0].upper()[:16] or "UNKNOWN"
@@ -245,15 +278,16 @@ class DatabaseManager:
             max_attempts=retries + 1,
         )
         for attempt in range(retries + 1):
+            attempts = attempt + 1
+            pool = self.pool
             try:
-                if not self.pool or self._is_pool_closed():
-                    logging.warning("Database pool not initialized or closed – attempting reconnect...")
-                    await self.reconnect()
-                    if not self.pool or self._is_pool_closed():
-                        raise Exception("Database pool is closed")
+                if not self.is_connected:
+                    pool = await self.create_pool()
+                    if not self.is_connected:
+                        raise DatabasePoolError("Database pool is closed")
 
                 acquire_started_ns = time.monotonic_ns()
-                async with self.pool.acquire() as connection:
+                async with pool.acquire() as connection:
                     pool_wait_ms = (time.monotonic_ns() - acquire_started_ns) / 1_000_000
                     query_started_ns = time.monotonic_ns()
                     result = await asyncio.wait_for(operation(connection), timeout=30.0)
@@ -280,44 +314,18 @@ class DatabaseManager:
             except (asyncpg.InterfaceError, asyncpg.PostgresConnectionError) as e:
                 last_exception = e
                 logging.warning("Database connection issue (attempt %s): %s", attempt + 1, e)
-                if attempt < retries:
+                if attempt < retries and self.pool is pool and epoch == self._close_epoch:
                     with contextlib.suppress(Exception):
                         await self.reconnect()
 
             except asyncpg.PostgresError as e:
                 last_exception = e
                 if "rate limit" in str(e).lower():
-                    error_id = record_exception(
-                        "database.operation_failed",
-                        e,
-                        operation=operation_name,
-                        fields={
-                            "operation_id": operation_id,
-                            "attempts": attempt + 1,
-                            "reason_code": "rate_limited",
-                            "statement_kind": statement_kind,
-                            "statement_fingerprint": statement_fingerprint,
-                        },
-                    )
-                    emit(
-                        "database.operation_finished",
-                        level="error",
-                        operation=operation_name,
-                        operation_id=operation_id,
-                        outcome="failed",
-                        reason_code="rate_limited",
-                        error_id=error_id,
-                        attempts=attempt + 1,
-                        duration_ms=round((time.monotonic_ns() - started_ns) / 1_000_000, 2),
-                        statement_kind=statement_kind,
-                        statement_fingerprint=statement_fingerprint,
-                    )
-                    raise
-                logging.error("Database %s error (attempt %s): %s", operation_name, attempt + 1, e)
-                if attempt == retries:
+                    failure_reason = {"reason_code": "rate_limited"}
                     break
+                logging.error("Database %s error (attempt %s): %s", operation_name, attempts, e)
 
-            if attempt < retries:
+            if attempt < retries and epoch == self._close_epoch:
                 emit(
                     "database.retry_scheduled",
                     level="warning",
@@ -329,6 +337,8 @@ class DatabaseManager:
                     statement_fingerprint=statement_fingerprint,
                 )
                 await asyncio.sleep(min(2**attempt, 10))
+            if epoch != self._close_epoch:
+                break
 
         final_error = last_exception or Exception(f"Database {operation_name} failed")
         error_id = record_exception(
@@ -337,7 +347,8 @@ class DatabaseManager:
             operation=operation_name,
             fields={
                 "operation_id": operation_id,
-                "attempts": retries + 1,
+                "attempts": attempts,
+                **failure_reason,
                 "statement_kind": statement_kind,
                 "statement_fingerprint": statement_fingerprint,
             },
@@ -349,7 +360,8 @@ class DatabaseManager:
             operation_id=operation_id,
             outcome="failed",
             error_id=error_id,
-            attempts=retries + 1,
+            attempts=attempts,
+            **failure_reason,
             duration_ms=round((time.monotonic_ns() - started_ns) / 1_000_000, 2),
             statement_kind=statement_kind,
             statement_fingerprint=statement_fingerprint,
@@ -456,12 +468,17 @@ def is_database_connected() -> bool:
 
 
 async def ensure_database_connection():
-    if not await check_database_health():
-        try:
-            return await db_manager.reconnect()
-        except Exception:
-            return False
-    return True
+    pool = db_manager.pool
+    epoch = db_manager._close_epoch
+    healthy = await check_database_health()
+    if epoch != db_manager._close_epoch:
+        return False
+    if healthy or (db_manager.pool is not pool and db_manager.is_connected):
+        return True
+    try:
+        return await db_manager.reconnect()
+    except Exception:
+        return False
 
 
 async def init_db():

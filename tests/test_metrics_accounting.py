@@ -116,7 +116,6 @@ async def test_user_model_response_flushes_without_global_usage_delta(monkeypatc
     global_write = AsyncMock()
     monkeypatch.setattr(metrics.db, "db_query", global_write)
     monkeypatch.setattr(metrics.db, "db_execute_many", write_users)
-    monkeypatch.setattr("app.repos.analytics.record_daily_activity", AsyncMock())
 
     await collector._save_metrics_to_db()
 

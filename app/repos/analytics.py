@@ -10,12 +10,13 @@ Provides:
 """
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import asyncpg
 
 from app import database as db
+from app.utils.time import get_kyiv_tz
 
 
 async def record_daily_activity(user_id: int) -> dict[str, int]:
@@ -173,14 +174,18 @@ async def get_engagement_summary(user_id: int) -> dict[str, Any]:
             SELECT
                 COALESCE(SUM(request_count), 0) AS total_requests,
                 COUNT(*) AS active_days,
-                COALESCE(MAX(current_streak), 0) AS current_streak,
+                COALESCE(
+                    MAX(current_streak) FILTER (WHERE metric_date = $2::date),
+                    MAX(current_streak) FILTER (WHERE metric_date = $2::date - 1),
+                    0
+                ) AS current_streak,
                 COALESCE(MAX(longest_streak), 0) AS longest_streak
             FROM user_metrics
             WHERE user_id = $1
-                AND metric_date >= CURRENT_DATE - INTERVAL '6 days'
+                AND metric_date BETWEEN $2::date - 6 AND $2::date
                 AND request_count > 0
             """,
-            (user_id,),
+            (user_id, datetime.now(get_kyiv_tz()).date()),
         )
         if result:
             row = result[0]

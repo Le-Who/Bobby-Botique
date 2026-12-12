@@ -354,17 +354,23 @@ def _schedule_persist(state: UserState) -> None:
     if state._user_id == 0:
         return
 
+    async def persist_if_current() -> None:
+        if _pending_persists.get(state._user_id) is handle:
+            del _pending_persists[state._user_id]
+            await _persist(state)
+
     def _fire() -> None:
         from app.utils.background_tasks import try_submit_task
 
-        task = try_submit_task(_persist(state), operation="state.persist")
+        task = try_submit_task(persist_if_current(), operation="state.persist")
         if task is None:
             _schedule_persist(state)
             return
-        _pending_persists.pop(state._user_id, None)
         task.add_done_callback(_on_done)
 
     def _on_done(task: asyncio.Task) -> None:
+        if _pending_persists.get(state._user_id) is handle:
+            _schedule_persist(state)
         exc = task.exception() if not task.cancelled() else None
         if exc:
             logging.warning("Persist task failed for user %s: %s", state._user_id, exc)

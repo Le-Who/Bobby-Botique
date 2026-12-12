@@ -1,10 +1,12 @@
 """Round-trip the production metrics writer/reader against migrated PostgreSQL."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from app.metrics import MetricsCollector, PerformanceMetrics
+from app.repos.analytics import get_engagement_summary
+from app.utils.time import get_kyiv_tz
 
 pytestmark = pytest.mark.integration
 
@@ -85,6 +87,32 @@ async def test_repeated_user_delta_saves_accumulate_model_usage(db_conn_with_use
     )
     assert row["request_count"] == 5
     assert row["model_usage"] == {"gemini-2.5-flash": 5}
+
+
+async def test_delayed_user_metrics_update_streak_once_per_active_day(db_conn_with_user):
+    collector = MetricsCollector()
+    first = datetime.now(get_kyiv_tz()).date() - timedelta(days=3)
+    for offset, count in [(0, 0), (0, 2), (0, 1), (1, 3), (2, 0), (3, 1)]:
+        day = first + timedelta(days=offset)
+        collector._user_daily[day.isoformat()][999999] = {"request_count": count, "model_usage": {"model": 1}}
+        await collector._save_metrics_to_db()
+    rows = await db_conn_with_user.fetch(
+        "SELECT request_count, current_streak, longest_streak, model_usage FROM user_metrics "
+        "WHERE user_id = 999999 AND metric_date BETWEEN $1 AND $2 ORDER BY metric_date",
+        first,
+        first + timedelta(days=3),
+    )
+    assert [tuple(row) for row in rows] == [
+        (3, 1, 1, {"model": 3}),
+        (3, 2, 2, {"model": 1}),
+        (0, 0, 0, {"model": 1}),
+        (1, 1, 1, {"model": 1}),
+    ]
+    summary = await get_engagement_summary(999999)
+    assert summary["current_streak"] == 1
+    assert summary["longest_streak"] == 2
+    assert summary["total_requests_7d"] == 7
+    assert summary["active_days_7d"] == 3
 
 
 async def test_reader_aggregates_dates_and_ignores_old_rows(db_conn):

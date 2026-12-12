@@ -663,6 +663,8 @@ MAX_PROMPT_CHARS = 65_536
 
 def _unescape_template_braces(text: str) -> str:
     """Unescape paired legacy blocks without collapsing nested literal JSON."""
+    if "{{" not in text:
+        return text
     result: list[str] = []
     blocks: list[bool] = []
     index = 0

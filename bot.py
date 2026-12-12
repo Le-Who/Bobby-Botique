@@ -753,6 +753,24 @@ async def run_bot_with_retry():
 async def _flush_request_persistence() -> None:
     """Flush the final state after request producers and their jobs retire."""
     try:
+        from app.state import USER_STATES, _pending_persists, _persist
+
+        pending = [USER_STATES[uid] for uid in _pending_persists if uid in USER_STATES]
+        for handle in _pending_persists.values():
+            handle.cancel()
+        _pending_persists.clear()
+        if pending:
+            writes = (_persist(current, retry_on_failure=False) for current in pending)
+            results = await asyncio.wait_for(asyncio.gather(*writes, return_exceptions=True), timeout=5.0)
+            failed = sum(result is not True for result in results)
+            if failed:
+                logging.warning("State drain failed for %d of %d pending users", failed, len(pending))
+            else:
+                logging.info("Flushed %d state persists on shutdown", len(pending))
+    except Exception as error:
+        logging.warning("State drain on shutdown failed: %s", error)
+
+    try:
         from app.repos.memory_autosave import drain_pending_memory_writes, pre_shutdown_compact
 
         await drain_pending_memory_writes(timeout=5.0)
@@ -761,26 +779,6 @@ async def _flush_request_persistence() -> None:
             logging.info("Pre-shutdown compact: %d users consolidated", compacted)
     except Exception as error:
         logging.warning("Memory autosave drain on shutdown failed: %s", error)
-
-    try:
-        from app.state import USER_STATES, _pending_persists, _persist
-
-        if _pending_persists:
-            tasks = []
-            for user_id, handle in list(_pending_persists.items()):
-                handle.cancel()
-                if user_id in USER_STATES:
-                    tasks.append(_persist(USER_STATES[user_id], retry_on_failure=False))
-            _pending_persists.clear()
-            if tasks:
-                results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5.0)
-                failed = sum(result is not True for result in results)
-                if failed:
-                    logging.warning("State drain failed for %d of %d pending users", failed, len(tasks))
-                else:
-                    logging.info("Flushed %d state persists on shutdown", len(tasks))
-    except Exception as error:
-        logging.warning("State drain on shutdown failed: %s", error)
 
 
 async def bot_watchdog(bot_task: asyncio.Task):

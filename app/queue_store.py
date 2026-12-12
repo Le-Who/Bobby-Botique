@@ -11,7 +11,7 @@ import hashlib
 import json
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from math import inf
 from typing import Any
 
@@ -100,6 +100,11 @@ class JobEnvelope:
         object.__setattr__(self, "conflict_keys", _normalized_conflicts(self.conflict_keys))
         object.__setattr__(self, "public_summary", public_summary(self.public_summary))
 
+    def as_dict(self) -> dict[str, Any]:
+        fields = {name: getattr(self, name) for name in self.__dataclass_fields__}
+        fields["public_summary"] = dict(self.public_summary)
+        return fields
+
 
 def _identity(job: JobEnvelope) -> str:
     return hashlib.sha256(f"{job.user_id}:{job.idempotency_key}".encode()).hexdigest()
@@ -158,10 +163,10 @@ class MemoryQueueStore:
             return QueueAdmission(AdmissionState.REJECTED, None, "unknown_lane")
         policy = _bounded_policy(policy, LANE_POLICIES[job.lane])
         now = self.clock()
-        identity, fingerprint = _identity(job), _fingerprint(job)
+        identity = _identity(job)
         previous = self.identities.get(identity)
         if previous and previous[2] > now:
-            if previous[1] != fingerprint:
+            if previous[1] != _fingerprint(job):
                 return QueueAdmission(AdmissionState.REJECTED, previous[0], "idempotency_conflict")
             return QueueAdmission(AdmissionState.EXISTING, previous[0])
         for key in job.conflict_keys:
@@ -170,6 +175,7 @@ class MemoryQueueStore:
                 aliases = self.jobs[owner].setdefault("identity_aliases", [self.jobs[owner]["identity"]])
                 if len(aliases) >= 256:
                     return QueueAdmission(AdmissionState.REJECTED, None, "idempotency_capacity")
+                fingerprint = _fingerprint(job)
                 aliases.append(identity)
                 self._save_identity(identity, owner, fingerprint, now + METADATA_RETENTION)
                 return QueueAdmission(AdmissionState.EXISTING, owner, "conflict_existing")
@@ -194,9 +200,10 @@ class MemoryQueueStore:
                 used += record["payload_bytes"]
         if used + size - payload_credit > policy.max_total_payload_bytes:
             return QueueAdmission(AdmissionState.REJECTED, None, "byte_capacity")
+        fingerprint = _fingerprint(job)
         self.sequence += 1
         record = {
-            **asdict(job),
+            **job.as_dict(),
             "schema_version": 2,
             "state": "delayed" if job.delay_seconds > 0 else "queued",
             "revision": 1,
@@ -818,7 +825,7 @@ class RedisQueueStore:
         if job.lane not in LANE_POLICIES:
             return QueueAdmission(AdmissionState.REJECTED, None, "unknown_lane", "redis")
         policy = _bounded_policy(policy, LANE_POLICIES[job.lane])
-        serialized = asdict(job)
+        serialized = job.as_dict()
         serialized["conflict_keys"] = [
             hashlib.sha256(f"{job.user_id}:{key}".encode()).hexdigest() for key in job.conflict_keys
         ]

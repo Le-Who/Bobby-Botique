@@ -68,16 +68,11 @@ def _merge_local_summary(previous: str | None, recent: str) -> str | None:
         return old + suffix
     anchor = old[:_LOCAL_SNIPPET_CHARS].partition("\n")[0]
     prefix = anchor + "\n[…]\n"
-    if estimate_tokens_cyrillic(prefix + suffix) > SUMMARY_BUDGET:
+    room = 3 * SUMMARY_BUDGET + 2 - len((prefix + suffix).encode())
+    if room < 0:
         return truncate_to_token_budget(recent, SUMMARY_BUDGET)
-    lo, hi = len(anchor), len(old)
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if estimate_tokens_cyrillic(prefix + old[mid:] + suffix) <= SUMMARY_BUDGET:
-            hi = mid
-        else:
-            lo = mid + 1
-    return prefix + old[lo:] + suffix
+    tail = old[len(anchor) :].encode()
+    return prefix + tail[max(0, len(tail) - room) :].decode("utf-8", errors="ignore") + suffix
 
 
 class ContextAssembler:
@@ -207,7 +202,7 @@ class ContextAssembler:
         if total <= available:
             return history, [], 0, False, total if plain else None
 
-        summary_allowance = SUMMARY_BUDGET + self._summary_token_cost("")
+        summary_allowance = self._maximum_summary_cost()
         available = max(0, available - max(0, summary_allowance - budget.summary))
         start = len(history)
         kept_tokens = 0
@@ -266,6 +261,15 @@ class ContextAssembler:
             parts.append("Ключевые ответы: " + " | ".join(reversed(assistant_points)))
 
         return _merge_local_summary(existing_summary, "\n".join(parts))
+
+    @staticmethod
+    def _maximum_summary_cost() -> int:
+        """Each rendered summary slot can expand to 3N + 2 UTF-8 bytes before rounding."""
+        template = get_prompt_text("context.summary.preamble")
+        empty = render_prompt_text(template, summary="")
+        slots = len(render_prompt_text(template, summary="x")) - len(empty)
+        preamble_bytes = len(empty.encode()) + slots * (3 * SUMMARY_BUDGET + 2)
+        return preamble_bytes // 3 + estimate_tokens_cyrillic(get_prompt_text("context.summary.ack"))
 
     @staticmethod
     def _summary_token_cost(summary: str) -> int:

@@ -171,6 +171,7 @@ process.stdin.on('end', async () => {
     assert.equal(await gemini.locator('.voice-row').nth(0).getByLabel('Промпт голоса', { exact: true }).inputValue(), 'Custom delivery.');
 
     await gemini.locator('.voice-row').nth(1).getByLabel('ID голоса', { exact: true }).fill('Leda');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior), 'auto');
     await gemini.locator('.voice-row').nth(0).getByRole('button', { name: /Ниже/ }).click();
     assert.equal(await gemini.locator('.voice-row').nth(0).getByLabel('Голос по умолчанию', { exact: true }).isChecked(), true);
     await gemini.locator('.voice-row').nth(0).getByRole('button', { name: /Удалить голос/ }).click();

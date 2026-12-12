@@ -509,129 +509,70 @@ async def api_keys():
         return jsonify({"error": "internal_error"}), 500
 
 
-@quart_app.route("/api/errors")
-@require_auth
-@rate_limit_api
+def _stats_endpoint(path: str):
+    def register(read):
+        @quart_app.route(path)
+        @require_auth
+        @rate_limit_api
+        @wraps(read)
+        async def endpoint():
+            try:
+                payload = await read()
+                timestamp = datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
+                return jsonify({"timestamp": timestamp, **payload})
+            except Exception:
+                logging.exception("Failed to read dashboard statistics for %s", path)
+                return jsonify({"error": "internal_error"}), 500
+
+        return endpoint
+
+    return register
+
+
+@_stats_endpoint("/api/errors")
 async def api_errors():
-    """Recent errors from metrics collector."""
-    try:
-        from app.metrics import metrics_collector
+    from app.metrics import metrics_collector
 
-        summary = await metrics_collector.get_metrics_summary()
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "error_count": summary.get("error_count", 0),
-                "error_rate": summary.get("error_rate_percent", 0),
-                "recent_errors": summary.get("recent_errors", []),
-            }
-        )
-    except Exception as e:
-        logging.error("API errors error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    summary = await metrics_collector.get_metrics_summary(include_traffic=False)
+    return {
+        "error_count": summary.get("error_count", 0),
+        "error_rate": summary.get("error_rate_percent", 0),
+        "recent_errors": summary.get("recent_errors", []),
+    }
 
 
-@quart_app.route("/api/cache")
-@require_auth
-@rate_limit_api
+@_stats_endpoint("/api/cache")
 async def api_cache():
-    """Cache performance statistics."""
-    try:
-        from app.cache import get_multi_layer_cache_stats
+    from app.cache import get_multi_layer_cache_stats
 
-        ml_stats = await get_multi_layer_cache_stats()
-
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "redis": ml_stats.get("redis", {}),
-                "multi_layer": ml_stats,
-            }
-        )
-    except Exception as e:
-        logging.error("API cache error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    stats = await get_multi_layer_cache_stats()
+    return {"redis": stats.get("redis", {}), "multi_layer": stats}
 
 
-@quart_app.route("/api/queue")
-@require_auth
-@rate_limit_api
+@_stats_endpoint("/api/queue")
 async def api_queue():
-    """Task queue statistics."""
-    try:
-        from app.queue import task_queue
+    from app.queue import task_queue
 
-        stats = await task_queue.get_queue_stats()
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "queue": stats,
-            }
-        )
-    except Exception as e:
-        logging.error("API queue error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    return {"queue": await task_queue.get_queue_stats()}
 
 
-@quart_app.route("/api/database")
-@require_auth
-@rate_limit_api
+@_stats_endpoint("/api/database")
 async def api_database():
-    """Database connection pool and health stats."""
-    try:
-        db_metrics = await get_supabase_metrics()
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "database": db_metrics,
-            }
-        )
-    except Exception as e:
-        logging.error("API database error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    return {"database": await get_supabase_metrics()}
 
 
-@quart_app.route("/api/circuit-breakers")
-@require_auth
-@rate_limit_api
+@_stats_endpoint("/api/circuit-breakers")
 async def api_circuit_breakers():
-    """Circuit breaker states."""
-    try:
-        from app.circuit_breaker import _circuit_breakers
+    from app.circuit_breaker import _circuit_breakers
 
-        breakers = {}
-        for name, cb in _circuit_breakers.items():
-            breakers[name] = cb.get_stats()
-
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "circuit_breakers": breakers,
-            }
-        )
-    except Exception as e:
-        logging.error("API circuit breakers error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    return {"circuit_breakers": {name: cb.get_stats() for name, cb in _circuit_breakers.items()}}
 
 
-@quart_app.route("/api/memory")
-@require_auth
-@rate_limit_api
+@_stats_endpoint("/api/memory")
 async def api_memory():
-    """Memory manager statistics."""
-    try:
-        from app.memory_manager import get_memory_stats
+    from app.memory_manager import get_memory_stats
 
-        stats = await asyncio.to_thread(get_memory_stats)
-        return jsonify(
-            {
-                "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),
-                "memory": stats,
-            }
-        )
-    except Exception as e:
-        logging.error("API memory error: %s", e, exc_info=True)
-        return jsonify({"error": "internal_error"}), 500
+    return {"memory": await asyncio.to_thread(get_memory_stats)}
 
 
 _DASHBOARD_SOURCE_TIMEOUT = 5.0
@@ -1035,16 +976,7 @@ async def api_dashboard():
 async def api_key_health():
     """Expose per-key health summary for dashboard diagnostics."""
     try:
-        from app.repos.keys import KeyStatusManager
-
-        manager = KeyStatusManager()
-        async with database.db_manager.pool.acquire() as conn, conn.transaction():
-            await database.set_user_context(settings.ADMIN_ID, True, conn=conn)
-            try:
-                summary = await manager.get_health_summary(conn=conn)
-            finally:
-                await database.clear_user_context(conn=conn)
-
+        summary = await _get_dashboard_key_health()
         return jsonify(
             {
                 "timestamp": datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z"),

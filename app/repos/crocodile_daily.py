@@ -343,7 +343,7 @@ async def get_puzzles_for_date(puzzle_date: date, *, conn=None) -> dict[str, Dai
 
 
 def normalize_daily_word(word: str | None) -> str:
-    return " ".join((word or "").strip().lower().split())
+    return " ".join((word or "").lower().split()).replace("ё", "е")
 
 
 def is_puzzle_fully_prepared(puzzle: DailyPuzzle) -> bool:
@@ -367,9 +367,7 @@ async def get_used_daily_words(*, days_back: int = 365, conn=None) -> set[str]:
         (days_back,),
         conn=conn,
     )
-    return {
-        normalize_daily_word(row.get("target_word")) for row in rows if normalize_daily_word(row.get("target_word"))
-    }
+    return {word for row in rows if (word := normalize_daily_word(row.get("target_word")))}
 
 
 async def _pick_daily_word(topic, *, used_words: set[str], difficulty: str, model: str | None = None):
@@ -384,36 +382,46 @@ async def _pick_daily_word(topic, *, used_words: set[str], difficulty: str, mode
     return await pick_random_word_for_topic(topic, used_words=used_words, preferred_difficulty=difficulty)
 
 
-async def _prepare_daily_word_candidate(puzzle_date: date, difficulty: str, model: str | None = None):
-    """Do external generation before acquiring the puzzle table transaction."""
-    from app.games.daily_ai import generate_daily_word, get_daily_text_model_for
+async def _excluded_daily_words(puzzle_date: date, difficulty: str, existing: DailyPuzzle | None, *, conn=None):
+    used = await get_used_daily_words(conn=conn)
+    if existing:
+        used.add(normalize_daily_word(existing.target_word))
+    if difficulty == "hard":
+        easy = await get_puzzle(puzzle_date, difficulty="easy", conn=conn)
+        if easy:
+            used.add(normalize_daily_word(easy.target_word))
+    return used
+
+
+def _daily_word_topic(puzzle_date: date, difficulty: str, used_words: set[str]):
     from app.games.word_bank import WORD_BANK, _filter_words_by_difficulty, resolve_topic
 
-    selected_model = await get_daily_text_model_for("words") if model is None else model
-    if not selected_model:
-        return None
-    used_words = await get_used_daily_words()
-    existing = await get_puzzle(puzzle_date, difficulty=difficulty)
-    if existing:
-        used_words.add(normalize_daily_word(existing.target_word))
-    if difficulty == "hard":
-        easy = await get_puzzle(puzzle_date, difficulty="easy")
-        if easy:
-            used_words.add(normalize_daily_word(easy.target_word))
     categories = list(WORD_BANK.get("ru", {}))
+    if not categories:
+        raise DailyCrocNotReady()
     offset = 0 if difficulty == "easy" else len(categories) // 2
-    candidates = [categories[(puzzle_date.toordinal() + offset + i) % len(categories)] for i in range(len(categories))]
-    chosen = candidates[0]
-    for category in candidates:
+    start = (puzzle_date.toordinal() + offset) % len(categories)
+    for category in categories[start:] + categories[:start]:
         available = _filter_words_by_difficulty(
             list(WORD_BANK["ru"][category]),
             topic_id=f"builtin:ru:{category.lower()}",
             preferred_difficulty=difficulty,
         )
         if any(normalize_daily_word(word) not in used_words for word in available):
-            chosen = category
-            break
-    topic = resolve_topic(chosen)
+            return resolve_topic(category)
+    return resolve_topic(categories[start])
+
+
+async def _prepare_daily_word_candidate(puzzle_date: date, difficulty: str, model: str | None = None):
+    """Do external generation before acquiring the puzzle table transaction."""
+    from app.games.daily_ai import generate_daily_word, get_daily_text_model_for
+
+    selected_model = await get_daily_text_model_for("words") if model is None else model
+    if not selected_model:
+        return None
+    existing = await get_puzzle(puzzle_date, difficulty=difficulty)
+    used_words = await _excluded_daily_words(puzzle_date, difficulty, existing)
+    topic = _daily_word_topic(puzzle_date, difficulty, used_words)
     word = await generate_daily_word(topic.category, difficulty, used_words, selected_model)
     return (word, topic.lang, topic.category, True) if word else None
 
@@ -429,6 +437,14 @@ def _pick_local_daily_word(topic, *, used_words: set[str], difficulty: str):
     if not words:
         raise DailyCrocNotReady()
     return _pick_rotating_word(topic.topic_id, words, used_words), topic.lang, topic.category, False
+
+
+async def _select_daily_word(conn, puzzle_date: date, difficulty: str, existing: DailyPuzzle | None, candidate):
+    used = await _excluded_daily_words(puzzle_date, difficulty, existing, conn=conn)
+    if candidate and normalize_daily_word(candidate[0]) not in used:
+        return candidate
+    topic = _daily_word_topic(puzzle_date, difficulty, used)
+    return _pick_local_daily_word(topic, used_words=used, difficulty=difficulty)
 
 
 async def _create_puzzle_if_missing_with_conn(
@@ -450,47 +466,8 @@ async def _create_puzzle_if_missing_with_conn(
     if existing:
         return existing
 
-    from app.games.word_bank import (
-        WORD_BANK,
-        _filter_words_by_difficulty,  # type: ignore[attr-defined]
-        resolve_topic,
-    )
-
     await ensure_puzzle_day(puzzle_date, conn=conn)
-
-    used_words = await get_used_daily_words(conn=conn)
-    if difficulty == "hard":
-        easy_puzzle = await get_puzzle(puzzle_date, difficulty="easy", conn=conn)
-        if easy_puzzle:
-            used_words.add(normalize_daily_word(easy_puzzle.target_word))
-
-    ru_categories = list(WORD_BANK.get("ru", {}).keys())
-    n = len(ru_categories)
-
-    difficulty_offset = 0 if difficulty == "easy" else n // 2
-
-    day_ordinal = puzzle_date.toordinal()
-    topic_candidates = [ru_categories[(day_ordinal + difficulty_offset + i) % n] for i in range(n)]
-
-    chosen_topic_raw = topic_candidates[0]
-    for candidate_cat in topic_candidates:
-        candidate_words = list(WORD_BANK["ru"].get(candidate_cat, []))
-        available = _filter_words_by_difficulty(
-            candidate_words,
-            topic_id=f"builtin:ru:{candidate_cat.lower()}",
-            preferred_difficulty=difficulty,
-        )
-        unused = [w for w in available if normalize_daily_word(w) not in used_words]
-        if unused:
-            chosen_topic_raw = candidate_cat
-            break
-
-    topic = resolve_topic(chosen_topic_raw)
-
-    if candidate and normalize_daily_word(candidate[0]) not in used_words:
-        word, lang, category, _ = candidate
-    else:
-        word, lang, category, _ = _pick_local_daily_word(topic, used_words=used_words, difficulty=difficulty)
+    word, lang, category, _ = await _select_daily_word(conn, puzzle_date, difficulty, existing, candidate)
     if image_model == "pollinations":
         image_model = DAILY_IMAGE_MODEL
     rows = await db.db_query(
@@ -567,45 +544,7 @@ async def _regenerate_puzzle_word_on_conn(
 
     existing = _check_revision(await _locked_puzzle(conn, puzzle_date, difficulty), expected_revision, editable=True)
 
-    from app.games.word_bank import (
-        WORD_BANK,
-        _filter_words_by_difficulty,  # type: ignore[attr-defined]
-        resolve_topic,
-    )
-
-    used_words = await get_used_daily_words(conn=conn)
-    used_words.add(normalize_daily_word(existing.target_word))
-
-    if difficulty == "hard":
-        easy_puzzle = await get_puzzle(puzzle_date, difficulty="easy", conn=conn)
-        if easy_puzzle:
-            used_words.add(normalize_daily_word(easy_puzzle.target_word))
-
-    ru_categories = list(WORD_BANK.get("ru", {}).keys())
-    n = len(ru_categories)
-    difficulty_offset = 0 if difficulty == "easy" else n // 2
-    day_ordinal = puzzle_date.toordinal()
-    topic_candidates = [ru_categories[(day_ordinal + difficulty_offset + i) % n] for i in range(n)]
-
-    chosen_topic_raw = topic_candidates[0]
-    for candidate_cat in topic_candidates:
-        candidate_words = list(WORD_BANK["ru"].get(candidate_cat, []))
-        available = _filter_words_by_difficulty(
-            candidate_words,
-            topic_id=f"builtin:ru:{candidate_cat.lower()}",
-            preferred_difficulty=difficulty,
-        )
-        unused = [w for w in available if normalize_daily_word(w) not in used_words]
-        if unused:
-            chosen_topic_raw = candidate_cat
-            break
-
-    topic = resolve_topic(chosen_topic_raw)
-    if candidate and normalize_daily_word(candidate[0]) not in used_words:
-        word, lang, category, _ = candidate
-    else:
-        word, lang, category, _ = _pick_local_daily_word(topic, used_words=used_words, difficulty=difficulty)
-
+    word, lang, category, _ = await _select_daily_word(conn, puzzle_date, difficulty, existing, candidate)
     rows = await db.db_query(
         """
         UPDATE public.crocodile_daily_puzzles
