@@ -230,7 +230,7 @@ jobs:
           printf 'ADMIN_SECRET_B64=%s\n' "$encoded" >> "$GITHUB_ENV"
 
       - name: Deploy to VPS over IAP
-        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ env.REPO }}
