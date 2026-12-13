@@ -1,0 +1,129 @@
+{% macro icon(path) -%}
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+{% macro brand() -%}
+<a class="console-brand" href="/" aria-label="GemAI · Мониторинг">
+  <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+    <path fill="#cfc4ff" d="M16 1 29 8 16 16 3 8Z"/><path fill="#a494ff" d="M3 8 16 16 16 31 3 23Z"/>
+    <path fill="#7761dc" d="M16 16 29 8 29 23 16 31Z"/><path fill="#eeeaff" d="M16 1 16 16 3 8Z"/>
+    <path fill="#5944c2" d="M16 16 29 23 16 31Z"/><path fill="#bcaeff" d="M3 23 16 16 16 31Z"/>
+  </svg>
+  GemAI
+</a>
+{%- endmacro %}
+{% set settings = [
+  ('processes','Маршруты моделей','process','M3 6h8l4 4h6m-4-4 4 4-4 4M3 18h8l3-3M3 11h4','процессы приоритет models'),
+  ('prompts','Промпты','prompt','M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3','инструкции шаблоны prompts'),
+  ('audio','Голоса и TTS','audio','M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4','аудио синтез'),
+  ('images','Изображения','','M3 4h18v16H3zM3 17l5-5 4 4 4-5 5 6M8 8h.5','картинки генерация обложки pollinations'),
+  ('commands','Команды','command','M4 6l6 6-6 6m9 0h7','алиасы commands'),
+  ('catalogs','Каталоги','','M3 6l9-4 9 4-9 4zM3 12l9 4 9-4M3 18l9 4 9-4','модели catalogs'),
+  ('limits','Лимиты','','M3 18a10 10 0 1 1 18 0H3zm9-4 5-5','квоты rpm rpd'),
+  ('diagnostics','Диагностика','','M2 12h5l3-8 4 16 3-8h5','модели ограничения'),
+  ('queues','Очереди','','M4 5h16v5H4zM4 14h16v5H4zM7 7.5h1m-1 9h1','задания очереди queues'),
+  ('history','История изменений','','M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2','ревизии откат')
+] %}
+<div class="console-mobile" lang="ru">
+  {{ brand() }}
+  <button type="button" id="console-open" aria-haspopup="dialog" aria-controls="console-drawer">{{ icon('M3 6h18M3 12h18M3 18h18') }}Меню</button>
+</div>
+<dialog id="console-drawer" aria-label="Разделы панели"></dialog>
+<aside id="console-menu" aria-label="Разделы панели" lang="ru">
+  <div class="console-head">{{ brand() }}<button type="button" id="console-close" aria-label="Закрыть меню">{{ icon('M5 5l14 14M19 5 5 19') }}</button></div>
+  <label class="console-search">
+    {{ icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6') }}
+    <input id="console-filter" type="search" placeholder="Найти раздел" aria-label="Найти раздел" autocomplete="off" aria-keyshortcuts="Control+K Meta+K">
+    <kbd>Ctrl K</kbd>
+  </label>
+  <div class="console-sections">
+    <nav aria-label="Рабочие разделы">
+      <a href="/"{% if admin_page == 'dashboard' %} aria-current="page"{% endif %} data-terms="обзор статистика метрики нагрузка">
+        {{ icon('M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z') }}Мониторинг
+      </a>
+      {% for key, name in [('providers','Провайдеры'),('infra','Инфраструктура'),('errors','Ошибки')] %}
+      <a href="/#{{ key }}" data-search-only hidden>{{ icon('M5 12h14m-6-6 6 6-6 6') }}{{ name }}</a>
+      {% endfor %}
+      <a href="/admin_daily#broadcast"{% if admin_page == 'daily' %} aria-current="page"{% endif %} data-terms="игры подписки подписчики">
+        {{ icon('M3 6h18v15H3zM7 3v6m10-6v6M3 12h18m-13 4h2m4 0h2') }}Daily и рассылки
+      </a>
+      {% for key, name in [('croc','Крокодил · Croc'),('2048','2048'),('trivia','Викторина · Trivia'),('horoscope','Гороскоп'),('tarot','Таро'),('jobs','Задания Daily')] %}
+      <a href="/admin_daily#{{ key }}" data-search-only hidden data-terms="daily игры календарь">{{ icon('M5 12h14m-6-6 6 6-6 6') }}{{ name }}</a>
+      {% endfor %}
+    </nav>
+    <div class="sidebar">
+      <nav aria-label="Настройки">
+        {% for key, name, count, path, terms in settings %}
+        {% if loop.first or key == 'diagnostics' %}<div class="console-group">{{ 'Настройки' if loop.first else 'Система' }}</div>{% endif %}
+        <a href="{{ '' if admin_page == 'controls' else '/controls' }}#{{ key }}" data-terms="{{ terms }}">
+          {{ icon(path) }}{{ name }}
+          {% if count and admin_page == 'controls' %}<span id="{{ count }}-count"></span>{% endif %}
+        </a>
+        {% endfor %}
+      </nav>
+    </div>
+    <p id="console-empty" role="status" hidden>Нет таких разделов</p>
+  </div>
+  <a class="console-logout" href="{{ url_for('logout') }}">{{ icon('M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5') }}Выйти</a>
+</aside>
+<script nonce="{{ g.csp_nonce }}">
+(() => {
+  const menu = document.getElementById('console-menu');
+  const drawer = document.getElementById('console-drawer');
+  const search = document.getElementById('console-filter');
+  const links = [...menu.querySelectorAll('nav a')];
+  const groups = [...menu.querySelectorAll('.console-group')];
+  const mobile = matchMedia('(max-width: 960px)');
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const link of links) {
+      const keywords = link.textContent + ' ' + (link.dataset.terms || '');
+      link.hidden = query ? !keywords.toLowerCase().includes(query) : link.hasAttribute('data-search-only');
+      if (!link.hidden) matches++;
+    }
+    for (const group of groups) group.hidden = !!query;
+    document.getElementById('console-empty').hidden = !!matches;
+  }
+  function reset() {
+    search.value = '';
+    filter();
+  }
+  function layout() {
+    drawer.close();
+    if (mobile.matches) drawer.append(menu);
+    else drawer.after(menu);
+  }
+  function openMenu() {
+    if (mobile.matches && !drawer.open) drawer.showModal();
+  }
+  document.getElementById('console-open').onclick = openMenu;
+  document.getElementById('console-close').onclick = () => drawer.close();
+  drawer.addEventListener('close', reset);
+  drawer.addEventListener('click', event => {
+    if (event.target === drawer) drawer.close();
+  });
+  menu.addEventListener('click', event => {
+    if (event.target.closest('a')) {
+      if (mobile.matches) drawer.close();
+      reset();
+    }
+  });
+  mobile.addEventListener('change', layout);
+  layout();
+  search.addEventListener('input', filter);
+  search.addEventListener('keydown', event => {
+    const first = links.find(link => !link.hidden);
+    if (event.key === 'Enter') first?.click();
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      first?.focus();
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyK' || menu.inert || drawer.inert || document.querySelector('dialog:modal:not(#console-drawer)')) return;
+    event.preventDefault();
+    openMenu();
+    search.select();
+  });
+})();
+</script>

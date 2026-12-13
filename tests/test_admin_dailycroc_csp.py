@@ -70,7 +70,8 @@ async def test_extracted_croc_editor_keeps_csp_and_only_fetches_picture_through_
     await page.waitForFunction(()=>document.querySelector('#croc-card-2026-10-28-easy img')?.src.startsWith('blob:'));
     assert.deepEqual(pictureRequests,[file]);
     assert.equal(await page.evaluate(()=>typeof window.CrocModule.init),'function');
-    assert.equal(await page.locator('script[src="/static/js/daily-croc-editor.js"]').count(),1);
+    assert.equal(await page.locator('script[src]').evaluateAll(scripts =>
+      scripts.filter(script => new URL(script.src).pathname === '/static/js/daily-croc-editor.js').length),1);
     assert.equal(await page.locator('#croc-card-2026-10-28-easy [src^="https:"]').count(),0);
     assert.equal(await page.locator('#croc-card-2026-10-28-easy .badge-missing').isVisible(),false);
     assert.equal(await page.locator('#croc-card-2026-10-29-easy .image-container').isVisible(),false);

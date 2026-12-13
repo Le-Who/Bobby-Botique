@@ -1,386 +1,203 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GemAI Bot v2 | Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-theme.css', v='admin-theme-20261204-fuji') }}" />
-    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/dashboard-operations.js', v='operations-20261028-1') }}" defer></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
-    <link
-      rel="stylesheet"
-      href="{{ url_for('static', filename='css/style.css', v='dashboard-20261023-4') }}"
-    />
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-operations.css', v='operations-20261204-fuji') }}" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Мониторинг · GemAI</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin-theme.css', v='console-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-operations.css', v='console-1') }}">
+    <script nonce="{{ g.csp_nonce }}" src="{{ url_for('static', filename='js/dashboard-operations.js', v='console-1') }}" defer></script>
   </head>
-  <body class="admin-dashboard">
-    <div class="topbar">
-      <div class="topbar-left">
-        <span class="topbar-logo">GemAI</span>
-      </div>
-      <nav class="admin-nav" lang="ru" aria-label="Разделы панели">
-        <a href="/" aria-current="page">Мониторинг</a>
-        <a href="/controls">Управление</a>
-        <a href="/controls#diagnostics">Диагностика моделей</a>
-        <a href="/controls#commands">Команды</a>
-        <a href="/admin_daily">Daily Admin</a>
-        <a href="{{ url_for('logout') }}">Выйти ↗</a>
+  <body>
+    <a class="skip" href="#main">К показателям</a>
+    {% set admin_page = 'dashboard' %}
+    {% include '_admin_shell.html' %}
+    <main id="main">
+      <header>
+        <h1>Мониторинг</h1>
+        <div class="sync">
+          <span id="live-status" role="status">Подключение…</span>
+          <span id="last-update"></span>
+          <button type="button" id="refresh-now" title="Обновить данные. Автоматическое обновление каждые 15 секунд">
+            <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
+            Обновить
+          </button>
+        </div>
+      </header>
+      <nav class="tab-bar" id="tab-bar" role="tablist" aria-label="Мониторинг">
+        <button class="tab active" id="tab-overview" type="button" data-tab="overview" role="tab" aria-selected="true" aria-controls="panel-overview">Обзор</button>
+        <button class="tab" id="tab-providers" type="button" data-tab="providers" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-providers">Провайдеры</button>
+        <button class="tab" id="tab-infra" type="button" data-tab="infra" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-infra">Инфраструктура</button>
+        <button class="tab" id="tab-errors" type="button" data-tab="errors" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-errors">Ошибки <span id="error-badge" style="display:none"></span></button>
       </nav>
-      <div class="topbar-right">
-        <span class="topbar-clock" id="clock"></span>
-        <span class="topbar-dot" id="live-dot" data-state="unavailable"></span>
-        <span class="topbar-live" id="live-status" data-state="unavailable" role="status">CONNECTING</span>
-      </div>
-    </div>
-
-    <nav class="tab-bar" id="tab-bar" role="tablist" aria-label="Dashboard sections">
-      <button class="tab active" id="tab-overview" type="button" data-tab="overview" role="tab" aria-selected="true" aria-controls="panel-overview">📊 Overview</button>
-      <button class="tab" id="tab-providers" type="button" data-tab="providers" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-providers">🤖 AI Providers</button>
-      <button class="tab" id="tab-infra" type="button" data-tab="infra" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-infra">🛠️ Infrastructure</button>
-      <button class="tab" id="tab-errors" type="button" data-tab="errors" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-errors">⚠️ Errors <span class="tab-badge" id="error-badge" style="display:none">0</span></button>
-    </nav>
-
-    <div class="dash">
+      <noscript>Для просмотра данных включите JavaScript.</noscript>
+      <p id="snapshot-warning" role="alert" hidden></p>
       <div class="tab-panel active" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
-      <div class="overview-intro">
-        <div>
-          <h1>System overview</h1>
-          <p>Service health, response quality, and workload in one view.</p>
-        </div>
-        <div class="overview-cadence"><span class="cadence-mark" aria-hidden="true"></span>Refreshes every 15 seconds</div>
-      </div>
-        <h2 class="section-title">System Health</h2>
-        <div class="card-row quad">
-          <div class="card" id="card-cpu">
-            <div class="card-label">CPU <span class="sparkline" id="spark-cpu"></span></div>
-            <div class="card-value" id="cpu-val">—</div>
-            <div class="card-bar">
-              <div class="card-bar-fill" id="cpu-bar"></div>
+        <div class="overview">
+          <section class="traffic">
+            <div class="section-head">
+              <h2>Нагрузка</h2>
+              <select id="traffic-period" aria-label="Период нагрузки">
+                <option value="today">Сегодня</option>
+                <option value="last_7_days">7 дней</option>
+                <option value="last_30_days">30 дней</option>
+              </select>
             </div>
-          </div>
-          <div class="card" id="card-mem">
-            <div class="card-label">Memory <span class="sparkline" id="spark-mem"></span></div>
-            <div class="card-value" id="mem-val">—</div>
-            <div class="card-sub" id="mem-detail"></div>
-            <div class="card-bar">
-              <div class="card-bar-fill" id="mem-bar"></div>
+            <div class="totals">
+              <div><span>Обращения</span><strong id="req-count">—</strong></div>
+              <div><span>Вызовы API</span><strong id="api-attempt-count">—</strong></div>
             </div>
-          </div>
-          <div class="card" id="card-disk">
-            <div class="card-label">Disk</div>
-            <div class="card-value" id="disk-val">—</div>
-            <div class="card-bar">
-              <div class="card-bar-fill" id="disk-bar"></div>
+            <p id="traffic-range"></p>
+            <div id="day-plot" hidden>
+              <div id="plot-heading"></div>
+              <div id="plot-bars" role="group" aria-label="По дням. Используйте стрелки для перемещения"></div>
+              <div id="plot-value" aria-live="polite"></div>
             </div>
-          </div>
-          <div class="card" id="card-services">
-            <div class="card-label">Services</div>
-            <div class="services-grid" id="service-dots">
-              <div class="svc">
-                <span class="dot dot-unknown" id="svc-db"></span> Database
+            <p id="traffic-note"></p>
+          </section>
+          <section class="server">
+            <div class="section-head"><h2>Система</h2><a href="#infra">Подробнее</a></div>
+            <div class="services">
+              {% for id, title in [('bot','Бот'), ('db','PostgreSQL'), ('redis','Redis')] %}
+              <div><span>{{ title }}</span><span><i id="svc-{{ id }}" class="dot"></i><span id="state-{{ id }}">—</span></span></div>
+              {% endfor %}
+            </div>
+            <div class="resources">
+              {% for id, title in [('cpu','Процессор'), ('mem','Память'), ('disk','Диск')] %}
+              <div id="card-{{ id }}">
+                <div class="resource-label">
+                  {{ title }}
+                  {% if id != 'disk' %}<span id="spark-{{ id }}" aria-hidden="true"></span>{% endif %}
+                  <strong id="{{ id }}-val">—</strong>
+                </div>
+                <div class="track"><div id="{{ id }}-bar" class="card-bar-fill"></div></div>
+                {% if id == 'mem' %}<small id="mem-detail"></small>{% endif %}
               </div>
-              <div class="svc">
-                <span class="dot dot-unknown" id="svc-redis"></span> Redis
-              </div>
-              <div class="svc">
-                <span class="dot dot-unknown" id="svc-bot"></span> Bot
-              </div>
+              {% endfor %}
             </div>
-          </div>
+          </section>
         </div>
-      <section class="dash-section" aria-labelledby="traffic-heading">
-        <div class="section-toolbar">
-          <h2 class="section-title" id="traffic-heading">Workload</h2>
-          <label class="dashboard-field" for="traffic-period">Traffic period
-            <select id="traffic-period">
-              <option value="today">Today · Kyiv</option>
-              <option value="last_7_days">Last 7 calendar days · Kyiv</option>
-              <option value="last_30_days">Last 30 calendar days · Kyiv</option>
-            </select>
-          </label>
-        </div>
-        <p class="section-description" id="traffic-range">Waiting for calendar period data · Kyiv (Europe/Kyiv)</p>
-        <div class="card-row traffic-cards" aria-live="polite">
-          <div class="card">
-            <div class="card-label">User requests</div>
-            <div class="card-value mono" id="req-count">—</div>
-            <div class="card-sub">Completed user operations, counted once</div>
+        <section class="performance">
+          <div>
+            <h2>Среднее время ответа</h2><strong id="avg-resp">—</strong>
+            <p>Последние 1 000 операций</p>
           </div>
-          <div class="card">
-            <div class="card-label">API attempts</div>
-            <div class="card-value mono" id="api-attempt-count">—</div>
-            <div class="card-sub">Recorded provider calls, including retries and failures</div>
+          <div>
+            <h2>Доля ошибок</h2><strong id="error-rate">—</strong>
+            <p id="error-count-sub"></p>
           </div>
-        </div>
-        <p class="section-description traffic-note" id="traffic-note">Historical API coverage depends on recorded instrumentation.</p>
-      </section>
-      <section class="dash-section operations-section" aria-labelledby="operations-heading">
-        <h2 class="section-title" id="operations-heading">Request stages and live load</h2>
-        <p class="operations-note">Approximate p50/p95/p99 from fixed buckets, over a 900-second process window. Fewer than 20 samples is a low sample. Stage percentiles are not added to calculate total latency. These are observations from one replica.</p>
-        <div class="operations-table-scroll" tabindex="0" role="region" aria-label="Request stage percentiles"><table class="operations-table"><thead><tr><th>Stage / workload</th><th>p50, s</th><th>p95, s</th><th>p99, s</th><th>Samples</th><th>Window</th><th>Scope</th></tr></thead><tbody id="operations-stages"><tr><td colspan="7">Waiting for stage observations</td></tr></tbody></table></div>
-        <p class="operations-note" id="operations-amplification">Generation amplification unavailable</p>
-        <p class="operations-note" id="operations-generation-wait">Completed generation wait rate unavailable</p>
-        <p class="operations-note" id="operations-races"></p>
-        <div class="operations-load" id="operations-load"></div>
-        <a href="/controls#queues">Inspect queue lanes and supported actions</a>
-      </section>
-      <section class="dash-section">
-        <h2 class="section-title">Performance</h2>
-        <p class="section-description">Independent of the workload period above. Error and cache rates combine the history loaded at startup (previous 30 days) with this process's new events.</p>
-        <div class="card-row triple">
-          <div class="card">
-            <div class="card-label">Avg Response</div>
-            <div class="card-value mono" id="avg-resp">—</div>
-            <div class="card-sub">Last 1,000 completed operations in this process</div>
+          <div>
+            <h2>Попадания в кэш</h2><strong id="cache-hit">—</strong>
+            <p>По накопленной истории</p>
           </div>
-          <div class="card">
-            <div class="card-label">Error Rate</div>
-            <div class="card-value mono" id="error-rate">—</div>
-            <div class="card-sub" id="error-count-sub"></div>
+        </section>
+        <section>
+          <div class="section-head"><h2>Этапы запроса</h2><a href="/controls#queues">Управление очередями</a></div>
+          <div class="scroll" tabindex="0" role="region" aria-label="Время обработки">
+            <table><thead><tr><th>Этап и тип запроса</th><th>p50, с</th><th>p95, с</th><th>p99, с</th><th>Замеры</th><th>Окно</th><th>Область</th></tr></thead><tbody id="operations-stages"></tbody></table>
           </div>
-          <div class="card">
-            <div class="card-label">Cache Hit Rate</div>
-            <div class="card-value mono" id="cache-hit">—</div>
+          <div class="observations">
+            <p id="operations-amplification"></p>
+            <p id="operations-generation-wait"></p>
+            <p id="operations-races"></p>
           </div>
-        </div>
-      </section>
-
-      <section class="dash-section">
-        <h2 class="section-title">Context Summarization</h2>
-        <div class="card-row quad">
-          <div class="card">
-            <div class="card-label">Triggered</div>
-            <div class="card-value mono" id="sum-triggered">—</div>
+        </section>
+        <section>
+          <h2>Загрузка обработчиков</h2>
+          <div id="operations-load"></div>
+        </section>
+        <section>
+          <h2>Сжатие контекста</h2>
+          <div class="summary">
+            <div>Запуски<strong id="sum-triggered">—</strong></div>
+            <div>Через модель<strong id="sum-llm">—</strong><small id="sum-llm-fail"></small></div>
+            <div>Локально<strong id="sum-local">—</strong></div>
+            <div>Сэкономлено токенов<strong id="sum-tokens">—</strong><small id="sum-avg"></small></div>
           </div>
-          <div class="card">
-            <div class="card-label">LLM Tier</div>
-            <div class="card-value mono" id="sum-llm">—</div>
-            <div class="card-sub" id="sum-llm-fail"></div>
-          </div>
-          <div class="card">
-            <div class="card-label">Local Tier</div>
-            <div class="card-value mono" id="sum-local">—</div>
-          </div>
-          <div class="card">
-            <div class="card-label">Tokens Saved</div>
-            <div class="card-value mono" id="sum-tokens">—</div>
-            <div class="card-sub" id="sum-avg"></div>
-          </div>
-        </div>
-      </section>
+        </section>
       </div>
 
       <div class="tab-panel" id="panel-providers" role="tabpanel" aria-labelledby="tab-providers" tabindex="0" hidden>
-
-      <div class="provider-intro"><div><h1>Provider usage</h1><p>Local counters and recorded key failures. These counters do not verify provider access.</p></div><a href="/controls#diagnostics">Модели, маршруты и причины ограничений</a></div>
-
-      <section class="dash-section">
-        <div class="card provider-reset">
-          <div class="provider-reset-items">
-            <span style="color: var(--text-muted);">🔄 Gemini daily limits reset: <span class="mono" id="reset-time" style="color: var(--accent);">—</span></span>
-            <span style="color: var(--text-muted);">📊 Tavily monthly credit limit: <span class="mono" id="tavily-limit" style="color: var(--accent);">—</span></span>
+        <section>
+          <div class="section-head"><h2>Ключи Gemini</h2><a href="/controls#diagnostics">Диагностика моделей</a></div>
+          <p>Локальные лимиты на модель и ключ. Доступ у провайдера проверяется отдельно. Сброс лимитов в <span id="reset-time">—</span>.</p>
+          <div class="model-controls">
+            <label>Поиск по модели или маске ключа
+              <input id="model-search" type="search" placeholder="Модель или часть ключа" autocomplete="off">
+            </label>
+            <label>Сортировка моделей
+              <select id="model-sort">
+                <option value="name">По названию</option>
+                <option value="used">По расходу</option>
+                <option value="pressure">По близости к порогу</option>
+              </select>
+            </label>
           </div>
-        </div>
-      </section>
-
-      <section class="dash-section">
-        <h2 class="section-title">Gemini API Keys</h2>
-        <p class="section-description">Локальный RPD бота на модель и ключ. Доступность по этому счётчику не подтверждает доступ к модели у провайдера; состояние ключей показано отдельно.</p>
-        <div class="card-row provider-layout">
-          <div class="card card-wide">
-            <div class="card-label">API Key Usage · Pacific quota day</div>
-            <div class="model-controls">
-              <label class="dashboard-field model-search" for="model-search">Search models or masked keys
-                <input id="model-search" type="search" placeholder="Model ID or masked key" autocomplete="off" />
-              </label>
-              <label class="dashboard-field" for="model-sort">Sort models
-                <select id="model-sort">
-                  <option value="name">Model name</option>
-                  <option value="used">Most used</option>
-                  <option value="pressure">Highest local quota pressure</option>
-                </select>
-              </label>
-            </div>
-            <div class="model-actions">
-              <p id="model-results" role="status"></p>
-              <div>
-                <button type="button" id="models-expand">Expand all models</button>
-                <button type="button" id="models-collapse">Collapse all models</button>
-              </div>
-            </div>
-            <div id="gemini-models" class="model-groups"></div>
-            <div class="empty-state" id="keys-empty" role="status">Waiting for Gemini usage data</div>
+          <div class="model-actions">
+            <p id="model-results" role="status"></p>
+            <button type="button" id="models-expand">Раскрыть все модели</button>
+            <button type="button" id="models-collapse">Свернуть все модели</button>
           </div>
-          <div class="card">
-            <div class="card-label">Circuit Breakers</div>
-            <div id="cb-list" class="cb-list">
-              <div class="empty-state">Loading...</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="dash-section">
-        <h2 class="section-title">Tavily Search API</h2>
-        <div class="card card-wide">
-          <div class="card-label">Monthly Credit Usage</div>
-          <div class="key-table-wrap">
-            <table class="key-table" id="tavily-table">
-              <thead>
-                <tr>
-                  <th>Key</th>
-                  <th>Credits Used</th>
-                  <th>Monthly / admission limit</th>
-                  <th>%</th>
-                  <th>Local credit status</th>
-                </tr>
-              </thead>
+          <div id="gemini-models"></div>
+          <div class="empty-state" id="keys-empty" role="status">Загружаем данные Gemini…</div>
+        </section>
+        <section>
+          <h2>Приостановки запросов к сервисам</h2>
+          <div id="cb-list"></div>
+        </section>
+        <section>
+          <div class="section-head"><h2>Поиск Tavily</h2><p>Лимит в месяц <strong id="tavily-limit">—</strong></p></div>
+          <div class="scroll" tabindex="0" role="region" aria-label="Кредиты Tavily">
+            <table id="tavily-table">
+              <thead><tr><th>Ключ</th><th>Расход</th><th>Лимит / порог</th><th>Доля</th><th>Локальный статус</th></tr></thead>
               <tbody id="tavily-tbody"></tbody>
             </table>
-            <div class="empty-state" id="tavily-empty">No Tavily usage data</div>
+            <div class="empty-state" id="tavily-empty">Загружаем данные…</div>
           </div>
-        </div>
-      </section>
+        </section>
       </div>
 
       <div class="tab-panel" id="panel-infra" role="tabpanel" aria-labelledby="tab-infra" tabindex="0" hidden>
-
-      <section class="dash-section">
-        <h2 class="section-title">Infrastructure</h2>
-        <div class="card-row triple">
-          <div class="card">
-            <div class="card-label">Database Pool</div>
-            <div class="db-stats" id="db-stats">
-              <div class="stat-line">
-                <span class="sl-label">Status</span>
-                <span class="sl-val" id="db-status">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Pool Size</span>
-                <span class="sl-val mono" id="db-pool">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Active</span>
-                <span class="sl-val mono" id="db-active">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Free</span>
-                <span class="sl-val mono" id="db-free">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Latency</span>
-                <span class="sl-val mono" id="db-latency">—</span>
-              </div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-label">Task Queue</div>
-            <div class="db-stats" id="queue-stats">
-              <div class="stat-line">
-                <span class="sl-label">Backend</span>
-                <span class="sl-val mono" id="q-backend">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Total backlog</span>
-                <span class="sl-val mono" id="q-backlog">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Local / Redis backlog</span>
-                <span class="sl-val mono" id="q-backlog-sources">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Pending (this process)</span>
-                <span class="sl-val mono" id="q-pending">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Running (this process)</span>
-                <span class="sl-val mono" id="q-running">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Completed (this process)</span>
-                <span class="sl-val mono" id="q-completed">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Failed (this process)</span>
-                <span class="sl-val mono" id="q-failed">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Workers (this process)</span>
-                <span class="sl-val mono" id="q-workers">—</span>
-              </div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-label">Cache Details</div>
-            <p class="section-description" id="cache-source-status"></p>
-            <div class="db-stats" id="cache-stats">
-              <div class="stat-line">
-                <span class="sl-label">Memory Items</span>
-                <span class="sl-val mono" id="c-mem-hits">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Memory Capacity</span>
-                <span class="sl-val mono" id="c-redis-hits">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Memory Utilization</span>
-                <span class="sl-val mono" id="c-misses">—</span>
-              </div>
-              <div class="stat-line">
-                <span class="sl-label">Redis Keys</span>
-                <span class="sl-val mono" id="c-mem-items">—</span>
-              </div>
-            </div>
-          </div>
+        <div class="infra">
+          {% for title, rows in [
+            ('База данных', [('db-status','Состояние'),('db-pool','Размер пула'),('db-active','Занято'),('db-free','Свободно'),('db-latency','Задержка')]),
+            ('Очередь задач', [('q-backend','Хранилище'),('q-backlog','Всего в очереди'),('q-backlog-sources','Локально / Redis'),('q-pending','Ожидают'),('q-running','В работе'),('q-completed','Завершены'),('q-failed','Ошибки'),('q-workers','Обработчики')]),
+            ('Кэш', [('c-mem-hits','В памяти'),('c-redis-hits','Вместимость'),('c-misses','Занято'),('c-mem-items','Ключи Redis')])
+          ] %}
+          <section>
+            <h2>{{ title }}</h2>
+            <dl>
+              {% for id, name in rows %}<div><dt>{{ name }}</dt><dd id="{{ id }}">—</dd></div>{% endfor %}
+            </dl>
+            {% if loop.index == 2 %}<p>Статусы задач и обработчики относятся к текущему процессу.</p><a href="/controls#queues">Открыть очереди</a>{% endif %}
+            {% if loop.last %}<p id="cache-source-status"></p>{% endif %}
+          </section>
+          {% endfor %}
         </div>
-      </section>
-
-      <section class="dash-section">
-        <h2 class="section-title">Key Health Diagnostics</h2>
-        <div class="card card-full">
-          <div class="key-table-wrap">
-            <table class="key-table" id="kh-table">
-              <thead>
-                <tr>
-                  <th>Key</th>
-                  <th>Model</th>
-                  <th>Status</th>
-                  <th>Failures</th>
-                  <th>Suspended Until</th>
-                  <th>Last Error</th>
-                </tr>
-              </thead>
+        <section>
+          <h2>Состояние ключей</h2>
+          <p id="key-coverage"></p>
+          <div class="scroll" tabindex="0" role="region" aria-label="Состояние ключей">
+            <table id="kh-table">
+              <thead><tr><th>Ключ</th><th>Модель</th><th>Статус</th><th>Сбои</th><th>Пауза до</th><th>Последняя ошибка</th></tr></thead>
               <tbody id="kh-tbody"></tbody>
             </table>
-            <div class="empty-state" id="kh-empty">Loading key health…</div>
+            <div class="empty-state" id="kh-empty">Загружаем данные…</div>
           </div>
-        </div>
-      </section>
+        </section>
       </div>
-
       <div class="tab-panel" id="panel-errors" role="tabpanel" aria-labelledby="tab-errors" tabindex="0" hidden>
-      <section class="dash-section">
-        <h2 class="section-title">Recent Errors</h2>
-        <div class="card card-full">
-          <div class="error-log" id="error-log">
-            <div class="empty-state">Loading error data…</div>
-          </div>
-        </div>
-      </section>
+        <section>
+          <div class="section-head"><h2>Последние ошибки</h2><input type="search" id="error-search" placeholder="Тип или текст ошибки" aria-label="Поиск ошибок"></div>
+          <p>До 30 последних событий процесса. Время по Киеву.</p>
+          <div id="error-log"></div>
+        </section>
       </div>
-    </div>
-
-    <footer class="dash-footer">
-      <span>GemAI Bot v2 Operations Dashboard</span>
-      <span id="last-update">—</span>
-      <div id="source-freshness" role="status" aria-live="polite"></div>
-    </footer>
-
+      <details class="freshness">
+        <summary>Источники данных <span id="source-summary"></span></summary>
+        <div id="source-freshness"></div>
+      </details>
+    </main>
     <script nonce="{{ g.csp_nonce }}">
 
       const API = {
@@ -398,34 +215,24 @@
           .replaceAll("'", "&#039;");
       }
 
-      function updateClock() {
-        const now = new Date();
-        $("clock").textContent = now.toLocaleTimeString("en-GB", {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        });
-      }
-      setInterval(updateClock, 1000);
-      updateClock();
-
       let dashboardUpdatedAt = 0;
       let dashboardRefreshFailed = false;
       function updateDashboardFreshness() {
-        const fresh = dashboardUpdatedAt > 0 && !dashboardRefreshFailed && Date.now() - dashboardUpdatedAt < 45000;
+        const fresh = dashboardUpdatedAt && !dashboardRefreshFailed && Date.now() - dashboardUpdatedAt < 45000;
         const state = fresh ? "live" : dashboardUpdatedAt ? "stale" : "unavailable";
-        $("live-status").textContent = state.toUpperCase();
-        $("live-status").dataset.state = state;
-        $("live-dot").dataset.state = state;
-        $("live-dot").style.background = fresh ? "#4ade80" : "#fbbf24";
-        $("live-dot").style.opacity = fresh && $("live-dot").style.opacity === "0.3" ? "1" : "0.3";
-        $("live-status").title = dashboardUpdatedAt
-          ? `Last complete snapshot: ${new Date(dashboardUpdatedAt).toLocaleTimeString()}`
-          : "No complete dashboard snapshot received";
+        const label = $("live-status");
+        if (label.dataset.state !== state) {
+          label.dataset.state = state;
+          label.textContent = {live: "LIVE", stale: "Устарело", unavailable: "Нет связи"}[state];
+        }
+        $("snapshot-warning").hidden = !!fresh;
+        if (!fresh) $("snapshot-warning").textContent = dashboardUpdatedAt
+          ? "Не удалось обновить все данные. Часть показателей может быть устаревшей."
+          : "Данные недоступны. Проверьте соединение и нажмите «Обновить».";
       }
       setInterval(() => {
-        updateDashboardFreshness();
-      }, 1000);
+        if (!document.hidden && dashboardUpdatedAt) updateDashboardFreshness();
+      }, 5000);
 
       const tabs = [...document.querySelectorAll('.tab')];
       function activateTab(selected) {
@@ -468,17 +275,9 @@
       const MAX_SPARK = 20;
 
       function renderSparkline(container, data, color) {
-        if (!container || data.length < 2) return;
-        const w = 80, h = 22;
-        const max = Math.max(...data, 1);
-        const pts = data.map((v, i) => {
-          const x = (i / (MAX_SPARK - 1)) * w;
-          const y = h - (v / max) * h;
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        }).join(' ');
-        container.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">
-          <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round"/>
-        </svg>`;
+        if (data.length < 2) return;
+        const points = data.map((v, i) => `${i * 80 / (data.length - 1)},${22 - v * .2}`).join(" ");
+        container.innerHTML = `<svg width="80" height="24"><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.7" stroke-linejoin="round"/></svg>`;
       }
 
       function setBarLevel(barEl, cardEl, pct) {
@@ -496,10 +295,16 @@
 
       function setDot(id, status) {
         const el = $(id);
+        const statuses = {
+          ready: "Готов", running: "Работает", starting: "Запуск", draining: "Остановка",
+          stopped: "Остановлен", failed: "Сбой", connected: "Подключено",
+          disconnected: "Нет связи", healthy: "Работает", unhealthy: "Сбой", error: "Ошибка"
+        };
+        el.nextElementSibling.textContent = Object.hasOwn(statuses, status) ? statuses[status] : "Нет данных";
         el.className = "dot";
         el.setAttribute("role", "img");
-        el.setAttribute("aria-label", status || "Unknown service status");
-        el.title = status || "Unknown service status";
+        el.setAttribute("aria-label", status || "Нет данных");
+        el.title = status || "Нет данных";
         if (
           status === "connected" ||
           status === "running" ||
@@ -528,26 +333,88 @@
       }
 
 
+      function sourceState(source) {
+        return !source?.available ? "недоступен" : source.stale ? "устарел" :
+          source.reason_code === "source_partial" ? "частично" : "актуален";
+      }
       function sourceStateText(name, source) {
-        if (!source) return name + ": unknown";
-        const age = source.observed_at == null ? "unknown age" : Math.max(0, Math.round(Date.now() / 1000 - source.observed_at)) + "s";
-        const state = !source.available ? "unavailable" : source.stale ? "stale" : source.reason_code === "source_partial" ? "partial" : "current";
-        return name + ": " + state + " · " + age + " · " + source.scope;
+        if (!source) return name + " — нет данных";
+        const age = Number.isFinite(source.observed_at) ? Math.max(0, Math.round(Date.now() / 1000 - source.observed_at)) + " с" : "—";
+        return [name + " — " + sourceState(source), age, source.scope].filter(Boolean).join(" · ");
       }
       function renderSourceFreshness(sources, replace = false) {
         const box = $("source-freshness");
-        if (!box || !sources) return;
         if (replace) box.replaceChildren();
-        for (const [name, source] of Object.entries(sources)) {
-          let badge = [...box.children].find(item => item.dataset.source === name);
+        const badges = new Map([...box.children].map(item => [item.dataset.source, item]));
+        for (const [name, source] of Object.entries(sources || {})) {
+          let badge = badges.get(name);
           if (!badge) {
             badge = document.createElement("span");
             badge.dataset.source = name;
             box.append(badge);
           }
-          badge.textContent = sourceStateText(name, source) + "  ";
-          badge.dataset.state = !source.available ? "unavailable" : source.stale ? "stale" : source.reason_code === "source_partial" ? "partial" : "current";
+          badge.textContent = sourceStateText(name, source);
+          badge.dataset.state = sourceState(source);
         }
+        const issues = box.querySelectorAll('[data-state]:not([data-state="актуален"])').length;
+        $("source-summary").textContent = issues ? "Требуют внимания · " + issues : "";
+      }
+
+      let plotKey;
+      function drawDays(series) {
+        const count = $("traffic-period").value === "last_30_days" ? 30 : 7;
+        const days = Array.isArray(series) ? series.slice(-count) : [];
+        const key = JSON.stringify(days);
+        if (key === plotKey) return;
+        plotKey = key;
+        $("day-plot").hidden = !days.length;
+        const plot = $("plot-bars");
+        const focused = plot.contains(document.activeElement);
+        const previous = plot.querySelector('[tabindex="0"]')?.dataset.day;
+        plot.replaceChildren();
+        if (!days.length) return;
+        $("plot-heading").textContent = count === 7 ? "Последние 7 дней" : "Последние 30 дней";
+        const max = Math.max(1, ...days.flatMap(d => [d.user_requests, d.api_attempts]).filter(Number.isFinite));
+        const selectDay = button => {
+          for (const child of plot.children) child.tabIndex = child === button ? 0 : -1;
+          $("plot-value").textContent = button.getAttribute("aria-label");
+        };
+        const dateFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "short", timeZone: "UTC"});
+        days.forEach((day, index) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.day = day.date;
+          const date = new Date(day.date + "T12:00:00Z");
+          const label = Number.isFinite(date.getTime()) ? dateFormat.format(date) : "—";
+          const value = n => Number.isFinite(n) ? n.toLocaleString("ru-RU") : "нет данных";
+          const partial = day.coverage === "partial" ? " (частично)" : "";
+          button.setAttribute("aria-label", `${label} · Обращения ${value(day.user_requests)} · API ${value(day.api_attempts)}${partial}`);
+          for (const n of [day.user_requests, day.api_attempts]) {
+            const bar = document.createElement("i");
+            if (Number.isFinite(n)) bar.style.height = Math.max(0, n / max * 100) + "%";
+            else bar.className = "missing";
+            button.append(bar);
+          }
+          if (days.length <= 7 || index % 6 === 0) {
+            const tick = document.createElement("span");
+            tick.textContent = label.split(" ")[0];
+            button.append(tick);
+          }
+          button.onfocus = button.onclick = () => selectDay(button);
+          button.onpointerenter = () => {
+            if (!plot.contains(document.activeElement)) selectDay(button);
+          };
+          button.onkeydown = event => {
+            const next = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: days.length - 1}[event.key];
+            if (!Number.isInteger(next)) return;
+            event.preventDefault();
+            plot.children[next]?.focus();
+          };
+          plot.append(button);
+        });
+        const current = [...plot.children].find(b => b.dataset.day === previous) || plot.lastElementChild;
+        selectDay(current);
+        if (focused) current.focus({preventScroll:true});
       }
       let trafficSnapshot = null, trafficSourceSnapshot = null;
       function renderTraffic(traffic, source = trafficSourceSnapshot) {
@@ -557,62 +424,38 @@
         const validCount = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
         const available = source?.available !== false && traffic?.timezone === "Europe/Kyiv" && period?.available === true;
         $("req-count").textContent = available && validCount(period.user_requests)
-          ? period.user_requests.toLocaleString() : "Unavailable";
+          ? period.user_requests.toLocaleString("ru-RU") : "Нет данных";
         $("api-attempt-count").textContent = available && validCount(period.api_attempts)
-          ? period.api_attempts.toLocaleString() : "Unavailable";
-        const start = new Date(period?.start);
-        const end = new Date(period?.end);
-        const format = new Intl.DateTimeFormat("en-GB", {
+          ? period.api_attempts.toLocaleString("ru-RU") : "Нет данных";
+        drawDays(available ? traffic.days : []);
+        const format = new Intl.DateTimeFormat("ru-RU", {
           timeZone: "Europe/Kyiv", day: "2-digit", month: "short", year: "numeric",
           hour: "2-digit", minute: "2-digit", hourCycle: "h23",
         });
-        if (Number.isFinite(start.getTime()) && Number.isFinite(end.getTime())) {
-          $("traffic-range").textContent = `${format.format(start)} – ${format.format(end)} · Kyiv (Europe/Kyiv)`;
-        } else {
-          $("traffic-range").textContent = "Calendar period data unavailable · Kyiv (Europe/Kyiv)";
-        }
+        const start = Date.parse(period?.start), end = Date.parse(period?.end);
+        $("traffic-range").textContent = Number.isFinite(start) && Number.isFinite(end)
+          ? format.format(start) + " — " + format.format(end) + " · Киев" : "";
         const note = $("traffic-note");
         note.dataset.coverage = period?.coverage || "unknown";
         if (!available) {
-          note.textContent = "Traffic data unavailable. " + (period?.reason || "The selected calendar period could not be measured.");
+          note.textContent = "Нет данных за выбранный период.";
         } else if (period.complete === false || period.coverage === "partial") {
-          const observed = period.observed_start ? new Date(period.observed_start) : null;
+          const from = Date.parse(period.observed_start);
           note.dataset.coverage = "partial";
-          note.textContent = "Partial API coverage: measured "
-            + (observed && Number.isFinite(observed.getTime()) ? `since ${format.format(observed)} · Kyiv. ` : "for part of this period. ")
-            + "Earlier API attempts are not included. " + (period.reason || "");
-        } else if (period.complete === true || period.coverage === "complete") {
-          note.textContent = "API attempts recorded for the full selected period, including retries and failed calls.";
+          note.textContent = "Неполный учёт API" + (Number.isFinite(from) ? " с " + format.format(from) + " по Киеву." : ".");
         } else {
-          note.textContent = "Historical API coverage is unknown; these are recorded attempts, including retries and failed calls.";
+          note.textContent = (period.complete || period.coverage === "complete" ? "" : "Полнота учёта неизвестна. ")
+            + "Вызовы API включают повторы, ошибки и фоновые задачи.";
         }
-        if (source?.stale && source.available) {
-          note.textContent = "Stale traffic · " + sourceStateText("last observation", source) + ". " + note.textContent;
-        } else if (source?.available === false) {
-          note.textContent += " " + sourceStateText("traffic", source) + ".";
-        }
+        if (source?.stale && source.available) note.textContent = "Данные устарели. " + note.textContent;
       }
       $("traffic-period").addEventListener("change", () => renderTraffic(trafficSnapshot));
 
       function renderOverview(d) {
         if (!d) return;
         renderSourceFreshness(d.sources, true);
-        const s = d.system;
-        const cpu = s.cpu_percent ?? 0;
-        const memory = s.memory_percent ?? 0;
-        const disk = s.disk_percent ?? 0;
-        $("cpu-val").textContent = s.cpu_percent != null ? cpu + "%" : "Unavailable";
-        setBarLevel($("cpu-bar"), $("card-cpu"), cpu);
-
-        $("mem-val").textContent = s.memory_percent != null ? memory + "%" : "Unavailable";
-        $("mem-detail").textContent =
-          s.memory_used_mb != null ? s.memory_used_mb + " / " + s.memory_total_mb + " MB" : "";
-        setBarLevel($("mem-bar"), $("card-mem"), memory);
-
-        $("disk-val").textContent = s.disk_percent != null ? disk + "%" : "Unavailable";
-        setBarLevel($("disk-bar"), $("card-disk"), disk);
-
-        const svc = d.services;
+        renderSystem(d.system);
+        const svc = d.services || {};
         setDot("svc-db", svc.database);
         setDot("svc-redis", svc.redis);
         setDot("svc-bot", d.lifecycle?.state || svc.bot);
@@ -620,21 +463,16 @@
         const m = d.metrics;
         renderTraffic(m?.traffic, d.traffic_source || d.sources?.traffic || null);
         if (m && d.metrics_available !== false) {
-          const avgMs = m.average_response_time_ms || 0;
-          $("avg-resp").textContent = avgMs ? avgMs.toFixed(0) + "ms" : "—";
-          const errRate = m.error_rate_percent || 0;
-          $("error-rate").textContent =
-            (typeof errRate === "number" ? errRate.toFixed(1) : errRate) + "%";
-          $("error-count-sub").textContent =
-            (m.error_count || 0) + " errors total";
-          const cacheRate = m.cache_hit_rate_percent || 0;
-          $("cache-hit").textContent =
-            (typeof cacheRate === "number" ? cacheRate.toFixed(1) : cacheRate) +
-            "%";
+          const avgMs = m.average_response_time_ms;
+          $("avg-resp").textContent = Number.isFinite(avgMs) && avgMs > 0 ? avgMs.toFixed(0) + " мс" : "—";
+          const percent = value => Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+          $("error-rate").textContent = percent(m.error_rate_percent);
+          $("error-count-sub").textContent = Number.isFinite(m.error_count) ? "Всего ошибок " + m.error_count : "—";
+          $("cache-hit").textContent = percent(m.cache_hit_rate_percent);
         } else {
           $("avg-resp").textContent = "—";
           $("error-rate").textContent = "—";
-          $("error-count-sub").textContent = "Metrics unavailable";
+          $("error-count-sub").textContent = "Метрики недоступны";
           $("cache-hit").textContent = "—";
         }
 
@@ -643,33 +481,53 @@
           $("sum-triggered").textContent = (sm.triggered || 0).toLocaleString();
           $("sum-llm").textContent = (sm.llm_tier || 0).toLocaleString();
           const llmFail = sm.llm_failures || 0;
-          $("sum-llm-fail").textContent = llmFail > 0 ? llmFail + " failures" : "";
+          $("sum-llm-fail").textContent = llmFail > 0 ? llmFail + " сбоев" : "";
           $("sum-local").textContent = (sm.local_tier || 0).toLocaleString();
           $("sum-tokens").textContent = (sm.tokens_saved || 0).toLocaleString();
           const avg = sm.avg_summary_length || 0;
-          $("sum-avg").textContent = avg > 0 ? "avg " + Math.round(avg) + " tok" : "";
+          $("sum-avg").textContent = avg > 0 ? "В среднем " + Math.round(avg) + " токенов" : "";
         } else {
-          $("sum-triggered").textContent = "Unavailable";
+          $("sum-triggered").textContent = "Нет данных";
           $("sum-llm").textContent = "—";
           $("sum-local").textContent = "—";
           $("sum-tokens").textContent = "—";
-          $("sum-llm-fail").textContent = "Metrics unavailable";
+          $("sum-llm-fail").textContent = "Метрики недоступны";
           $("sum-avg").textContent = "";
         }
 
         $("last-update").textContent =
-          "Updated: " + new Date().toLocaleTimeString();
+          new Date().toLocaleTimeString("ru-RU");
 
-        if (Number.isFinite(s.cpu_percent)) cpuHistory.push(cpu);
-        if (Number.isFinite(s.memory_percent)) memHistory.push(memory);
-        if (cpuHistory.length > MAX_SPARK) cpuHistory.shift();
-        if (memHistory.length > MAX_SPARK) memHistory.shift();
-        renderSparkline($("spark-cpu"), cpuHistory, "#4ade80");
-        renderSparkline($("spark-mem"), memHistory, "#60a5fa");
+      }
+
+      function renderSystem(system = {}, partial = false) {
+        const readings = [
+          ["cpu", system.cpu_percent, cpuHistory],
+          ["mem", system.memory_percent, memHistory],
+          ["disk", system.disk_percent, null]
+        ];
+        for (const [id, value, samples] of readings) {
+          if (partial && value === undefined) continue;
+          const valid = Number.isFinite(value) && value >= 0 && value <= 100;
+          $(id + "-val").textContent = valid ? value + "%" : "—";
+          setBarLevel($(id + "-bar"), $("card-" + id), valid ? value : 0);
+          if (!samples) continue;
+          if (!valid) {
+            $("spark-" + id).replaceChildren();
+            continue;
+          }
+          samples.push(value);
+          if (samples.length > MAX_SPARK) samples.shift();
+          renderSparkline($("spark-" + id), samples, "currentColor");
+        }
+        if (!partial || system.memory_used_mb != null) {
+          $("mem-detail").textContent = Number.isFinite(system.memory_used_mb) && Number.isFinite(system.memory_total_mb)
+            ? system.memory_used_mb + " из " + system.memory_total_mb + " МБ" : "";
+        }
       }
 
       const modelOpenState = new Map();
-      let geminiSnapshot = null;
+      let geminiSnapshot = null, previousGemini;
       function quotaNumber(value) {
         if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
         const number = Number(value);
@@ -679,12 +537,12 @@
         const used = quotaNumber(row.request_count);
         const limit = quotaNumber(row.daily_limit);
         const admission = quotaNumber(row.admission_limit);
-        let status = "Unknown", tone = "tag-neutral";
-        if (used !== null && row.daily_limit === null) status = "No local limit";
+        let status = "Неизвестно", tone = "tag-neutral";
+        if (used !== null && row.daily_limit === null) status = "Без локального лимита";
         else if (used !== null && limit !== null) {
-          if (used >= limit) { status = "Local RPD exhausted"; tone = "tag-err"; }
-          else if (row.is_available === false) { status = "Blocked at local threshold"; tone = "tag-warn"; }
-          else if (row.is_available === true) { status = "Local RPD admits"; tone = "tag-ok"; }
+          if (used >= limit) { status = "Лимит RPD исчерпан"; tone = "tag-err"; }
+          else if (row.is_available === false) { status = "Достигнут локальный порог"; tone = "tag-warn"; }
+          else if (row.is_available === true) { status = "RPD допускает"; tone = "tag-ok"; }
         }
         const pressure = used !== null && admission !== null
           ? admission > 0 ? used / admission : Infinity : -1;
@@ -702,7 +560,7 @@
         const rows = gemini?.available === false ? [] : gemini?.rows || [];
         const groups = new Map();
         rows.forEach(row => {
-          const name = String(row.model_name ?? "Unknown model");
+          const name = String(row.model_name ?? "Неизвестная модель");
           if (!groups.has(name)) groups.set(name, []);
           groups.get(name).push(row);
         });
@@ -723,39 +581,39 @@
           if (sort === "pressure" && a.pressure !== b.pressure) return a.pressure > b.pressure ? -1 : 1;
           return a.name.localeCompare(b.name);
         });
-        $("model-results").textContent = `${models.length} of ${groups.size} models`;
+        $("model-results").textContent = `Моделей ${models.length} из ${groups.size}`;
         $("models-expand").disabled = models.length === 0;
         $("models-collapse").disabled = models.length === 0;
         const empty = $("keys-empty");
         empty.hidden = models.length > 0;
-        empty.textContent = gemini?.available === false || !gemini ? "Gemini metrics unavailable"
-          : rows.length === 0 ? "No Gemini keys configured" : "No models or masked keys match your search";
+        empty.textContent = gemini?.available === false || !gemini ? "Метрики Gemini недоступны"
+          : rows.length === 0 ? "Ключи Gemini не настроены" : "Модели и ключи не найдены";
         list.innerHTML = models.map(model => {
           const admitted = model.quotas.filter((quota, index) => model.keys[index].is_available === true
             && quota.used !== null && (model.keys[index].daily_limit === null || quota.limit !== null)).length;
-          const pressure = model.pressure < 0 ? "Admission pressure unknown"
-            : model.pressure === Infinity ? "Zero local admission limit"
-            : `Highest admission use ${(model.pressure * 100).toFixed(1)}%`;
+          const pressure = model.pressure < 0 ? "Нет данных о пороге"
+            : model.pressure === Infinity ? "Нулевой порог"
+            : `Максимум от порога ${(model.pressure * 100).toFixed(1)}%`;
           const noLimit = model.keys.every(key => key.daily_limit === null);
-          const unknownStatus = model.quotas.filter(quota => quota.status === "Unknown").length;
-          const localStatus = noLimit ? "No local limit" : `${admitted} / ${model.keys.length} keys admit locally${unknownStatus ? ` · ${unknownStatus} unknown` : ""}`;
-          const usage = !model.knownUsage ? "Usage unknown" : `${model.used.toLocaleString()} used${model.unknownUsage ? " + unknown usage" : ""}`;
+          const unknownStatus = model.quotas.filter(quota => quota.status === "Неизвестно").length;
+          const localStatus = noLimit ? "Без локального лимита" : `${admitted} / ${model.keys.length} допущено локально${unknownStatus ? ` · статус неизвестен у ${unknownStatus}` : ""}`;
+          const usage = !model.knownUsage ? "Расход неизвестен" : `Расход ${model.used.toLocaleString()}${model.unknownUsage ? " + неизвестный расход" : ""}`;
           const selectedKeys = model.name.toLocaleLowerCase().includes(query) ? model.keys
             : model.keys.filter(key => maskedKey(key).toLocaleLowerCase().includes(query));
           return `<details class="model-group" data-model="${escapeHtml(model.name)}"${modelOpenState.get(model.name) ? " open" : ""}>
             <summary><span class="model-name mono">${escapeHtml(model.name)}</span>
-              <span class="model-totals">${model.keys.length} ${model.keys.length === 1 ? "key" : "keys"} · <strong>${usage}</strong></span>
+              <span class="model-totals">Ключей ${model.keys.length} · <strong>${usage}</strong></span>
               <span class="model-quota">${localStatus} · ${pressure}</span></summary>
-            <div class="model-key-content"><p class="model-key-caption">Pacific quota day. Daily limit / local admission threshold, per key. ${selectedKeys.length} of ${model.keys.length} keys shown.</p>
-              <div class="key-table-wrap" tabindex="0" role="region" aria-label="${escapeHtml(model.name)} key usage">
-                <table class="key-table"><thead><tr><th scope="col">Key</th><th scope="col">Used</th><th scope="col">Daily / admission limit</th><th scope="col">Daily %</th><th scope="col">Local RPD status</th></tr></thead>
+            <div class="model-key-content"><p class="model-key-caption">Сутки по тихоокеанскому времени. Показано ключей ${selectedKeys.length} из ${model.keys.length}.</p>
+              <div class="key-table-wrap" tabindex="0" role="region" aria-label="${escapeHtml(model.name)} · расход по ключам">
+                <table class="key-table"><thead><tr><th scope="col">Ключ</th><th scope="col">Расход</th><th scope="col">Лимит / порог</th><th scope="col">Доля</th><th scope="col">Локальный RPD</th></tr></thead>
                   <tbody>${selectedKeys.map(key => {
                     const quota = keyQuota(key);
                     const pct = quota.used !== null && quota.limit > 0 ? (quota.used / quota.limit * 100).toFixed(1) + "%" : "—";
-                    const limit = key.daily_limit === null ? "∞" : quota.limit ?? "Unknown";
+                    const limit = key.daily_limit === null ? "∞" : quota.limit ?? "Неизвестно";
                     return `<tr><td class="mono dim">${escapeHtml(maskedKey(key))}</td>
                       <td class="mono">${quota.used ?? "—"}</td>
-                      <td class="mono">${limit} / ${quota.admission ?? (key.daily_limit === null ? "∞" : "Unknown")}</td>
+                      <td class="mono">${limit} / ${quota.admission ?? (key.daily_limit === null ? "∞" : "Неизвестно")}</td>
                       <td class="mono">${pct}</td><td><span class="tag ${quota.tone}">${quota.status}</span></td></tr>`;
                   }).join("")}</tbody></table>
               </div></div></details>`;
@@ -778,45 +636,44 @@
 
       function renderProviders(d) {
         if (!d) return;
-        renderGemini(d.gemini);
+        const serialized = JSON.stringify(d.gemini || null);
+        if (serialized !== previousGemini) {
+          renderGemini(d.gemini);
+          previousGemini = serialized;
+        }
 
         const tBody = $("tavily-tbody");
         const tEmpty = $("tavily-empty");
-        const tRows = d.tavily?.rows || [];
+        const tRows = d.tavily?.available === false ? [] : d.tavily?.rows || [];
 
         if (tRows.length === 0) {
           tBody.innerHTML = "";
-          tEmpty.textContent = d.tavily?.available === false ? "Tavily metrics unavailable" : "No Tavily keys configured";
+          tEmpty.textContent = d.tavily?.available === false ? "Метрики Tavily недоступны" : "Ключи Tavily не настроены";
           tEmpty.style.display = "block";
         } else {
           tEmpty.style.display = "none";
-          const creditNumber = value => {
-            if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
-            const parsed = Number(value);
-            return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-          };
           tBody.innerHTML = tRows
             .map((r) => {
-              const used = creditNumber(r.credit_usage);
-              const limit = creditNumber(r.credit_limit);
-              const admission = creditNumber(r.admission_limit);
+              const used = quotaNumber(r.credit_usage);
+              const limit = quotaNumber(r.credit_limit);
+              const admission = quotaNumber(r.admission_limit);
               const known = used !== null && limit !== null;
               const percent = known && limit > 0
-                ? creditNumber(r.usage_percent) ?? used / limit * 100 : null;
+                ? quotaNumber(r.usage_percent) ?? used / limit * 100 : null;
               const pct = percent !== null ? percent.toFixed(1) + "%" : "—";
               let statusCls, statusTxt;
               if (!known || typeof r.is_available !== "boolean") {
                 statusCls = "tag-neutral";
-                statusTxt = "Unknown";
+                statusTxt = "Неизвестно";
               } else if (r.is_available) {
                 statusCls = "tag-ok";
-                statusTxt = "Local credits admit";
+                statusTxt = "Кредиты допускают";
               } else if (used >= limit) {
                 statusCls = "tag-err";
-                statusTxt = "✗ Exhausted";
+                statusTxt = "Кредиты исчерпаны";
               } else {
                 statusCls = "tag-warn";
-                statusTxt = "Blocked at local threshold";
+                statusTxt = "Достигнут локальный порог";
               }
               return `<tr>
                   <td class="mono dim">${escapeHtml(r.api_key_preview || "—")}</td>
@@ -830,18 +687,16 @@
         }
 
         const ri = d.reset_info;
-        if (ri) {
-          $("reset-time").textContent = ri.gemini_resets || "—";
-          $("tavily-limit").textContent = ri.tavily_credit_limit != null
-            ? ri.tavily_credit_limit + " credits/month" : "—";
-        }
+        $("reset-time").textContent = ri?.gemini_resets || "—";
+        $("tavily-limit").textContent = ri?.tavily_credit_limit != null
+          ? ri.tavily_credit_limit + " кредитов" : "—";
       }
 
       function renderCircuitBreakers(d) {
         if (!d) return;
         const list = $("cb-list");
         if (d.circuit_breakers?.available === false) {
-          list.innerHTML = '<div class="empty-state">Circuit breaker metrics unavailable</div>';
+          list.innerHTML = '<div class="empty-state">Нет данных о приостановках</div>';
           return;
         }
         const cbs = d.circuit_breakers?.items || {};
@@ -849,7 +704,7 @@
 
         if (names.length === 0) {
           list.innerHTML =
-            '<div class="empty-state">No circuit breakers active</div>';
+            '<div class="empty-state">Активных приостановок нет</div>';
           return;
         }
 
@@ -867,7 +722,7 @@
                 <span class="dot ${dotCls}"></span>
                 <span class="cb-name">${escapeHtml(name)}</span>
                 <span class="cb-state mono">${escapeHtml(state.toUpperCase())}</span>
-                <span class="cb-detail mono dim">${cb.failure_count || 0} fails</span>
+                <span class="cb-detail mono dim">Сбоев ${escapeHtml(cb.failure_count ?? '—')}</span>
             </div>`;
           })
           .join("");
@@ -877,7 +732,7 @@
         if (!d) return;
         const db = d;
         if (db.available === false) {
-          $("db-status").textContent = "Unavailable";
+          $("db-status").textContent = "Нет данных";
           $("db-status").className = "sl-val val-err";
           ["db-pool", "db-active", "db-free", "db-latency"].forEach(id => { $(id).textContent = "—"; });
           return;
@@ -889,16 +744,16 @@
         $("db-active").textContent = db.active_connections ?? "—";
         $("db-free").textContent = db.free_size ?? "—";
         $("db-latency").textContent =
-          db.response_time_ms != null ? db.response_time_ms + "ms" : "—";
+          db.response_time_ms != null ? db.response_time_ms + " мс" : "—";
       }
 
       function renderQueue(q) {
         if (!q) return;
-        const backendNames = { memory: "Memory", redis: "Redis", mixed: "Memory + Redis", redis_unavailable: "Redis unavailable" };
-        $("q-backend").textContent = q.available === false ? "Unavailable" : backendNames[q.backend] ?? q.backend ?? "—";
-        $("q-backlog").textContent = q.available === false ? "Unavailable" : q.queue_size ?? "Unknown";
-        $("q-backlog-sources").textContent = `${q.local_queue_size ?? "—"} / ${q.redis_queue_size ?? (q.redis_available === false ? "Unknown" : "—")}`;
-        $("q-pending").textContent = q.available === false ? "Unavailable" : q.pending ?? "—";
+        const backendNames = { memory: "Память", redis: "Redis", mixed: "Память + Redis", redis_unavailable: "Redis недоступен" };
+        $("q-backend").textContent = q.available === false ? "Нет данных" : backendNames[q.backend] ?? q.backend ?? "—";
+        $("q-backlog").textContent = q.available === false ? "Нет данных" : q.queue_size ?? "Неизвестно";
+        $("q-backlog-sources").textContent = `${q.local_queue_size ?? "—"} / ${q.redis_queue_size ?? (q.redis_available === false ? "Неизвестно" : "—")}`;
+        $("q-pending").textContent = q.available === false ? "Нет данных" : q.pending ?? "—";
         $("q-running").textContent = q.running ?? "—";
         $("q-completed").textContent = q.completed ?? "—";
         $("q-failed").textContent = q.failed ?? "—";
@@ -907,18 +762,18 @@
 
       function renderCache(cache) {
         if (!cache) return;
-        $("cache-source-status").textContent = sourceStateText("memory", cache.memory_source)
-          + " · " + sourceStateText("redis", cache.redis_source);
+        $("cache-source-status").textContent = sourceStateText("Память", cache.memory_source)
+          + " · " + sourceStateText("Redis", cache.redis_source);
         if (cache.available === false) {
-          $("c-mem-hits").textContent = "Unavailable";
+          $("c-mem-hits").textContent = "Нет данных";
           ["c-redis-hits", "c-misses", "c-mem-items"].forEach(id => { $(id).textContent = "—"; });
           return;
         }
-        $("c-mem-hits").textContent = cache.memory_available === false ? "Unavailable" : cache.memory_items ?? "—";
+        $("c-mem-hits").textContent = cache.memory_available === false ? "Нет данных" : cache.memory_items ?? "—";
         $("c-redis-hits").textContent = cache.memory_available === false ? "—" : cache.memory_capacity ?? "—";
         $("c-misses").textContent = cache.memory_available !== false && cache.memory_utilization_percent != null
           ? Number(cache.memory_utilization_percent).toFixed(1) + "%" : "—";
-        $("c-mem-items").textContent = cache.redis_available === false ? "Unavailable" : cache.redis_keys ?? "—";
+        $("c-mem-items").textContent = cache.redis_available === false ? "Нет данных" : cache.redis_keys ?? "—";
       }
 
 
@@ -963,13 +818,15 @@
           date.toLocaleTimeString('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
       }
 
+      let errorSnapshot;
       function renderErrors(d) {
+        errorSnapshot = d;
         if (!d) return;
         const badge = $("error-badge");
         const logEl = $("error-log");
         if (d.available === false) {
           badge.style.display = "none";
-          logEl.innerHTML = '<div class="empty-state">Error metrics unavailable</div>';
+          logEl.innerHTML = '<div class="empty-state">Нет данных об ошибках</div>';
           return;
         }
         const count = d.count || 0;
@@ -982,10 +839,13 @@
 
         const recent = d.recent || [];
         if (recent.length === 0) {
-          logEl.innerHTML = '<div class="empty-state">No recent errors recorded by this process</div>';
+          logEl.innerHTML = '<div class="empty-state">Процесс не зарегистрировал недавних ошибок</div>';
           return;
         }
-        logEl.innerHTML = recent.slice(0, 30).map(err => {
+        const term = $("error-search").value.trim().toLowerCase();
+        logEl.innerHTML = recent.slice(0, 30).filter(err =>
+          [err.type, err.error_type, err.message, err.error].join(" ").toLowerCase().includes(term)
+        ).map(err => {
           const ts = formatErrorTimestamp(err.timestamp);
           const errType = err.type || err.error_type || 'unknown';
           const msg = err.message || err.error || String(err);
@@ -994,9 +854,15 @@
             <span class="error-type mono tag tag-err">${escapeHtml(errType)}</span>
             <span class="error-msg">${escapeHtml(msg)}</span>
           </div>`;
-        }).join('');
+        }).join('') || '<div class="empty-state">Совпадений нет</div>';
       }
-
+      $("error-search").addEventListener("input", () => renderErrors(errorSnapshot));
+      $("refresh-now").addEventListener("click", async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try { await refreshAll(); }
+        finally { button.disabled = false; }
+      });
       refreshAll();
       setInterval(refreshAll, 15000);
       document.addEventListener('visibilitychange', () => {
@@ -1007,11 +873,12 @@
         if (!d) return;
         const tbody = $('kh-tbody');
         const empty = $('kh-empty');
-        const keys = d.rows || [];
+        const keys = d.available === false ? [] : d.rows || [];
+        $("key-coverage").textContent = d.summary?.truncated ? "Показана часть событий · " + keys.length : "";
 
         if (keys.length === 0) {
           tbody.innerHTML = '';
-          empty.textContent = d.available === false ? 'Key health unavailable' : 'No key health events';
+          empty.textContent = d.available === false ? 'Нет данных о ключах' : 'Нет событий по ключам';
           empty.style.display = 'block';
           return;
         }
@@ -1020,12 +887,12 @@
           const statusCls = ['healthy', 'active'].includes(k.status) ? 'tag-ok' : k.status === 'suspended' ? 'tag-warn' : 'tag-err';
           const statusTxt = (k.status || 'unknown').toUpperCase();
           const suspendedUntil = k.suspended_until
-            ? `${k.suspension_expired ? 'Expired: ' : ''}${new Date(k.suspended_until).toLocaleString()}` : '—';
+            ? `${k.suspension_expired ? 'Истекло · ' : ''}${new Date(k.suspended_until).toLocaleString()}` : '—';
           return `<tr>
             <td class="mono dim">${escapeHtml(k.key || k.key_preview || k.key_hash?.substring(0, 10) || '—')}</td>
             <td class="mono">${escapeHtml(k.model || k.model_name || '—')}</td>
             <td><span class="tag ${statusCls}">${escapeHtml(statusTxt)}</span></td>
-            <td class="mono">${k.failures ?? k.failure_count ?? 0}</td>
+            <td class="mono">${escapeHtml(k.failures ?? k.failure_count ?? '—')}</td>
             <td class="mono dim">${escapeHtml(suspendedUntil)}</td>
             <td>${escapeHtml(k.last_error || '—')}</td>
           </tr>`;
@@ -1037,28 +904,14 @@
 
         evtSrc.onmessage = function(e) {
           try {
+            if (document.hidden) return;
             const d = JSON.parse(e.data);
             if (d.error) return;
             renderSourceFreshness(d.sources);
             if (d.lifecycle?.state) setDot("svc-bot", d.lifecycle.state);
 
-            if (d.system) {
-              if (d.system.cpu_percent != null) {
-                $('cpu-val').textContent = d.system.cpu_percent + '%';
-                setBarLevel($('cpu-bar'), $('card-cpu'), d.system.cpu_percent);
-                cpuHistory.push(d.system.cpu_percent);
-                if (cpuHistory.length > MAX_SPARK) cpuHistory.shift();
-                renderSparkline($('spark-cpu'), cpuHistory, '#4ade80');
-              }
-              if (d.system.memory_percent != null) {
-                $('mem-val').textContent = d.system.memory_percent + '%';
-                setBarLevel($('mem-bar'), $('card-mem'), d.system.memory_percent);
-                memHistory.push(d.system.memory_percent);
-                if (memHistory.length > MAX_SPARK) memHistory.shift();
-                renderSparkline($('spark-mem'), memHistory, '#60a5fa');
-              }
-            }
-
+            if (d.sources?.system?.available === false) renderSystem();
+            else if (d.system) renderSystem(d.system, true);
 
             if (d.sources?.queue?.available === false) {
               renderQueue({ available: false });
@@ -1073,7 +926,7 @@
               renderTraffic(null, d.sources.traffic);
             }
 
-            updateDashboardFreshness();
+            if (dashboardUpdatedAt) updateDashboardFreshness();
           } catch (err) {
             console.warn('SSE parse error:', err);
           }

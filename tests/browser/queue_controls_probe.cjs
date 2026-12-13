@@ -156,14 +156,14 @@ process.stdin.on('end', async () => {
       await page.locator('#operations-stages tr').filter({ hasText: 'interactive' }).waitFor();
       const row = page.locator('#operations-stages tr').filter({ hasText: 'interactive' });
       assert.match(await row.innerText(), /0\.020[\s\S]*0\.080[\s\S]*0\.095/);
-      assert.match(await row.innerText(), /3[\s\S]*low sample/i);
+      assert.match(await row.innerText(), /3[\s\S]*мало замеров/i);
       assert.match(await row.innerText(), /900[\s\S]*process/);
       assert.match(await page.locator('#operations-amplification').textContent(), /2\.50[\s\S]*5[\s\S]*2/);
-      assert.match(await page.locator('#operations-load [data-source="ingress"]').textContent(), /unavailable/i);
+      assert.match(await page.locator('#operations-load [data-source="ingress"]').textContent(), /Нет данных/i);
       assert.match(await page.locator('#operations-load [data-source="tts"]').textContent(), /4096/);
       snapshot.operations.load.heavy = { available: false, scope: 'process', observed_at: now };
       await page.evaluate(() => refreshAll());
-      assert.match(await page.locator('#operations-load [data-source="heavy"]').textContent(), /unavailable/i);
+      assert.match(await page.locator('#operations-load [data-source="heavy"]').textContent(), /Нет данных/i);
     }
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await page.screenshot({ path: path.join(data.screenshots, `${data.surface}-desktop.png`), fullPage: true });

@@ -240,29 +240,29 @@ const TriviaModule = (() => {
       const qCount = (p.questions || []).length;
       const superCount = (p.super_questions || []).length;
       return `
-        <div class="s2048-puzzle ${isSelected ? 'active' : ''}" data-date="${p.date}">
+        <button type="button" class="s2048-puzzle ${isSelected ? 'active' : ''}" data-date="${escapeHtml(p.date)}">
           <div class="s2048-puzzle-head">
-            <span class="s2048-date">${p.date}${isToday ? ' <span class="today-badge">СЕГОДНЯ</span>' : ''}</span>
-            <span class="s2048-badge">${isReady && qCount === 5 && superCount === 3 ? '✅ 5/5 + 3/3' : `⚠️ ${qCount}/5 + ${superCount}/3`}</span>
+            <span class="s2048-date">${escapeHtml(p.date)}${isToday ? ' <span class="today-badge">сегодня</span>' : ''}</span>
+            <span class="s2048-badge ${isReady && qCount === 5 && superCount === 3 ? 'is-ready' : 'is-pending'}">${qCount}/5 + ${superCount}/3</span>
           </div>
-          <div style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
-            ${(p.questions && p.questions[0]) ? '1. ' + escapeHtml(p.questions[0].question.slice(0, 45)) + '...' : 'Вопросы не сгенерированы'}
+          <div class="question-preview">
+            ${(p.questions && p.questions[0]) ? escapeHtml(p.questions[0].question?.slice(0, 65)) + (p.questions[0].question?.length > 65 ? '…' : '') : 'Вопросы не сгенерированы'}
           </div>
-        </div>
+        </button>
       `;
     };
 
     const renderGroup = (title, items) => {
       if (!items.length) return '';
-      let groupHtml = `<h3 style="width: 100%; grid-column: 1 / -1; font-size: 0.9rem; color: var(--accent); margin-top: 10px; border-bottom: 1px solid var(--border); padding-bottom: 4px;">${title}</h3>`;
+      let groupHtml = `<h3>${title}</h3>`;
       groupHtml += items.map(renderCard).join('');
       return groupHtml;
     };
 
     let html = '';
-    html += renderGroup('🔮 Будущие', future);
-    html += renderGroup('📅 Последние 7 дней', recent);
-    html += renderGroup('🕰 Более старые', older);
+    html += renderGroup('Запланировано', future);
+    html += renderGroup('Сегодня и предыдущие 7 дней', recent);
+    html += renderGroup('Более старые задания', older);
 
     container.innerHTML = html;
 
@@ -284,12 +284,15 @@ const TriviaModule = (() => {
     selectedDate = p.date;
     const state = drafts.receive(p);
     selectedPuzzle = state.server;
-    document.getElementById('trivia-left-pane').style.display = 'none';
+    document.getElementById('trivia-left-pane').hidden = true;
     const editorPane = document.getElementById('trivia-editor-pane');
-    editorPane.style.display = 'block'; editorPane.style.gridColumn = '1 / -1';
-    editorPane.style.maxWidth = '1000px'; editorPane.style.margin = '0 auto';
+    editorPane.hidden = false;
     document.querySelectorAll('#trivia-puzzles-list .s2048-puzzle').forEach(el => el.classList.toggle('active',el.dataset.date===p.date));
     renderDraft(state);
+    if (!isReload) {
+      document.getElementById('trivia-btn-close').focus({preventScroll:true});
+      editorPane.scrollIntoView({block:'start'});
+    }
   }
 
   async function closeEditor() {
@@ -297,20 +300,20 @@ const TriviaModule = (() => {
     if (state && (state.mainDirty || state.superDirty)) {
       if (!await showConfirm('Несохранённые изменения', 'Вернуться к календарю? Черновики обеих частей останутся в памяти этой вкладки.')) {restoreFocus(); return;}
     }
-    document.getElementById('trivia-left-pane').style.display = 'block';
-    document.getElementById('trivia-editor-pane').style.display = 'none';
+    document.getElementById('trivia-left-pane').hidden = false;
+    document.getElementById('trivia-editor-pane').hidden = true;
+    document.querySelector('#trivia-puzzles-list .active')?.focus();
+    DailyChrome.sections();
     selectedDate = null; selectedPuzzle = null;
     document.querySelectorAll('#trivia-puzzles-list .s2048-puzzle').forEach(el=>el.classList.remove('active'));
   }
 
   const mainCards = {
     count:5, prefix:'t-q-', title:'Вопрос', defaultTopic:'Общие знания',
-    border:'var(--border)', background:'var(--bg-surface)', accent:'var(--accent)',
     topicHint:'Тема (напр. Наука)', subjectHint:'Напр. Пенициллин', relationHint:'Напр. первооткрыватель'
   };
   const superCards = {
     count:3, prefix:'t-sq-', title:'⚡ Супервопрос', defaultTopic:'Сложная тема',
-    border:'rgba(255,128,191,0.3)', background:'rgba(255,0,128,0.04)', accent:'#ff80bf',
     topicHint:'Тема', subjectHint:'Конкретная сущность', relationHint:'Конкретное отношение'
   };
 
@@ -320,17 +323,17 @@ const TriviaModule = (() => {
       const opts = q.options || ['', '', '', ''];
       while (opts.length < 4) opts.push('');
       return `
-        <div style="border:1px solid ${view.border}; border-radius:8px; padding:10px; background:${view.background};">
-          <div style="font-weight:700; font-size:0.8rem; color:${view.accent}; margin-bottom:8px;">${view.title} #${i + 1}</div>
-          <div class="field" style="margin-bottom:6px;">
+        <div class="question-card" id="${view.prefix}${i}">
+          <div class="question-number">${view.title} #${i + 1}</div>
+          <div class="field">
             <label>Тема</label>
             <input type="text" class="${view.prefix}topic" data-idx="${i}" value="${escapeHtml(q.topic || '')}" placeholder="${view.topicHint}">
           </div>
-          <div class="field" style="margin-bottom:6px;">
+          <div class="field">
             <label>Текст вопроса</label>
-            <textarea class="${view.prefix}text" data-idx="${i}" style="min-height:50px;">${escapeHtml(q.question || '')}</textarea>
+            <textarea class="${view.prefix}text" data-idx="${i}">${escapeHtml(q.question || '')}</textarea>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
+          <div class="form-row">
             <div class="field">
               <label>Сущность факта</label>
               <input type="text" class="${view.prefix}subject" data-idx="${i}" value="${escapeHtml(q.identity?.subject || q.question || '')}" placeholder="${view.subjectHint}">
@@ -340,20 +343,20 @@ const TriviaModule = (() => {
               <input type="text" class="${view.prefix}relation" data-idx="${i}" value="${escapeHtml(q.identity?.relation || 'правильный ответ')}" placeholder="${view.relationHint}">
             </div>
           </div>
-          <div class="field" style="margin-bottom:6px;">
+          <div class="field">
             <label>Варианты ответа (отметьте точкой верный):</label>
-            <div style="display:flex; flex-direction:column; gap:4px;">
+            <div class="question-options">
               ${opts.slice(0, 4).map((opt, optIdx) => `
-                <div style="display:flex; align-items:center; gap:6px;">
-                  <input type="radio" name="${view.prefix}correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
-                  <input type="text" class="${view.prefix}opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}" style="flex:1;">
+                <div class="answer-option">
+                  <input type="radio" aria-label="Верный вариант ${optIdx + 1}" name="${view.prefix}correct-${i}" value="${optIdx}" ${q.correct_index === optIdx ? 'checked' : ''}>
+                  <input type="text" class="${view.prefix}opt-${optIdx}" data-idx="${i}" value="${escapeHtml(opt)}" placeholder="Вариант ${optIdx + 1}">
                 </div>
               `).join('')}
             </div>
           </div>
           <div class="field">
             <label>Познавательное объяснение</label>
-            <textarea class="${view.prefix}exp" data-idx="${i}" style="min-height:45px;">${escapeHtml(q.explanation || '')}</textarea>
+            <textarea class="${view.prefix}exp" data-idx="${i}">${escapeHtml(q.explanation || '')}</textarea>
           </div>
         </div>
       `;
@@ -364,11 +367,13 @@ const TriviaModule = (() => {
     document.getElementById('trivia-editor-questions').innerHTML = questionCards(questions, mainCards);
     const superSection = document.getElementById('trivia-super-questions-section');
     if (superQuestions && superQuestions.length > 0) {
-      superSection.style.display = 'block';
+      superSection.hidden = false;
       document.getElementById('trivia-editor-super-questions').innerHTML = questionCards(superQuestions, superCards);
     } else {
-      superSection.style.display = 'none';
+      superSection.hidden = true;
+      document.getElementById('trivia-editor-super-questions').replaceChildren();
     }
+    DailyChrome.sections();
   }
 
   function readForm(superGame) {
@@ -481,8 +486,8 @@ const TriviaModule = (() => {
 
     if (titleEl) {
       titleEl.textContent = type === 'daily'
-        ? `🏆 Лидерборд Trivia (за ${selectedDate || 'сегодня'})`
-        : `🏆 Лидерборд Trivia (за текущий месяц)`;
+        ? `Рейтинг (за ${selectedDate || 'сегодня'})`
+        : `Рейтинг (за текущий месяц)`;
     }
 
     try {
@@ -495,29 +500,29 @@ const TriviaModule = (() => {
       const items = data.items || [];
 
       if (!items.length) {
-        container.innerHTML = '<div style="color:var(--text-muted); font-size:0.85rem; padding:8px 0;">Записей пока нет</div>';
+        container.innerHTML = '<div>Записей пока нет</div>';
         return;
       }
 
       container.innerHTML = `
-        <table style="width:100%; border-collapse:collapse; font-size:0.85rem; text-align:left;">
+        <table>
           <thead>
-            <tr style="border-bottom:1px solid var(--border); color:var(--text-muted);">
-              <th style="padding:6px;">#</th>
-              <th style="padding:6px;">Игрок</th>
-              <th style="padding:6px;">Очки</th>
-              <th style="padding:6px;">Верно</th>
-              ${type === 'monthly' ? '<th style="padding:6px;">Игр</th>' : ''}
+            <tr>
+              <th>#</th>
+              <th>Игрок</th>
+              <th>Очки</th>
+              <th>Верно</th>
+              ${type === 'monthly' ? '<th>Игр</th>' : ''}
             </tr>
           </thead>
           <tbody>
             ${items.map((item, idx) => `
-              <tr style="border-bottom:1px solid var(--border-subtle, rgba(255,255,255,0.05));">
-                <td style="padding:6px; font-weight:700; color:var(--accent);">${idx + 1}</td>
-                <td style="padding:6px;">${escapeHtml(item.name || 'User ' + item.user_id)}</td>
-                <td style="padding:6px; font-weight:600;">${item.score}</td>
-                <td style="padding:6px;">${item.correct} ${type === 'daily' ? '/ 5' : ''}</td>
-                ${type === 'monthly' ? `<td style="padding:6px;">${item.games_played}</td>` : ''}
+              <tr>
+                <td>${idx + 1}</td>
+                <td>${escapeHtml(item.name || 'User ' + item.user_id)}</td>
+                <td>${item.score}</td>
+                <td>${item.correct} ${type === 'daily' ? '/ 5' : ''}</td>
+                ${type === 'monthly' ? `<td>${item.games_played}</td>` : ''}
               </tr>
             `).join('')}
           </tbody>
@@ -525,7 +530,7 @@ const TriviaModule = (() => {
       `;
     } catch (e) {
       if(ticket!==leaderboardRequest || e.code==='aborted') return;
-      container.innerHTML = `<div style="color:var(--danger, #ef4444); font-size:0.85rem;">Ошибка лидерборда: ${escapeHtml(e.message)}</div>`;
+      container.innerHTML = `<div class="error-text">Ошибка лидерборда: ${escapeHtml(e.message)}</div>`;
     }
   }
 

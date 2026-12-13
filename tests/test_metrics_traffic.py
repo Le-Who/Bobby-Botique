@@ -189,6 +189,35 @@ async def test_traffic_uses_calendar_days_and_never_mixed_legacy_totals(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_dashboard_days_are_ordered_and_distinguish_missing_partial_and_zero(monkeypatch):
+    connected(monkeypatch)
+    collector = MetricsCollector()
+    rows = [
+        {
+            "metric_date": date(2026, 10, day),
+            "user_requests": 2,
+            "api_attempts": 4 if day == 21 else 0,
+            "own_api_attempts": 3 if day == 21 else 0,
+            "coverage_start": datetime(2026, 10, 21, 8, tzinfo=UTC),
+        }
+        for day in (22, 21, 20)
+    ]
+    query = AsyncMock(return_value=rows)
+    monkeypatch.setattr(metrics.db, "db_query", query)
+    collector._user_daily["2026-10-21"][42]["request_count"] = 3
+    collector._api_daily["2026-10-21"] = 5
+    traffic = await collector.get_traffic_summary(now=datetime(2026, 10, 22, 12, tzinfo=UTC))
+    query.assert_awaited_once()
+    assert traffic["days"] == [
+        {"date": "2026-10-20", "user_requests": 2, "api_attempts": None, "coverage": "unavailable"},
+        {"date": "2026-10-21", "user_requests": 5, "api_attempts": 6, "coverage": "partial"},
+        {"date": "2026-10-22", "user_requests": 2, "api_attempts": 0, "coverage": "complete"},
+    ]
+    assert traffic["periods"]["last_7_days"]["api_attempts"] == 6
+    assert traffic["periods"]["last_7_days"]["user_requests"] == 9
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("database_error", [False, True])
 async def test_traffic_missing_database_never_reports_zero_or_legacy_totals(monkeypatch, database_error):
     monkeypatch.setattr(metrics.db, "db_manager", SimpleNamespace(is_connected=database_error))

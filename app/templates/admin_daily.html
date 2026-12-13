@@ -4,687 +4,42 @@
 <meta charset="utf-8">
 <meta name="csrf-token" content="{{ csrf_token }}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Admin: Daily & Broadcast</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-theme.css', v='admin-theme-20261204-fuji') }}">
-<style nonce="{{ g.csp_nonce }}">
-:root {
-  --bg: var(--admin-bg);
-  --bg-surface: var(--admin-field);
-  --surface: var(--admin-surface);
-  --surface-hover: var(--admin-raised);
-  --border: var(--admin-line);
-  --border-hover: var(--admin-control-line);
-  --text: var(--admin-text);
-  --text-muted: var(--admin-muted);
-  --text-dim: var(--admin-muted);
-  --accent: var(--admin-accent);
-  --accent-glow: var(--admin-accent-soft);
-  --violet: var(--admin-accent);
-  --green: var(--admin-success);
-  --amber: var(--admin-warning);
-  --rose: var(--admin-error);
-  --card-radius: 14px;
-}
-
-* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html { height: 100%; overflow: hidden; }
-body {
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--admin-font);
-  -webkit-font-smoothing: antialiased;
-  height: 100%;
-  overflow: auto;
-  overscroll-behavior-y: none;
-  padding-bottom: 60px;
-}
-
-.header {
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.8rem 1.5rem;
-  background: var(--admin-peach-soft);
-  border-bottom: 1px solid var(--border);
-}
-.header h1 {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--admin-peach-ink);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tab-nav {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0.5rem 1.5rem 0;
-  background: var(--admin-rail);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 57px;
-  z-index: 90;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.tab-nav::-webkit-scrollbar { display: none; }
-.tab-btn {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  font-weight: 600;
-  padding: 0.5rem 1rem 0.55rem;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: color 0.2s, border-color 0.2s;
-  font-family: inherit;
-}
-.tab-btn:hover { color: var(--text); }
-.tab-btn.active {
-  color: var(--admin-mist-ink);
-  background: var(--admin-mist);
-  border-bottom-color: var(--admin-mist-ink);
-}
-
-.tab-panel { display: none; }
-.tab-panel.active { display: block; }
-
-.stats-panel {
-  max-width: 1280px;
-  margin: 1.2rem auto 0;
-  padding: 0 1.5rem;
-}
-.stats-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 0.8rem;
-}
-@media (max-width: 900px) { .stats-row { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 560px) { .stats-row { grid-template-columns: 1fr; } }
-
-.stat-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  padding: 1rem 1.2rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-height: 90px;
-  position: relative;
-  overflow: hidden;
-}
-.stat-card-title {
-  font-size: 0.65rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-}
-.stat-card-value {
-  font-size: 1.6rem;
-  font-weight: 700;
-  color: var(--text);
-  font-family: "JetBrains Mono", monospace;
-  margin-top: 4px;
-}
-.stat-card-sub {
-  font-size: 0.72rem;
-  color: var(--text-dim);
-  margin-top: 2px;
-}
-.stat-card-action {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-}
-
-.switch {
-  position: relative;
-  display: inline-block;
-  width: 38px;
-  height: 22px;
-}
-.switch input { opacity: 0; width: 0; height: 0; }
-.slider {
-  position: absolute;
-  cursor: pointer;
-  top: 0; left: 0; right: 0; bottom: 0;
-  background-color: var(--text-dim);
-  transition: .25s;
-  border-radius: 20px;
-}
-.slider:before {
-  position: absolute;
-  content: "";
-  height: 16px; width: 16px;
-  left: 3px; bottom: 3px;
-  background-color: #fff;
-  transition: .25s;
-  border-radius: 50%;
-}
-input:checked + .slider { background-color: var(--green); }
-input:checked + .slider:before { transform: translateX(16px); }
-
-.main-content {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.5rem;
-}
-.section-title {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  color: var(--text-muted);
-  margin-bottom: 0.8rem;
-  padding-left: 2px;
-}
-
-.channel-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 0.8rem;
-  margin-bottom: 1.5rem;
-}
-.channel-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  padding: 1rem 1.2rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  position: relative;
-  min-height: 130px;
-  transition: border-color 0.25s;
-}
-.channel-card.enabled { border-color: rgba(16, 185, 129, 0.25); }
-.channel-card.disabled { border-color: rgba(244, 63, 94, 0.15); }
-.channel-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.channel-name {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--text);
-}
-.channel-mode-badge {
-  font-size: 0.6rem;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--accent-glow);
-  color: var(--accent);
-  font-weight: 700;
-  border: 1px solid var(--admin-control-line);
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
-}
-.channel-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.channel-stat-line {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.75rem;
-}
-.channel-stat-line span:first-child { color: var(--text-muted); }
-.channel-stat-line span:last-child {
-  font-family: "JetBrains Mono", monospace;
-  font-size: 0.78rem;
-  color: var(--text);
-}
-.channel-toggle {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-}
-.channel-status-dot {
-  width: 7px; height: 7px;
-  border-radius: 50%;
-  display: inline-block;
-  margin-right: 5px;
-}
-.dot-on { background: var(--green); box-shadow: 0 0 6px var(--green); }
-.dot-off { background: var(--rose); }
-
-.table-wrap {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  overflow: hidden;
-}
-.table-filters {
-  display: flex;
-  gap: 8px;
-  padding: 0.8rem 1rem;
-  border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
-  align-items: center;
-}
-.filter-select, .filter-input {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 0.78rem;
-  padding: 4px 8px;
-  height: 30px;
-  cursor: pointer;
-  transition: border-color 0.2s;
-}
-.filter-select:focus, .filter-input:focus { border-color: var(--accent); outline: none; }
-.filter-input { width: 130px; }
-.filter-input::placeholder { color: var(--text-dim); }
-.sub-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.78rem;
-}
-.sub-table thead { position: sticky; top: 0; z-index: 5; background: var(--bg-surface); }
-.sub-table th {
-  font-size: 0.62rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  padding: 8px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-.sub-table th.th-r { text-align: right; }
-.sub-table td {
-  padding: 9px 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.03);
-  color: var(--text);
-  vertical-align: middle;
-  white-space: nowrap;
-}
-.sub-table td.td-r { text-align: right; }
-.sub-table tr:last-child td { border-bottom: none; }
-.sub-table tr:hover td { background: var(--surface-hover); }
-.sub-table tr.row-inactive td { opacity: 0.5; }
-.sub-table tr.row-inactive:hover td { opacity: 0.75; background: var(--surface-hover); }
-.mono { font-family: "JetBrains Mono", monospace; font-size: 0.75rem; }
-.cell-user { display: flex; flex-direction: column; gap: 1px; }
-.cell-user-name { font-size: 0.8rem; font-weight: 500; color: var(--text); max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-.cell-user-id { font-family: "JetBrains Mono", monospace; font-size: 0.68rem; color: var(--text-dim); }
-.cell-time { display: flex; flex-direction: column; gap: 1px; text-align: right; }
-.cell-time-hour { font-family: "JetBrains Mono", monospace; font-size: 0.82rem; color: var(--text); font-weight: 600; }
-.cell-time-tz { font-size: 0.62rem; color: var(--text-dim); }
-.cell-date-never { font-size: 0.72rem; color: var(--text-dim); font-style: italic; }
-.cell-date-val { font-family: "JetBrains Mono", monospace; font-size: 0.72rem; color: var(--text-muted); }
-.badge-channel {
-  display: inline-block;
-  font-size: 0.63rem;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--accent-glow);
-  color: var(--accent);
-  border: 1px solid var(--admin-control-line);
-  margin: 1px 2px 1px 0;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.badge-status {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 0.65rem; font-weight: 600;
-  padding: 2px 7px; border-radius: 20px;
-  white-space: nowrap; border: 1px solid;
-}
-.badge-status-active { background: var(--admin-success-soft); color: var(--green); border-color: rgba(16,185,129,0.25); }
-.badge-status-snoozed { background: var(--admin-warning-soft); color: var(--amber); border-color: rgba(245,158,11,0.25); }
-.badge-status-inactive { background: rgba(255,255,255,0.05); color: var(--text-dim); border-color: rgba(255,255,255,0.08); }
-.badge-status-yes { background: var(--admin-success-soft); color: var(--green); border-color: rgba(16,185,129,0.25); }
-.badge-status-no { background: var(--admin-error-soft); color: var(--rose); border-color: rgba(244,63,94,0.18); }
-.empty-state {
-  padding: 48px 20px;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 0.85rem;
-  line-height: 1.6;
-}
-.empty-state-icon { font-size: 2rem; margin-bottom: 8px; display: block; }
-.error-state { padding: 32px 20px; text-align: center; }
-.error-state-icon { font-size: 1.6rem; margin-bottom: 6px; }
-.error-state-msg { color: var(--rose); font-size: 0.82rem; }
-
-.puzzle-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 1.2rem;
-}
-.puzzle-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  overflow: hidden;
-  transition: border-color 0.25s, box-shadow 0.25s;
-  display: flex;
-  flex-direction: column;
-}
-.puzzle-card:hover { border-color: var(--border-hover); box-shadow: 0 6px 20px rgba(0,0,0,0.4); }
-.card-today { border-color: var(--accent); box-shadow: 0 0 10px var(--admin-accent-soft); }
-.card-today:hover { border-color: var(--accent); box-shadow: 0 6px 22px var(--admin-accent-soft); }
-.card-body { padding: 1.1rem 1.2rem; flex-grow: 1; }
-.puzzle-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.puzzle-date { font-size: 0.85rem; font-weight: 600; color: var(--text); }
-.today-badge {
-  font-size: 0.6rem; background: var(--accent-glow); color: var(--accent);
-  padding: 1px 6px; border-radius: 4px; font-weight: 700; border: 1px solid var(--admin-control-line);
-  letter-spacing: 0.5px; margin-left: 6px; text-transform: uppercase;
-}
-.puzzle-diff {
-  font-size: 0.65rem; padding: 2px 8px; border-radius: 6px;
-  font-weight: 600; text-transform: uppercase; letter-spacing: .5px;
-  font-family: "JetBrains Mono", monospace;
-}
-.diff-easy { color: var(--green); background: var(--admin-success-soft); border: 1px solid rgba(16,185,129,0.25); }
-.diff-hard { color: var(--rose); background: var(--admin-error-soft); border: 1px solid rgba(244,63,94,0.25); }
-.puzzle-info { margin-bottom: 12px; }
-.puzzle-word { font-size: 1.25rem; font-weight: 700; color: #fff; letter-spacing: -0.2px; }
-.puzzle-topic { font-size: 0.8rem; color: var(--text-muted); margin-top: 2px; }
-.image-container { width: 100%; aspect-ratio: 1; position: relative; background: rgba(0,0,0,0.2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: center; }
-.image-preview { width: 100%; height: 100%; object-fit: cover; display: block; }
-.image-placeholder { color: var(--text-dim); font-size: 0.8rem; display: flex; flex-direction: column; align-items: center; gap: 8px; font-weight: 500; }
-.image-spinner { width: 24px; height: 24px; border: 2px solid rgba(255,255,255,0.1); border-radius: 50%; border-top-color: var(--accent); animation: spin 1s linear infinite; }
-.prompt-section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.prompt-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.prompt-title { font-size: 0.68rem; color: var(--text-muted); font-weight: 600; letter-spacing: 0.05em; }
-.btn-text { background: none; border: none; color: var(--accent); font-size: 0.72rem; font-weight: 600; cursor: pointer; transition: opacity 0.15s; }
-.btn-text:hover { opacity: 0.8; }
-.puzzle-prompt { font-size: 0.78rem; line-height: 1.4; color: var(--text); font-style: italic; }
-.prompt-input { width: 100%; min-height: 80px; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text); font-family: inherit; font-size: 0.78rem; resize: vertical; margin-bottom: 8px; }
-.prompt-input:focus { border-color: var(--accent); outline: none; }
-.model-select { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text); font-family: inherit; font-size: 0.78rem; cursor: pointer; transition: border-color 0.2s; }
-.model-select:focus { border-color: var(--accent); outline: none; }
-.card-actions { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; background: rgba(0,0,0,0.1); }
-.btn {
-  background: var(--surface); color: var(--text); border: 1px solid var(--border);
-  padding: 9px 16px; border-radius: 8px; font-size: 0.8rem; font-weight: 500;
-  cursor: pointer; display: flex; justify-content: center; align-items: center;
-  gap: 6px; transition: background 0.2s, border-color 0.2s, opacity 0.15s;
-  font-family: inherit;
-}
-.btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-hover); }
-.btn:active:not(:disabled) { opacity: 0.8; }
-.btn:disabled { opacity: 0.35; cursor: default; }
-.btn-regen { background: var(--accent-glow); color: var(--accent); border-color: var(--admin-control-line); }
-.btn-regen:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); }
-.btn-reset { background: var(--admin-error-soft); color: var(--rose); border-color: var(--admin-control-line); }
-.btn-reset:hover:not(:disabled) { border-color: var(--rose); }
-.btn-save { background: var(--accent); color: var(--admin-ink); font-weight: 600; border: none; }
-.btn-save:hover:not(:disabled) { background: var(--admin-text); }
-.btn-row { display: flex; gap: 8px; }
-.btn-row .btn { flex: 1; }
-#croc-day-date { background: var(--bg-surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; color-scheme: dark; min-width: 140px; }
-.btn-refresh { font-size: 0.8rem; font-weight: 600; padding: 6px 12px; height: 32px; border-radius: 6px; width: auto; }
-.btn-primary { background: var(--accent-glow); color: var(--accent); border-color: var(--admin-control-line); font-weight: 600; }
-.btn-primary:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent); }
-.btn-sm { font-size: 0.72rem; padding: 3px 9px; height: 26px; border-radius: 5px; }
-.loading-container { padding: 60px 0; text-align: center; color: var(--text-muted); font-size: 0.9rem; }
-.badge-missing { display: inline-block; font-size: 0.65rem; padding: 2px 6px; border-radius: 4px; background: var(--admin-error-soft); color: var(--rose); font-weight: 700; border: 1px solid rgba(244,63,94,0.25); text-transform: uppercase; }
-.edit-hidden { display: none; }
-.puzzle-card [hidden], #trivia-editor-conflict[hidden] { display: none !important; }
-.mt-8 { margin-top: 8px; }
-.error-text { color: var(--rose); }
-.security-mode .puzzle-word { filter: blur(6px); transition: filter 0.15s; user-select: none; }
-.security-mode .puzzle-word:active { filter: none; }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.s2048-shell { max-width: 1240px; margin: 0 auto; padding: 1.5rem; }
-.s2048-toolbar {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 1.2rem;
-}
-@media (max-width: 900px) { .s2048-toolbar { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 560px) { .s2048-toolbar { grid-template-columns: 1fr; } }
-.s2048-panel {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  border-radius: var(--card-radius);
-  padding: 12px;
-}
-.s2048-panel label {
-  display: block;
-  color: var(--text-muted);
-  font-size: 11px;
-  text-transform: uppercase;
-  font-weight: 900;
-  letter-spacing: .06em;
-  margin-bottom: 8px;
-}
-.s2048-panel strong { font-size: 1.25rem; font-family: "JetBrains Mono", monospace; }
-.s2048-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.s2048-btn {
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-hover);
-  color: var(--text);
-  padding: 6px 12px;
-  font-weight: 700;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 0.8rem;
-  transition: background 0.2s;
-}
-.s2048-btn:hover { background: rgba(255,255,255,0.08); }
-.s2048-btn.primary { background: var(--accent); color: var(--admin-ink); border: none; }
-.s2048-btn.primary:hover { background: var(--admin-text); }
-.s2048-btn.danger { border-color: rgba(244,63,94,0.35); color: var(--rose); }
-.s2048-layout {
-  display: grid;
-  grid-template-columns: 1fr 420px;
-  gap: 14px;
-  align-items: start;
-}
-@media (max-width: 900px) { .s2048-layout { grid-template-columns: 1fr; } }
-.s2048-puzzles { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
-.s2048-puzzle {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  border-radius: var(--card-radius);
-  padding: 12px;
-  cursor: pointer;
-  transition: border-color 0.2s;
-}
-.s2048-puzzle:hover { border-color: var(--border-hover); }
-.s2048-puzzle.active { border-color: rgba(16, 185, 129, 0.5); }
-.s2048-puzzle-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.s2048-date { font-size: 1.05rem; font-weight: 900; }
-.s2048-badge { border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; color: var(--text-muted); font-size: 11px; font-weight: 700; }
-.s2048-goal { margin: 8px 0; color: #ffe0a1; font-weight: 700; }
-.mini-board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 10px 0; }
-.mini-cell {
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  border-radius: 5px;
-  background: rgba(255,255,255,0.06);
-  color: var(--text);
-  font-weight: 700;
-  font-size: 12px;
-  font-family: "JetBrains Mono", monospace;
-}
-.s2048-meta { color: var(--text-muted); font-size: 12px; line-height: 1.4; }
-.s2048-editor { position: sticky; top: 110px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--card-radius); padding: 14px; }
-.editor-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 12px; }
-.editor-grid input {
-  width: 100%; aspect-ratio: 1; min-height: 44px; text-align: center;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg-surface); color: var(--text);
-  font-weight: 700; font-family: "JetBrains Mono", monospace;
-  font-size: 13px; transition: border-color 0.14s;
-}
-.editor-grid input:focus { border-color: var(--accent); outline: none; }
-.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
-.form-row.single { grid-template-columns: 1fr; }
-.field label { display: block; color: var(--text-muted); font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: .06em; margin-bottom: 5px; }
-.field input:not([type="radio"]):not([type="checkbox"]), .field select, .field textarea {
-  width: 100%; min-height: 34px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--bg-surface); color: var(--text); padding: 6px 8px; font-family: inherit; font-size: 0.78rem;
-}
-.field input[type="radio"], .field input[type="checkbox"] {
-  width: 18px; height: 18px; min-height: 18px; flex-shrink: 0; cursor: pointer; accent-color: var(--accent);
-}
-.field textarea { min-height: 80px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); outline: none; }
-
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 0.8rem;
-  margin-bottom: 1.5rem;
-}
-.info-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  padding: 0.9rem 1.1rem;
-}
-.info-card-label {
-  font-size: 0.65rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  margin-bottom: 6px;
-}
-.info-card-value {
-  font-size: 1.4rem;
-  font-weight: 700;
-  font-family: "JetBrains Mono", monospace;
-  color: var(--text);
-}
-.tarot-cards-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 6px;
-}
-.tarot-card-row {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-}
-.tarot-card-row.ready { border-color: rgba(16,185,129,0.25); }
-.tarot-card-row .tc-icon { font-size: 1rem; }
-.tarot-card-row .tc-label { flex: 1; color: var(--text-muted); }
-.tarot-card-row.ready .tc-label { color: var(--text); }
-.tarot-card-row .tc-status { font-size: 0.7rem; }
-.sign-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
-.sign-table td { padding: 4px 8px; border-bottom: 1px solid rgba(255,255,255,0.03); }
-.sign-table td:last-child { text-align: right; font-family: "JetBrains Mono", monospace; color: var(--accent); }
-
-.toast-container {
-  position: fixed; bottom: 20px; right: 20px; z-index: 1000;
-  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
-}
-.toast {
-  background: var(--surface); border: 1px solid var(--border); color: var(--text);
-  padding: 10px 16px; border-radius: 8px; font-size: 0.8rem; font-weight: 500;
-  backdrop-filter: blur(12px); box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-  display: flex; align-items: center; gap: 8px;
-  animation: toastIn 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-  pointer-events: auto;
-}
-@keyframes toastIn {
-  from { opacity: 0; transform: translateY(12px) scale(0.95); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-.toast-success { border-color: var(--green); }
-.toast-error { border-color: var(--rose); }
-.toast-info { border-color: var(--accent); }
-
-.modal {
-  display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-  background: rgba(4, 6, 12, 0.8); z-index: 1000; align-items: center; justify-content: center;
-  backdrop-filter: blur(8px);
-}
-.modal-content {
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--card-radius);
-  padding: 1.5rem; max-width: 400px; width: 90%; text-align: center;
-  box-shadow: 0 10px 25px rgba(0,0,0,0.6);
-  animation: modalScale 0.2s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-@keyframes modalScale {
-  from { opacity: 0; transform: scale(0.95); }
-  to { opacity: 1; transform: scale(1); }
-}
-.modal h3 { font-size: 1.1rem; font-weight: 600; color: #fff; margin-bottom: 8px; }
-.modal p { font-size: 0.85rem; color: var(--text-muted); margin-bottom: 20px; line-height: 1.4; }
-.modal-buttons { display: flex; gap: 10px; }
-.modal-buttons .btn { flex: 1; }
-.btn-confirm { background: var(--rose); border: none; color: var(--admin-error-soft); font-weight: 600; }
-.btn-confirm:hover:not(:disabled) { background: var(--admin-text); }
-</style>
-<link rel="stylesheet" href="{{ url_for('static', filename='css/daily-admin.css', v='daily-20261204-fuji') }}">
+<title>Daily · Игры и рассылки</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-theme.css', v='console-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/daily-admin.css', v='console-1') }}">
 </head>
 <body>
-
-<div class="header">
-  <h1>Daily Admin</h1>
-  <nav class="admin-nav" aria-label="Разделы панели">
-    <a href="/">Мониторинг</a>
-    <a href="/controls">Управление</a>
-    <a href="/admin_daily" aria-current="page">Daily Admin</a>
-    <a href="{{ url_for('logout') }}">Выйти ↗</a>
-  </nav>
-  <div class="header-actions" id="croc-header-actions" style="display:none;">
-    <button class="btn btn-refresh" id="toggle-security" data-croc-action="toggleSecurity">🔒 Скрыть слова</button>
-    <button class="btn btn-refresh" data-croc-action="loadPuzzles">🔄 Обновить</button>
+{% set admin_page = 'daily' %}{% include '_admin_shell.html' %}
+<header class="header">
+  <h1>Daily</h1>
+  <select id="daily-jump" aria-label="Перейти к разделу" hidden></select>
+  <div class="header-actions" id="croc-header-actions" hidden>
+    <button class="btn" id="toggle-security" aria-pressed="false" data-croc-action="toggleSecurity">Скрыть слова</button>
+    <button class="btn btn-refresh" data-croc-action="loadPuzzles">Обновить</button>
   </div>
   <div class="header-actions" id="broadcast-header-actions">
-    <button class="btn btn-refresh" id="btn-refresh-broadcast">🔄 Обновить</button>
+    <button class="btn btn-refresh" id="btn-refresh-broadcast">Обновить</button>
   </div>
-</div>
+</header>
+<main>
 
 <nav class="tab-nav" id="tab-nav">
-  <button class="tab-btn active" data-tab="broadcast">📡 Рассылки</button>
-  <button class="tab-btn" data-tab="croc">🐊 Croc</button>
-  <button class="tab-btn" data-tab="2048">🎲 2048</button>
-  <button class="tab-btn" data-tab="trivia">🧠 Trivia</button>
-  <button class="tab-btn" data-tab="horoscope">⭐ Horoscope</button>
-  <button class="tab-btn" data-tab="tarot">🔮 Tarot</button>
-  <button class="tab-btn" data-tab="jobs">📋 Задания</button>
+  <button class="tab-btn active" data-tab="broadcast">Рассылки</button>
+  <button class="tab-btn" data-tab="croc">Крокодил</button>
+  <button class="tab-btn" data-tab="2048">2048</button>
+  <button class="tab-btn" data-tab="trivia">Trivia</button>
+  <button class="tab-btn" data-tab="horoscope">Гороскоп</button>
+  <button class="tab-btn" data-tab="tarot">Таро</button>
+  <button class="tab-btn" data-tab="jobs">Задания</button>
 </nav>
 
 <div class="tab-panel" id="tab-jobs">
   <div class="main-content">
-    <h2 class="section-title">Календарь готовности · Europe/Kyiv</h2>
-    <p>Подготовка выполняется для одной выбранной даты после подтверждения. Проверка готовности не запускает генерацию.</p>
+    <h2 class="section-title">Готовность на 8 дней</h2>
+    <p>Даты по Киеву. Подготовка заполнит пропуски за выбранный день после подтверждения.</p>
     <button class="btn btn-refresh" id="daily-readiness-refresh">Обновить готовность</button>
-    <div class="info-grid" id="daily-readiness-calendar"></div>
-    <h2 class="section-title">Операции этой вкладки</h2>
+    <div class="info-grid" id="daily-readiness-calendar" data-jump="Календарь" aria-live="polite">Загрузка…</div>
+    <h2 class="section-title" id="jobs-history">Операции этой вкладки</h2>
     <p id="daily-jobs-notice" role="status" aria-live="polite"></p>
     <ul id="daily-jobs-list"></ul>
   </div>
@@ -693,45 +48,45 @@ input:checked + .slider:before { transform: translateX(16px); }
 <div class="tab-panel active" id="tab-broadcast">
   <div class="main-content">
 
-    <div class="card daily-mode-card">
+    <div class="card daily-mode-card" id="broadcast-game" data-jump="Игра по умолчанию">
       <div>
-        <h2>Daily-игра по умолчанию</h2>
+        <h2>Игра по умолчанию</h2>
         <strong id="daily-driver-label">—</strong>
-        <p>Для игроков без личного выбора. Эту игру готовим на 8 дат, остальные — на сегодня и завтра.</p>
+        <p>Для игроков без личного выбора готовим эту игру на 8 дней. Остальные игры готовим на сегодня и завтра.</p>
       </div>
       <div id="daily-mode-buttons">
-        <button class="btn btn-refresh" data-daily-mode="crocodile">🐊 Croc</button>
-        <button class="btn btn-refresh" data-daily-mode="2048">🎲 2048</button>
-        <button class="btn btn-refresh" data-daily-mode="trivia">🧠 Trivia</button>
+        <button class="btn btn-refresh" data-daily-mode="crocodile">Крокодил</button>
+        <button class="btn btn-refresh" data-daily-mode="2048">2048</button>
+        <button class="btn btn-refresh" data-daily-mode="trivia">Trivia</button>
       </div>
     </div>
 
-    <h2 class="section-title">Каналы рассылки</h2>
+    <h2 class="section-title" id="broadcast-channels">Каналы рассылки</h2>
     <div class="channel-cards" id="channel-cards">
       <div class="loading-container">
-        <div class="image-spinner" style="margin:0 auto 12px;"></div>
-        Загрузка...
+        <div class="image-spinner"></div>
+        Загрузка…
       </div>
     </div>
 
-    <h2 class="section-title">Все подписчики</h2>
+    <h2 class="section-title" id="broadcast-subscribers">Подписчики</h2>
     <div class="table-wrap">
-      <div class="table-filters">
-        <select class="filter-select" id="sub-filter-channel">
+      <div class="table-filters" role="search">
+        <select class="filter-select" id="sub-filter-channel" aria-label="Канал подписки">
           <option value="">Все каналы</option>
-          <option value="daily_challenge">🎮 Daily Challenge</option>
-          <option value="horoscope">⭐ Horoscope</option>
+          <option value="daily_challenge">Игра дня</option>
+          <option value="horoscope">Гороскоп</option>
         </select>
-        <select class="filter-select" id="sub-filter-status">
+        <select class="filter-select" id="sub-filter-status" aria-label="Статус подписки">
           <option value="">Все статусы</option>
-          <option value="active">active</option>
-          <option value="snoozed">snoozed</option>
+          <option value="active">Активные</option>
+          <option value="snoozed">На паузе</option>
         </select>
-        <input type="text" class="filter-input" id="sub-filter-uid" placeholder="User ID…">
-        <button class="btn btn-refresh" id="btn-load-subs" style="margin-left:auto;">🔍 Найти</button>
-        <span style="font-size:0.72rem; color:var(--text-muted);" id="sub-count-label"></span>
+        <input type="text" class="filter-input" id="sub-filter-uid" placeholder="ID пользователя…">
+        <button class="btn btn-refresh" id="btn-load-subs">Найти</button>
+        <span id="sub-count-label"></span>
       </div>
-      <div style="overflow-x:auto;">
+      <div class="table-scroll">
         <table class="sub-table">
           <thead>
             <tr>
@@ -743,112 +98,112 @@ input:checked + .slider:before { transform: translateX(16px); }
             </tr>
           </thead>
           <tbody id="sub-tbody">
-            <tr><td colspan="5" class="empty-state"><span class="empty-state-icon">🔍</span>Нажмите «Найти» для загрузки</td></tr>
+            <tr><td colspan="5" class="empty-state">Нажмите «Найти» для загрузки</td></tr>
           </tbody>
         </table>
       </div>
-      <div style="display:flex;gap:8px;padding:10px;border-top:1px solid var(--border);">
+      <div class="pagination">
         <button class="btn btn-refresh" id="sub-prev" disabled>← Назад</button>
         <button class="btn btn-refresh" id="sub-next" disabled>Далее →</button>
       </div>
     </div>
 
-    <h2 class="section-title" style="margin-top:32px;">📬 История офферов и ручная отправка</h2>
+    <h2 class="section-title" id="broadcast-offers">Приглашения подписаться</h2>
 
-    <div class="card" style="margin-bottom:18px;padding:18px 20px;">
-      <div style="font-size:0.82rem;font-weight:600;color:var(--text-muted);margin-bottom:12px;letter-spacing:.05em;text-transform:uppercase;">🎯 Отправить оффер по User ID</div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-        <input type="text" class="filter-input" id="offer-quick-uid" placeholder="User ID…" style="width:160px;">
-        <select class="filter-select" id="offer-quick-channel">
-          <option value="daily_challenge">🎮 Daily Challenge</option>
-          <option value="horoscope">⭐ Horoscope</option>
-          <option value="tarot">🔮 Tarot</option>
+    <div class="card">
+      <h3>Отправить по ID пользователя</h3>
+      <div class="btn-row">
+        <input type="text" class="filter-input" id="offer-quick-uid" placeholder="ID пользователя…">
+        <select class="filter-select" id="offer-quick-channel" aria-label="Канал для приглашения">
+          <option value="daily_challenge">Игра дня</option>
+          <option value="horoscope">Гороскоп</option>
+          <option value="tarot">Таро</option>
         </select>
-        <label style="display:flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--text-muted);cursor:pointer;">
-          <input type="checkbox" id="offer-quick-force"> Отправить даже если подписан
+        <label>
+          <input type="checkbox" id="offer-quick-force"> Даже если подписан
         </label>
-        <button class="btn btn-primary" id="btn-offer-quick-send">✈️ Отправить</button>
+        <button class="btn btn-primary" id="btn-offer-quick-send">Отправить</button>
       </div>
     </div>
 
     <div class="table-wrap">
-      <div class="table-filters">
-        <select class="filter-select" id="offer-filter-channel">
+      <div class="table-filters" role="search">
+        <select class="filter-select" id="offer-filter-channel" aria-label="Канал приглашения">
           <option value="all">Все каналы</option>
-          <option value="daily_challenge">🎮 Daily Challenge</option>
-          <option value="horoscope">⭐ Horoscope</option>
-          <option value="tarot">🔮 Tarot</option>
+          <option value="daily_challenge">Игра дня</option>
+          <option value="horoscope">Гороскоп</option>
+          <option value="tarot">Таро</option>
         </select>
-        <select class="filter-select" id="offer-filter-status">
+        <select class="filter-select" id="offer-filter-status" aria-label="Статус подписки">
           <option value="">Все статусы</option>
-          <option value="subscribed">✅ Подписан</option>
-          <option value="not_subscribed">❌ Не подписан</option>
-          <option value="snoozed">💤 Snoozed</option>
+          <option value="subscribed">Подписан</option>
+          <option value="not_subscribed">Не подписан</option>
+          <option value="snoozed">На паузе</option>
         </select>
-        <label style="display:flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
-          <input type="checkbox" id="offer-filter-never"> Только никогда не получали
+        <label>
+          <input type="checkbox" id="offer-filter-never"> Ещё не получали
         </label>
-        <input type="text" class="filter-input" id="offer-filter-uid" placeholder="User ID…" style="width:120px;">
-        <button class="btn btn-refresh" id="btn-load-offers" style="margin-left:auto;">🔍 Найти</button>
-        <span style="font-size:0.72rem;color:var(--text-muted);" id="offer-count-label"></span>
+        <input type="text" class="filter-input" id="offer-filter-uid" placeholder="ID пользователя…">
+        <button class="btn btn-refresh" id="btn-load-offers">Найти</button>
+        <span id="offer-count-label"></span>
       </div>
 
-      <div id="offer-batch-bar" style="display:none;align-items:center;gap:10px;padding:10px 14px;background:var(--admin-accent-soft);border-bottom:1px solid var(--border);">
-        <span style="font-size:0.82rem;color:var(--violet);font-weight:600;" id="offer-batch-count">0 выбрано</span>
-        <select class="filter-select" id="offer-batch-channel" style="width:auto;">
-          <option value="daily_challenge">🎮 Daily Challenge</option>
-          <option value="horoscope">⭐ Horoscope</option>
-          <option value="tarot">🔮 Tarot</option>
+      <div id="offer-batch-bar" hidden>
+        <span id="offer-batch-count">0 выбрано</span>
+        <select class="filter-select" id="offer-batch-channel" aria-label="Канал для выбранных пользователей">
+          <option value="daily_challenge">Игра дня</option>
+          <option value="horoscope">Гороскоп</option>
+          <option value="tarot">Таро</option>
         </select>
-        <label style="display:flex;align-items:center;gap:5px;font-size:0.77rem;color:var(--text-muted);cursor:pointer;">
-          <input type="checkbox" id="offer-batch-force"> force
+        <label>
+          <input type="checkbox" id="offer-batch-force"> Даже если подписан
         </label>
-        <button class="btn btn-primary" id="btn-offer-batch-send" style="margin-left:auto;">✈️ Отправить выбранным</button>
-        <button class="btn" id="btn-offer-batch-clear" style="background:none;border:1px solid var(--border);color:var(--text-muted);">✕ Снять выбор</button>
+        <button class="btn btn-primary" id="btn-offer-batch-send">Отправить выбранным</button>
+        <button class="btn" id="btn-offer-batch-clear">Снять выбор</button>
       </div>
 
-      <div style="overflow-x:auto;">
+      <div class="table-scroll">
         <table class="sub-table" id="offer-table">
           <thead>
             <tr>
-              <th style="width:32px;"><input type="checkbox" id="offer-select-all" title="Выбрать все"></th>
+              <th><input type="checkbox" id="offer-select-all" title="Выбрать все"></th>
               <th>Пользователь</th>
               <th>Канал</th>
-              <th class="th-r">Оффер отправлен</th>
-              <th class="th-r">Снуз до</th>
+              <th class="th-r">Отправлено</th>
+              <th class="th-r">Пауза до</th>
               <th>Подписан</th>
-              <th style="width:48px;"></th>
+              <th></th>
             </tr>
           </thead>
           <tbody id="offer-tbody">
-            <tr><td colspan="8" class="empty-state"><span class="empty-state-icon">🔍</span>Нажмите «Найти» для загрузки</td></tr>
+            <tr><td colspan="7" class="empty-state">Нажмите «Найти» для загрузки</td></tr>
           </tbody>
         </table>
       </div>
-      <div style="display:flex;gap:8px;padding:10px;border-top:1px solid var(--border);">
+      <div class="pagination">
         <button class="btn btn-refresh" id="offer-prev" disabled>← Назад</button>
         <button class="btn btn-refresh" id="offer-next" disabled>Далее →</button>
       </div>
     </div>
 
-    <section class="card" aria-labelledby="broadcast-jobs-heading" style="margin-top:20px;">
-      <h2 id="broadcast-jobs-heading">Batch и результаты доставки</h2>
-      <p>Храним в этой вкладке не более 10 operation ID. Принятый batch не означает доставку. Неизвестный исход не повторяется автоматически.</p>
-      <button type="button" class="btn btn-refresh" id="broadcast-jobs-refresh">Проверить активные batch</button>
+    <section class="card" aria-labelledby="broadcast-jobs-heading">
+      <h2 id="broadcast-jobs-heading">Результаты доставки</h2>
+      <p>Здесь видны последние 10 операций этой вкладки. Доставка подтверждается отдельно. При неизвестном исходе автоматического повтора нет.</p>
+      <button type="button" class="btn btn-refresh" id="broadcast-jobs-refresh">Проверить статус рассылок</button>
       <div id="broadcast-jobs-list" aria-live="polite"></div>
     </section>
-    <section class="card" aria-labelledby="broadcast-journal-heading" style="margin-top:20px;">
+    <section class="card" aria-labelledby="broadcast-journal-heading">
       <h2 id="broadcast-journal-heading">Журнал попыток доставки</h2>
-      <p id="broadcast-journal-coverage" aria-live="polite">Покрытие ещё не загружено. Персональная история хранится 30 дней; тексты сообщений не сохраняются.</p>
-      <div class="filter-bar" style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;">
-        <label>Канал <select id="broadcast-journal-channel"><option value="">Все</option><option value="daily_challenge">Daily Challenge</option><option value="horoscope">Horoscope</option><option value="tarot">Tarot</option></select></label>
+      <p id="broadcast-journal-coverage" aria-live="polite">История за 30 дней без текстов сообщений.</p>
+      <div class="filter-bar">
+        <label>Канал <select id="broadcast-journal-channel"><option value="">Все</option><option value="daily_challenge">Игра дня</option><option value="horoscope">Гороскоп</option><option value="tarot">Таро</option></select></label>
         <label>Дата (Киев) <input type="date" id="broadcast-journal-date"></label>
         <label>Исход <select id="broadcast-journal-state"><option value="">Все</option><option value="started">Начато</option><option value="sent">Отправлено</option><option value="failed">Ошибка</option><option value="skipped">Пропущено</option><option value="unknown_delivery">Исход неизвестен</option></select></label>
-        <label>Reason <input type="text" id="broadcast-journal-reason" maxlength="64" placeholder="telegram_timeout"></label>
+        <label>Причина <input type="text" id="broadcast-journal-reason" maxlength="64" placeholder="telegram_timeout"></label>
         <button type="button" class="btn btn-primary" id="broadcast-journal-apply">Применить фильтры</button>
       </div>
-      <div style="overflow-x:auto;">
-        <table class="sub-table"><thead><tr><th>Начало</th><th>Канал</th><th>Режим</th><th>User ID</th><th>Исход</th><th>Причина</th><th>Batch ID</th></tr></thead><tbody id="broadcast-journal-body"></tbody></table>
+      <div class="table-scroll">
+        <table class="sub-table"><thead><tr><th>Начало</th><th>Канал</th><th>Режим</th><th>ID пользователя</th><th>Исход</th><th>Причина</th><th>ID рассылки</th></tr></thead><tbody id="broadcast-journal-body"></tbody></table>
       </div>
       <button type="button" class="btn btn-refresh" id="broadcast-journal-prev" disabled>← Назад</button>
       <button type="button" class="btn btn-refresh" id="broadcast-journal-next" disabled>Далее →</button>
@@ -871,31 +226,46 @@ input:checked + .slider:before { transform: translateX(16px); }
         <div class="stat-card-sub" id="croc-stats-games-detail">Побед: — | В игре: —</div>
       </div>
       <div class="stat-card">
-        <div class="stat-card-title">Баннер Croc</div>
-        <div style="margin-top:6px; display:flex; align-items:center; gap:8px;">
-          <img id="dailycroc-cover-preview" src="/api/admin/game-cover/dailycroc" style="height:32px; width:56px; border-radius:4px; object-fit:cover; border:1px solid var(--border);">
-          <label class="btn btn-secondary" style="font-size:0.75rem; padding:4px 8px; cursor:pointer; margin:0;">
-            📁 Загрузить
-            <input type="file" id="dailycroc-banner-input" accept="image/*" style="display:none;">
+        <div class="stat-card-title">Баннер игры</div>
+        <div>
+          <img alt="Баннер" loading="lazy" id="dailycroc-cover-preview" src="/api/admin/game-cover/dailycroc">
+          <label class="btn btn-secondary">
+            Загрузить
+            <input type="file" id="dailycroc-banner-input" accept="image/*">
           </label>
         </div>
-        <div class="stat-card-sub" id="croc-stats-placeholder" style="margin-top:4px;">Баннер: —</div>
-        <div class="stat-card-sub" id="croc-stats-model" style="margin-top:2px;">Модель: —</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-card-title">Рассылка</div>
-        <div class="stat-card-value" id="croc-stats-delivery-hint" style="font-size:0.8rem;margin-top:8px;color:var(--text-muted);">
-          Управление рассылкой — на вкладке 📡
-        </div>
+        <div class="stat-card-sub" id="croc-stats-placeholder">Баннер: —</div>
+        <div class="stat-card-sub" id="croc-stats-model">Модель: —</div>
       </div>
     </div>
   </div>
 
   <div class="main-content">
-    <div class="prompt-section">
-      <label for="croc-text-model">Общая текстовая модель Gemini · Крокодил (оба режима)</label>
+    <div class="card" id="croc-day" data-jump="Подготовка дня">
+      <h2>Подготовка дня</h2>
+      <div class="btn-row">
+        <input id="croc-day-date" type="date" aria-label="Дата пазла крокодила">
+        <button id="croc-day-check" class="btn">Проверить готовность</button>
+        <button id="croc-day-prepare" class="btn btn-save">Подготовить день</button>
+      </div>
+      <p class="stat-card-sub">Выберите любую дату. Подготовка заполнит пропуски на обеих сложностях и сохранит прогресс игроков.</p>
+      <div id="croc-day-status" role="status" aria-live="polite"></div>
+    </div>
+    <div class="section-head" id="croc-calendar" data-jump="Календарь пазлов">
+      <h2>Календарь пазлов</h2>
+      <select id="croc-filter-date" aria-label="Показать пазлы за дату"><option value="">Все даты</option></select>
+    </div>
+    <div class="puzzle-grid" id="croc-puzzle-container">
+      <div class="loading-container">
+        <div class="image-spinner"></div>
+        Загрузка пазлов…
+      </div>
+    </div>
+    <h2 class="section-title" id="croc-settings">Модели и лимиты</h2>
+    <div class="card model-settings">
+      <label for="croc-text-model">Общая текстовая модель Gemini</label>
       <select id="croc-text-model" class="model-select" disabled><option>Загрузка моделей…</option></select>
-      <p class="stat-card-sub">Общая модель для дневного и обычного крокодила: новые слова, подсказки и AI-проверка ответов — через Gemini (google-genai). В дневном режиме также используется для промптов изображений. Готовые пазлы сохраняются.</p>
+      <p class="stat-card-sub">Для обоих режимов игры. Выбор сохраняется сразу и применяется к новым словам, подсказкам, проверке ответов и описаниям изображений.</p>
       <div id="croc-process-models" class="form-row"></div>
       <p class="stat-card-sub">Для каждого процесса можно выбрать свою модель. «Наследовать общую» использует настройку выше.</p>
       <label for="croc-default-image-model">Модель изображения по умолчанию · Pollinations / FTA</label>
@@ -903,6 +273,8 @@ input:checked + .slider:before { transform: translateX(16px); }
       <p class="stat-card-sub">Применяется к новым пазлам. Индивидуальные модели и готовые изображения не меняются.</p>
       <p id="croc-model-status" role="status" class="stat-card-sub"></p>
       <button type="button" id="croc-settings-reload" class="btn btn-secondary">Обновить редактор моделей</button>
+    </div>
+    <div class="card model-settings" id="croc-quota" data-jump="Лимит изображений">
       <label for="croc-image-quota">Лимит автоматических изображений в час</label>
       <div class="btn-row">
         <input id="croc-image-quota" type="number" min="0" max="1000" step="1" disabled aria-describedby="croc-image-quota-help">
@@ -910,23 +282,6 @@ input:checked + .slider:before { transform: translateX(16px); }
       </div>
       <p id="croc-image-quota-help" class="stat-card-sub">По умолчанию 6 попыток/час (Pollinations и FTA), включая неудачные. 0 — пауза автогенерации. Ручная перегенерация и «Подготовить день» не расходуют эту квоту и не блокируются ею. Лимиты провайдера сохраняются.</p>
       <p id="croc-image-quota-status" role="status" class="stat-card-sub"></p>
-    </div>
-    <div class="prompt-section">
-      <label for="croc-day-date">Подготовка дня</label>
-      <div class="btn-row">
-        <input id="croc-day-date" type="date" aria-label="Дата пазла крокодила">
-        <button id="croc-day-check" class="btn">Проверить готовность</button>
-        <button id="croc-day-prepare" class="btn btn-save">Подготовить день</button>
-      </div>
-      <p class="stat-card-sub">Можно указать дату, которой ещё нет в календаре. Подготовка создаёт недостающее для Easy и Hard без сброса прогресса и готовых частей.</p>
-      <div id="croc-day-status" role="status" aria-live="polite"></div>
-    </div>
-    <h2 class="section-title">Календарь пазлов (последние 20 дней)</h2>
-    <div class="puzzle-grid" id="croc-puzzle-container">
-      <div class="loading-container">
-        <div class="image-spinner" style="margin:0 auto 12px;"></div>
-        Загрузка пазлов...
-      </div>
     </div>
   </div>
 </div>
@@ -936,58 +291,62 @@ input:checked + .slider:before { transform: translateX(16px); }
     <section class="s2048-toolbar">
       <div class="s2048-panel">
         <label>Готовые пазлы</label>
-        <strong id="s2048-ready-count">0</strong>
+        <strong id="s2048-ready-count">—</strong>
       </div>
       <div class="s2048-panel">
         <label>Следующая цель</label>
         <strong id="s2048-next-goal">—</strong>
       </div>
-      <div class="s2048-panel" style="display:flex; align-items:center; gap:8px;">
-        <label style="margin:0;">Баннер</label>
-        <img id="daily2048-cover-preview" src="/api/admin/game-cover/daily2048" style="height:28px; width:48px; border-radius:4px; object-fit:cover; border:1px solid var(--border);">
-        <label class="btn btn-secondary" style="font-size:0.75rem; padding:2px 6px; cursor:pointer; margin:0;">
-          📁 Загрузить
-          <input type="file" id="daily2048-banner-input" accept="image/*" style="display:none;">
+      <div class="s2048-panel banner">
+        <label>Баннер</label>
+        <img alt="Баннер" loading="lazy" id="daily2048-cover-preview" src="/api/admin/game-cover/daily2048">
+        <label class="btn btn-secondary">
+          Загрузить
+          <input type="file" id="daily2048-banner-input" accept="image/*">
         </label>
       </div>
     </section>
 
     <section class="s2048-layout">
-      <div class="s2048-puzzles" id="s2048-puzzles"></div>
+      <div class="calendar-list">
+        <h2 id="s2048-calendar">Календарь 2048</h2>
+        <div class="s2048-puzzles" id="s2048-puzzles">Загрузка…</div>
+      </div>
 
-      <aside class="s2048-editor">
-        <p class="s2048-meta">Revision: <strong id="s2048-edit-revision">0</strong> · <span id="s2048-played-state">Не играли</span></p>
+      <aside class="s2048-editor" id="s2048-editor" data-jump="Редактор" tabindex="-1" hidden>
+        <h2>Редактор пазла</h2>
+        <p class="s2048-meta">Версия <strong id="s2048-edit-revision">0</strong> · <span id="s2048-played-state">Не играли</span></p>
         <p class="s2048-meta" id="s2048-lock-reason" role="status"></p>
         <p class="s2048-meta" id="s2048-unavailable-reason" role="status"></p>
         <div class="form-row">
           <div class="field"><label>Дата</label><input id="s2048-edit-date" type="date"></div>
           <div class="field"><label>Статус</label>
             <select id="s2048-edit-status">
-              <option value="ready">ready</option>
-              <option value="draft">draft</option>
-              <option value="disabled">disabled</option>
+              <option value="ready">Готов</option>
+              <option value="draft">Черновик</option>
+              <option value="disabled">Отключён</option>
             </select>
           </div>
         </div>
         <div class="editor-grid" id="s2048-editor-board"></div>
         <div class="form-row">
           <div class="field"><label>Тип цели</label>
-            <select id="s2048-edit-goal-type"><option value="tile">tile</option><option value="total">total</option></select>
+            <select id="s2048-edit-goal-type"><option value="tile">Плитка</option><option value="total">Сумма</option></select>
           </div>
           <div class="field"><label>Цель</label><input id="s2048-edit-goal-value" type="number" min="8" step="2" value="512"></div>
         </div>
         <div class="form-row">
-          <div class="field"><label>Par moves</label><input id="s2048-edit-par-moves" type="number" min="1" value="72"></div>
-          <div class="field"><label>Target seconds</label><input id="s2048-edit-target-seconds" type="number" min="30" value="240"></div>
+          <div class="field"><label>Цель по ходам</label><input id="s2048-edit-par-moves" type="number" min="1" value="72"></div>
+          <div class="field"><label>Время, с</label><input id="s2048-edit-target-seconds" type="number" min="30" value="240"></div>
         </div>
         <div class="form-row single">
-          <div class="field"><label>Seed</label><input id="s2048-edit-seed" type="text" value="custom"></div>
+          <div class="field"><label>Ключ генерации (seed)</label><input id="s2048-edit-seed" type="text" value="custom"></div>
         </div>
         <div class="form-row single">
-          <div class="field"><label>Spawn sequence JSON</label><textarea id="s2048-edit-spawns">[]</textarea></div>
+          <div class="field"><label>Порядок появления плиток (JSON)</label><textarea id="s2048-edit-spawns">[]</textarea></div>
         </div>
         <div class="form-row single">
-          <div class="field"><label>Solution notes</label><textarea id="s2048-edit-solution"></textarea></div>
+          <div class="field"><label>Ходы решения</label><textarea id="s2048-edit-solution"></textarea></div>
         </div>
         <div class="s2048-actions">
           <button class="s2048-btn primary" id="s2048-save">Сохранить</button>
@@ -1022,61 +381,63 @@ input:checked + .slider:before { transform: translateX(16px); }
         <div class="stat-card-value" id="trivia-stats-bank">—</div>
         <div class="stat-card-sub" id="trivia-stats-bank-detail">За 90 дней: —</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-card-title">Модель LLM</div>
-        <div style="margin-top:6px; display:flex; gap:6px;">
-          <input id="trivia-model-input" list="trivia-model-options" type="text" autocomplete="off" spellcheck="false" style="padding:4px 8px; font-size:0.85rem; min-width:0; flex:1; background:var(--bg-surface); color:var(--text); border:1px solid var(--border); border-radius:6px;">
+      <div class="stat-card trivia-model" id="trivia-settings" data-jump="Модель">
+        <label class="stat-card-title" for="trivia-model-input">Модель вопросов</label>
+        <div class="btn-row">
+          <input id="trivia-model-input" list="trivia-model-options" type="text" autocomplete="off" spellcheck="false">
           <datalist id="trivia-model-options">
             <option value="gemini-primary"></option>
             <option value="gemini-economy"></option>
           </datalist>
-          <button type="button" id="trivia-model-save" class="btn btn-secondary" style="padding:4px 8px;">Сохранить</button>
+          <button type="button" id="trivia-model-save" class="btn btn-secondary">Сохранить</button>
         </div>
         <p id="trivia-model-status" role="status" class="stat-card-sub"></p>
         <button type="button" id="trivia-settings-reload" class="btn btn-secondary">Обновить редактор модели</button>
-        <div class="stat-card-sub" style="margin-top:4px;">5 обычных + 3 супер</div>
+        <div class="stat-card-sub">5 обычных + 3 супер</div>
       </div>
       <div class="stat-card">
         <div class="stat-card-title">Баннер Trivia</div>
-        <div style="margin-top:6px; display:flex; align-items:center; gap:8px;">
-          <img id="dailytrivia-cover-preview" src="/api/admin/game-cover/dailytrivia" style="height:32px; width:56px; border-radius:4px; object-fit:cover; border:1px solid var(--border);">
-          <label class="btn btn-secondary" style="font-size:0.75rem; padding:4px 8px; cursor:pointer; margin:0;">
-            📁 Загрузить
-            <input type="file" id="dailytrivia-banner-input" accept="image/*" style="display:none;">
+        <div>
+          <img alt="Баннер" loading="lazy" id="dailytrivia-cover-preview" src="/api/admin/game-cover/dailytrivia">
+          <label class="btn btn-secondary">
+            Загрузить
+            <input type="file" id="dailytrivia-banner-input" accept="image/*">
           </label>
         </div>
-        <div class="stat-card-sub" style="margin-top:4px;">Рассылка + интро</div>
+        <div class="stat-card-sub">Рассылка + интро</div>
       </div>
     </div>
   </div>
 
-  <div class="s2048-shell" style="margin-top: 1.2rem;">
+  <div class="s2048-shell">
     <section class="s2048-layout">
       <div id="trivia-left-pane">
-        <h2 class="section-title">Календарь вопросов (последние 14 дней и +7 дней)</h2>
-        <button type="button" class="s2048-btn" id="trivia-refresh-list">Обновить список</button>
+        <div class="section-head" id="trivia-calendar" data-jump="Календарь">
+          <h2>Календарь вопросов</h2>
+          <button type="button" class="s2048-btn" id="trivia-refresh-list">Обновить список</button>
+        </div>
         <div class="s2048-puzzles" id="trivia-puzzles-list">
-          <div class="loading-container"><div class="image-spinner" style="margin:0 auto 12px;"></div>Загрузка...</div>
+          <div class="loading-container"><div class="image-spinner"></div>Загрузка…</div>
         </div>
 
-        <div style="margin-top: 24px; border: 1px solid var(--border); border-radius: 12px; padding: 16px; background: var(--surface);">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
-            <h3 style="font-size: 1rem; font-weight: 700; margin:0;" id="trivia-lb-title">🏆 Лидерборд Trivia</h3>
-            <div style="display:flex; gap:6px;">
-              <button class="s2048-btn primary" id="trivia-lb-btn-daily" style="padding:4px 10px; font-size:0.75rem;">За день</button>
-              <button class="s2048-btn" id="trivia-lb-btn-monthly" style="padding:4px 10px; font-size:0.75rem;">За месяц</button>
+        <div class="card" id="trivia-leaderboard" data-jump="Рейтинг">
+          <div class="section-head">
+            <h3 id="trivia-lb-title">Рейтинг Trivia</h3>
+            <div class="btn-row">
+              <button class="s2048-btn primary" id="trivia-lb-btn-daily">За день</button>
+              <button class="s2048-btn" id="trivia-lb-btn-monthly">За месяц</button>
             </div>
           </div>
           <div id="trivia-leaderboard-container">
-            <div style="color:var(--text-muted); font-size:0.85rem;">Загрузка лидерборда...</div>
+            <div>Загрузка лидерборда...</div>
           </div>
         </div>
       </div>
 
-      <aside class="s2048-editor" id="trivia-editor-pane" style="display: none; width: 100%; position: relative;">
-        <button class="s2048-btn" id="trivia-btn-close" style="margin-bottom: 16px; font-size: 0.8rem; border-color: var(--text-dim); color: var(--text-muted);">⬅ Назад к календарю</button>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
-          <h3 style="font-size: 1rem; font-weight: 700;" id="trivia-editor-title">Редактор Trivia</h3>
+      <aside class="s2048-editor" id="trivia-editor-pane" data-jump="Начало редактора" hidden>
+        <button class="s2048-btn" id="trivia-btn-close">Назад к календарю</button>
+        <div class="section-head">
+          <h3 id="trivia-editor-title">Редактор Trivia</h3>
           <span class="s2048-badge" id="trivia-editor-status">—</span>
         </div>
         <section id="trivia-editor-conflict" hidden role="alert">
@@ -1085,35 +446,35 @@ input:checked + .slider:before { transform: translateX(16px); }
           <button type="button" class="s2048-btn" id="trivia-editor-continue">Продолжить редактировать</button>
         </section>
 
-        <div id="trivia-editor-questions" style="overflow-y: visible; padding-right: 4px; display: flex; flex-direction: column; gap: 12px;">
+        <div id="trivia-editor-questions">
         </div>
 
-        <div id="trivia-super-questions-section" style="margin-top: 24px; display: none;">
-          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-            <span style="font-size:0.85rem; font-weight:700; color:#ff80bf;">⚡ СУПЕРИГРА — вопросы</span>
-            <button class="s2048-btn primary" id="trivia-btn-save-super" style="font-size:0.75rem; padding:4px 10px; border-color:rgba(255,128,191,0.5); color:#ff80bf; background:rgba(255,0,128,0.08);">💾 Сохранить супер</button>
+        <div id="trivia-super-questions-section" hidden>
+          <div class="section-head">
+            <h3>Суперигра</h3>
+            <button class="s2048-btn primary" id="trivia-btn-save-super">Сохранить суперигру</button>
           </div>
-          <div id="trivia-editor-super-questions" style="display: flex; flex-direction: column; gap: 10px;">
+          <div id="trivia-editor-super-questions">
           </div>
         </div>
 
-        <div style="margin-top: 18px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface);">
-          <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:8px; font-weight:600;">🤖 Регенерировать через AI:</div>
-          <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px; flex-wrap:wrap;">
-            <label style="display:flex; align-items:center; gap:5px; font-size:0.82rem; cursor:pointer;">
+        <div id="trivia-regenerate" data-jump="Генерация" class="card">
+          <h3>Новые вопросы через ИИ</h3>
+          <div class="btn-row">
+            <label>
               <input type="checkbox" id="trivia-regen-main" checked> Обычные (5)
             </label>
-            <label style="display:flex; align-items:center; gap:5px; font-size:0.82rem; cursor:pointer;">
-              <input type="checkbox" id="trivia-regen-super" checked style="accent-color:#ff80bf;"> ⚡ Супер (3)
+            <label>
+              <input type="checkbox" id="trivia-regen-super" checked> Супер (3)
             </label>
           </div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="s2048-btn danger" id="trivia-btn-regen" style="flex:1;">🤖 Регенерировать (AI)</button>
+          <div>
+            <button class="s2048-btn danger" id="trivia-btn-regen">Создать заново</button>
           </div>
         </div>
 
-        <div class="s2048-actions" style="margin-top: 10px; flex-wrap: wrap; gap: 6px;">
-          <button class="s2048-btn primary" id="trivia-btn-save" style="flex:1;">💾 Сохранить обычные</button>
+        <div class="s2048-actions" id="trivia-main-save" data-jump="Сохранение обычных">
+          <button class="s2048-btn primary" id="trivia-btn-save">Сохранить обычные</button>
         </div>
 
       </aside>
@@ -1123,7 +484,10 @@ input:checked + .slider:before { transform: translateX(16px); }
 
 <div class="tab-panel" id="tab-horoscope">
   <div class="main-content">
-    <h2 class="section-title">Подписки на гороскоп</h2>
+    <div class="section-head">
+      <h2>Подписки на гороскоп</h2>
+      <button class="btn" id="horo-refresh">Обновить</button>
+    </div>
     <div class="info-grid" id="horo-info-grid">
       <div class="info-card"><div class="info-card-label">Активных</div><div class="info-card-value" id="horo-total">—</div></div>
       <div class="info-card"><div class="info-card-label">Только утро</div><div class="info-card-value" id="horo-today">—</div></div>
@@ -1134,6 +498,7 @@ input:checked + .slider:before { transform: translateX(16px); }
     <h2 class="section-title">По знакам зодиака</h2>
     <div class="table-wrap">
       <table class="sign-table" id="horo-sign-table">
+        <thead><tr><th>Знак</th><th>Подписчики</th></tr></thead>
         <tbody id="horo-sign-tbody">
           <tr><td colspan="2" class="empty-state">Загрузка…</td></tr>
         </tbody>
@@ -1144,36 +509,34 @@ input:checked + .slider:before { transform: translateX(16px); }
 
 <div class="tab-panel" id="tab-tarot">
   <div class="main-content">
-    <h2 class="section-title">Статус карт на сегодня</h2>
+    <h2 class="section-title">Готовность карт</h2>
     <div class="info-grid">
       <div class="info-card"><div class="info-card-label">Подписчики</div><div class="info-card-value" id="tarot-subs">—</div></div>
       <div class="info-card"><div class="info-card-label">Готово сегодня</div><div class="info-card-value" id="tarot-today-ready">—</div></div>
       <div class="info-card"><div class="info-card-label">Готово завтра</div><div class="info-card-value" id="tarot-tomorrow-ready">—</div></div>
-      <div class="info-card">
-        <div class="info-card-label">Подготовка карт</div>
-        <div style="display:flex;gap:6px;margin-top:8px;align-items:center;flex-wrap:wrap;">
-          <label for="tarot-regen-date">Дата</label>
-          <input type="date" id="tarot-regen-date" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-family:inherit;font-size:0.78rem;">
-          <label for="tarot-model">Модель этой операции</label>
-          <select id="tarot-model"><option value="">Auto</option></select>
-          <button class="btn btn-regen btn-refresh" id="tarot-missing-btn" disabled>Дополнить отсутствующие</button>
-          <button class="btn btn-regen btn-refresh" id="tarot-replace-btn" disabled>Перегенерировать все</button>
+    </div>
+    <div class="card" id="tarot-prepare" data-jump="Подготовка карт">
+        <h2>Подготовка карт</h2>
+        <div class="filter-bar">
+          <label>Дата <input type="date" id="tarot-regen-date"></label>
+          <label>Модель операции <select id="tarot-model"><option value="">Авто</option></select></label>
+          <button class="btn btn-primary" id="tarot-missing-btn" disabled>Дополнить отсутствующие</button>
+          <button class="btn danger" id="tarot-replace-btn" disabled>Перегенерировать все</button>
         </div>
         <p id="tarot-policy"></p>
         <p id="tarot-result" role="status" aria-live="polite"></p>
-      </div>
     </div>
-
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">
+    <div class="btn-row" id="tarot-cards" data-jump="Карты"><label><input type="checkbox" id="tarot-missing-only"> Только недостающие карты</label></div>
+    <div class="tarot-days">
       <div>
-        <h2 class="section-title">Сегодня — <span id="tarot-today-date">…</span></h2>
+        <h2 class="section-title">Сегодня, <span id="tarot-today-date">…</span></h2>
         <div class="tarot-cards-grid" id="tarot-today-cards">
           <div class="empty-state">Загрузка…</div>
         </div>
       </div>
       <div>
-        <h2 class="section-title">Завтра — <span id="tarot-tomorrow-date">…</span></h2>
-        <div class="tarot-cards-grid" id="tarot-tomorrow-cards">
+        <h2 class="section-title">Завтра, <span id="tarot-tomorrow-date">…</span></h2>
+        <div class="tarot-cards-grid" id="tarot-tomorrow-cards" data-jump="Завтра">
           <div class="empty-state">Загрузка…</div>
         </div>
       </div>
@@ -1181,6 +544,7 @@ input:checked + .slider:before { transform: translateX(16px); }
   </div>
 </div>
 
+</main>
 <div class="toast-container" id="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
 <div class="modal" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message">
@@ -1196,8 +560,8 @@ input:checked + .slider:before { transform: translateX(16px); }
 
 <script src="{{ url_for('static', filename='js/admin-api.js') }}" nonce="{{ g.csp_nonce }}"></script>
 <script id="daily-bootstrap" type="application/json" nonce="{{ g.csp_nonce }}">{{ daily_bootstrap|tojson }}</script>
-<script src="{{ url_for('static', filename='js/daily-chrome.js') }}" nonce="{{ g.csp_nonce }}"></script>
-<script src="{{ url_for('static', filename='js/daily-jobs.js') }}" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/daily-chrome.js', v='console-1') }}" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/daily-jobs.js', v='console-1') }}" nonce="{{ g.csp_nonce }}"></script>
 <script nonce="{{ g.csp_nonce }}">
 'use strict';
 
@@ -1227,15 +591,9 @@ function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  const icon = type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️';
-  toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
+  toast.innerHTML = escapeHtml(message);
   container.appendChild(toast);
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(-10px) scale(0.95)';
-    toast.style.transition = 'opacity 0.2s, transform 0.2s';
-    setTimeout(() => toast.remove(), 200);
-  }, 3500);
+  setTimeout(() => toast.remove(), 4200);
 }
 
 function showConfirm(title, message) {
@@ -1269,9 +627,10 @@ const TabRouter = (() => {
     const panel = document.getElementById('tab-' + tabId);
     if (panel) panel.classList.add('active');
 
-    document.querySelectorAll('[id$="-header-actions"]').forEach(el => el.style.display = 'none');
-    const ha = HEADER_ACTIONS[tabId];
-    if (ha) document.getElementById(ha).style.display = 'flex';
+    document.querySelectorAll('.header-actions').forEach(el => {el.hidden = el.id !== HEADER_ACTIONS[tabId];});
+    DailyChrome.sections();
+    document.querySelector('.tab-btn.active').scrollIntoView({block:'nearest',inline:'nearest'});
+    if (previous !== tabId) window.scrollTo(0, 0);
 
     if (tabId === 'broadcast') BroadcastModule.init();
     else if (tabId === 'croc') CrocModule.init();
@@ -1293,7 +652,7 @@ const TabRouter = (() => {
 
 </script>
 <script src="{{ url_for('static', filename='js/daily-broadcast-jobs.js') }}" nonce="{{ g.csp_nonce }}"></script>
-<script src="{{ url_for('static', filename='js/daily-broadcast.js') }}" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/daily-broadcast.js', v='console-1') }}" nonce="{{ g.csp_nonce }}"></script>
 <script nonce="{{ g.csp_nonce }}">
 
 const DailySettingsState = (() => {
@@ -1308,7 +667,7 @@ const DailySettingsState = (() => {
 })();
 
 </script>
-<script src="{{ url_for('static', filename='js/daily-croc-editor.js') }}" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/daily-croc-editor.js', v='console-1') }}" nonce="{{ g.csp_nonce }}"></script>
 <script nonce="{{ g.csp_nonce }}">
 
 const S2048Module = (() => {
@@ -1358,7 +717,7 @@ const S2048Module = (() => {
   }
 
   function miniBoard(board) {
-    return `<div class="mini-board">${board.flat().map(v => `<div class="mini-cell">${v || ''}</div>`).join('')}</div>`;
+    return `<div class="mini-board">${board.flat().map(v => `<div class="mini-cell">${escapeHtml(v || '')}</div>`).join('')}</div>`;
   }
 
   function selectPuzzle(puzzle, {preserveLocal=false}={}) {
@@ -1402,23 +761,36 @@ const S2048Module = (() => {
     renderPuzzles();
   }
 
+  async function choosePuzzle(puzzle) {
+    if (saving) {showToast('Дождитесь завершения сохранения.');return;}
+    const dirty = editorBaseline !== null && signature() !== editorBaseline;
+    if (dirty && !await showConfirm('Несохранённые изменения', 'Открыть пазл из календаря? Копия ваших правок останется в этой вкладке для сравнения.')) return;
+    if (dirty) retainDraft();
+    selectPuzzle(puzzle);
+    $('s2048-save-status').textContent = '';
+    $('s2048-editor').focus({preventScroll:true});
+    $('s2048-editor').scrollIntoView({block:'start'});
+  }
+
   function renderPuzzles() {
     const root = $('s2048-puzzles');
+    $('s2048-ready-count').textContent = puzzles.filter(p => p.status === 'ready').length;
+    $('s2048-next-goal').textContent = puzzles[0]?.goal_label || '—';
     if (!puzzles.length) { root.innerHTML = '<div class="s2048-panel">Пазлы пока не подготовлены.</div>'; return; }
     root.innerHTML = puzzles.map((puzzle, index) => {
       const active = selected && selected.date === puzzle.date ? ' active' : '';
-      return `<article class="s2048-puzzle${active}" data-index="${index}">
+      return `<button type="button" aria-pressed="${!!active}" class="s2048-puzzle${active}" data-index="${index}">
         <div class="s2048-puzzle-head">
-          <div class="s2048-date">${puzzle.date}</div>
-          <div class="s2048-badge">${puzzle.status}</div>
+          <div class="s2048-date">${escapeHtml(puzzle.date)}</div>
+          <div class="s2048-badge">${({ready:'Готов',disabled:'Отключён',draft:'Черновик'})[puzzle.status] || '—'}</div>
         </div>
-        <div class="s2048-goal">${puzzle.goal_label}</div>
+        <div class="s2048-goal">${escapeHtml(puzzle.goal_label || "—")}</div>
         ${miniBoard(puzzle.board || blankBoard())}
-        <div class="s2048-meta">${puzzle.par_moves} ходов · ${puzzle.target_seconds}s · ${puzzle.spawn_sequence?.length || 0} spawns · r${puzzle.revision} · ${puzzle.played ? 'Правила заблокированы' : 'Не играли'}</div>
-      </article>`;
+        <div class="s2048-meta">${escapeHtml(puzzle.par_moves)} ходов · ${escapeHtml(puzzle.target_seconds)} с · ${puzzle.spawn_sequence?.length || 0} плиток · r${escapeHtml(puzzle.revision)} · ${puzzle.played ? 'Правила заблокированы' : 'Не играли'}</div>
+      </button>`;
     }).join('');
     root.querySelectorAll('[data-index]').forEach(card => {
-      card.addEventListener('click', () => selectPuzzle(puzzles[Number(card.dataset.index)]));
+      card.addEventListener('click', () => choosePuzzle(puzzles[Number(card.dataset.index)]));
     });
   }
 
@@ -1427,11 +799,8 @@ const S2048Module = (() => {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     puzzles = data.puzzles || [];
-    $('s2048-ready-count').textContent = puzzles.filter(p => p.status === 'ready').length;
-    $('s2048-next-goal').textContent = puzzles[0]?.goal_label || '—';
-
     if (!selected) selectPuzzle(puzzles[0] || { date: todayIso(), board: blankBoard(), goal_type: 'tile', goal_value: 512, spawn_sequence: [], seed: 'custom', par_moves: 72, target_seconds: 240, status: 'ready', solution_moves: '' });
-    renderPuzzles();
+    else renderPuzzles();
   }
 
   async function save() {
@@ -1483,7 +852,7 @@ const S2048Module = (() => {
   async function saveStatus() {
     if(saving || unconfirmed)return;
     const status = $('s2048-edit-status').value;
-    if (!['ready', 'disabled'].includes(status)) { showToast('Выберите ready или disabled для изменения доступности.', 'error'); return; }
+    if (!['ready', 'disabled'].includes(status)) { showToast('Выберите «Готов» или «Отключён» для изменения доступности.', 'error'); return; }
     const body={date:selected.date,status,expected_revision:selected.revision};
     const feedback=$('s2048-save-status');
     saving=true;$('s2048-status-save').disabled=true;$('s2048-status-save').setAttribute('aria-busy','true');
@@ -1529,18 +898,36 @@ const S2048Module = (() => {
     const status=document.createElement('p');status.id='s2048-save-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
     const retained=document.createElement('details');retained.id='s2048-retained';retained.hidden=true;
     const summary=document.createElement('summary');summary.textContent='Локальные черновики для сравнения';
-    const content=document.createElement('pre');content.id='s2048-retained-draft';content.style.whiteSpace='pre-wrap';content.style.overflowWrap='anywhere';
+    const content=document.createElement('pre');content.id='s2048-retained-draft';
     const discard=document.createElement('button');discard.className='btn';discard.textContent='Удалить сохранённые черновики';
     discard.addEventListener('click',async()=>{if(await showConfirm('Удалить черновики','Удалить локальные копии для сравнения?')){retainedDrafts.clear();retained.hidden=true;content.textContent='';}});
     retained.append(summary,content,discard);$('s2048-save').parentElement.after(status,retained);
-    renderEditorBoard();
-    load().catch(err => showToast(err.message, 'error'));
+    const refresh = async () => {
+      const container = $('s2048-puzzles');
+      container.textContent = 'Загрузка…';
+      try {
+        await load();
+        $('s2048-editor').hidden = false;
+        DailyChrome.sections();
+      }
+      catch (err) {
+        container.textContent = err.message + ' ';
+        const retry = document.createElement('button');
+        retry.textContent = 'Повторить';
+        retry.addEventListener('click', refresh);
+        container.append(retry);
+      }
+    };
+    refresh();
     $('s2048-save').addEventListener('click', save);
     $('s2048-status-save').addEventListener('click', saveStatus);
     $('s2048-edit-date').addEventListener('change', () => {
       const date = $('s2048-edit-date').value;
+      if (!selected || date === selected.date) return;
+      $('s2048-edit-date').value = selected.date;
+      if (!date) return;
       const existing = puzzles.find(puzzle => puzzle.date === date);
-      selectPuzzle(existing || {...selected, date, revision:0, played:false, gameplay_locked:false, status:'draft'});
+      choosePuzzle(existing || {...selected, date, revision:0, played:false, gameplay_locked:false, status:'draft'});
     });
     $('s2048-generate').addEventListener('click', generate);
   }
@@ -1549,7 +936,7 @@ const S2048Module = (() => {
 })();
 
 </script>
-<script src="{{ url_for('static', filename='js/daily-trivia-editor.js') }}" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/daily-trivia-editor.js', v='console-1') }}" nonce="{{ g.csp_nonce }}"></script>
 <script nonce="{{ g.csp_nonce }}">
 
 const HoroscopeModule = (() => {
@@ -1557,6 +944,7 @@ const HoroscopeModule = (() => {
 
   async function load() {
     try {
+      document.getElementById('horo-refresh').disabled = true;
       const res = await fetch('/api/admin/horoscope/stats', { headers: getHeaders });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -1567,20 +955,24 @@ const HoroscopeModule = (() => {
       document.getElementById('horo-both').textContent = data.breakdown?.both ?? '—';
       const signs = data.by_sign || {};
       const tbody = document.getElementById('horo-sign-tbody');
-      const signNames = { aries: '♈ Овен', taurus: '♉ Телец', gemini: '♊ Близнецы', cancer: '♋ Рак', leo: '♌ Лев', virgo: '♍ Дева', libra: '♎ Весы', scorpio: '♏ Скорпион', sagittarius: '♐ Стрелец', capricorn: '♑ Козерог', aquarius: '♒ Водолей', pisces: '♓ Рыбы' };
+      const signNames = { aries: 'Овен', taurus: 'Телец', gemini: 'Близнецы', cancer: 'Рак', leo: 'Лев', virgo: 'Дева', libra: 'Весы', scorpio: 'Скорпион', sagittarius: 'Стрелец', capricorn: 'Козерог', aquarius: 'Водолей', pisces: 'Рыбы' };
       if (!Object.keys(signs).length) {
         tbody.innerHTML = '<tr><td colspan="2" class="empty-state">Нет данных</td></tr>';
       } else {
-        tbody.innerHTML = Object.entries(signs).map(([sign, cnt]) =>
-          `<tr><td>${signNames[sign] || sign}</td><td>${cnt}</td></tr>`
+        const max = Math.max(1, ...Object.values(signs));
+        tbody.innerHTML = Object.entries(signs).sort((a,b) => b[1]-a[1]).map(([sign, cnt]) =>
+          `<tr><td>${escapeHtml(signNames[sign] || sign)}</td><td><progress aria-label="${escapeHtml(signNames[sign] || sign)}" value="${Number(cnt)}" max="${max}"></progress>${escapeHtml(cnt)}</td></tr>`
         ).join('');
       }
-    } catch (e) { console.error('Horoscope stats error:', e); }
+    } catch (e) {
+      document.getElementById('horo-sign-tbody').innerHTML = `<tr><td colspan="2" class="error-text">${escapeHtml(e.message)}</td></tr>`;
+    } finally {document.getElementById('horo-refresh').disabled = false;}
   }
 
   function init() {
     if (initialized) return;
     initialized = true;
+    document.getElementById('horo-refresh').addEventListener('click', load);
     load();
   }
   return { init };
@@ -1608,9 +1000,9 @@ const TarotModule = (() => {
       }
       catalog = data;
       const select = document.getElementById('tarot-model');
-      select.replaceChildren(new Option('Auto', ''));
+      select.replaceChildren(new Option('Авто', ''));
       data.models.forEach(model => select.add(new Option(model, model)));
-      document.getElementById('tarot-policy').textContent = `Auto: ${data.effective_models.join(' → ')}. Выбор действует только для этой операции.`;
+      document.getElementById('tarot-policy').textContent = `Авто: ${data.effective_models.join(' → ')}. Выбор действует только для этой операции.`;
     } catch (e) {
       catalog = null;
       document.getElementById('tarot-policy').textContent = `Модели недоступны: ${e.message}`;
@@ -1661,16 +1053,17 @@ const TarotModule = (() => {
         if (!cards || !cards.length) { el.innerHTML = '<div class="empty-state">Нет данных</div>'; return; }
         el.innerHTML = cards.map(c =>
           `<div class="tarot-card-row ${c.ready ? 'ready' : ''}">
-            <span class="tc-icon">${c.ready ? '🃏' : '⬜'}</span>
             <span class="tc-label">${escapeHtml(c.label)}</span>
-            <span class="tc-status">${c.ready ? '✅' : '—'}</span>
+            <span class="tc-status">${c.ready ? 'Готово' : 'Ожидает'}</span>
           </div>`
-        ).join('');
+        ).join('') + '<div class="empty-state tarot-complete">Все карты готовы</div>';
       }
       renderCards(td.cards, 'tarot-today-cards');
       renderCards(tm.cards, 'tarot-tomorrow-cards');
     } catch (e) {
-      document.getElementById('tarot-today-cards').innerHTML = `<div class="empty-state error-text">${escapeHtml(e.message)}</div>`;
+      for (const id of ['tarot-today-cards','tarot-tomorrow-cards']) {
+        document.getElementById(id).innerHTML = `<div class="empty-state error-text">${escapeHtml(e.message)}</div>`;
+      }
     }
   }
 
@@ -1699,17 +1092,17 @@ async function uploadGameBanner(gameId, inputEl) {
     });
     const data = await res.json();
     if (data.success) {
-      showToast(`✅ Баннер ${gameId} сохранён!`, 'success');
+      showToast(`Баннер ${gameId} сохранён!`, 'success');
       const imgEl = document.getElementById(`${gameId}-cover-preview`);
       if (imgEl) {
         imgEl.src = `/api/admin/game-cover/${gameId}?t=${Date.now()}`;
         imgEl.style.display = 'block';
       }
     } else {
-      showToast(`❌ Ошибка: ${data.error || 'upload_failed'}`, 'error');
+      showToast(`Ошибка: ${data.error || 'upload_failed'}`, 'error');
     }
   } catch (e) {
-    showToast(`❌ Ошибка загрузки: ${e.message}`, 'error');
+    showToast(`Ошибка загрузки: ${e.message}`, 'error');
   }
 }
 

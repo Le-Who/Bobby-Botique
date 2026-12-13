@@ -5,8 +5,7 @@
   const links = [...document.querySelectorAll('.sidebar nav a')];
   const imageLinks = [...document.querySelectorAll('.image-nav a')];
   const picker = document.getElementById('section-select');
-  const revision = document.getElementById('revision');
-  const visibleRevision = document.getElementById('view-revision');
+  const title = document.getElementById('page-title');
   const context = document.getElementById('view-context');
   const toolbar = context.closest('.view-toolbar');
   const images = document.getElementById('images');
@@ -18,6 +17,7 @@
     ['process-search', 'process'],
     ['process-group', 'group'],
     ['prompt-search', 'prompt'],
+    ['prompt-kind', 'prompt_kind'],
     ['command-search', 'command'],
     ['command-kind', 'command_kind'],
     ['diagnostics-search', 'model'],
@@ -40,6 +40,7 @@
 
   function syncStickyOffset() {
     const toolbarTop = parseFloat(getComputedStyle(toolbar).top) || 0;
+    document.documentElement.style.setProperty('--toolbar-height', toolbar.offsetHeight + 'px');
     const rootPadding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
     const edge = toolbarTop + toolbar.offsetHeight;
     images.style.setProperty('--image-focus-margin', `${Math.max(0, edge - rootPadding + 8)}px`);
@@ -79,12 +80,14 @@
     }
     picker.value = id;
     context.toggleAttribute('data-image-context', id === 'images');
-    context.hidden = false;
+    title.textContent = document.getElementById(id).querySelector('h2').textContent;
+    document.title = title.textContent + ' · GemAI';
+    context.hidden = id !== 'images';
     if (id === 'images') updateImageContext();
-    else context.textContent = document.getElementById(id).querySelector('h2')?.textContent || '';
+
     document.dispatchEvent(new CustomEvent('controls:sectionchange', { detail: id }));
     if (!focus && !alignImageTarget) return;
-    const target = imageTarget || (focus ? document.getElementById(id).querySelector('h2') : null);
+    const target = imageTarget || (focus ? document.getElementById('main') : null);
     if (!target) return;
     if (focus) {
       target.tabIndex = -1;
@@ -98,7 +101,7 @@
     showSection({ focus: true });
   }
 
-  for (const link of links) {
+  for (const link of [...links, ...document.querySelectorAll('.section-heading a[href^="#"]')]) {
     link.addEventListener('click', event => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -131,7 +134,6 @@
   }
 
   new MutationObserver(restoreFilters).observe(document.getElementById('process-group'), { childList: true });
-  new MutationObserver(() => { visibleRevision.textContent = revision.textContent; }).observe(revision, { childList: true, characterData: true, subtree: true });
   new ResizeObserver(queueImageContext).observe(images);
   new ResizeObserver(syncStickyOffset).observe(toolbar);
   document.addEventListener('keydown', event => {
@@ -162,8 +164,7 @@
     if (imageLinks.some(link => link.hash === location.hash)) showSection({ alignImageTarget: true });
   }, { once: true });
   window.addEventListener('hashchange', () => showSection());
-  window.addEventListener('popstate', () => { showSection(); restoreFilters(); });
-  visibleRevision.textContent = revision.textContent;
+  window.addEventListener('popstate', () => { restoreFilters(); showSection({ focus: true }); });
   restoreFilters();
   showSection({ alignImageTarget: true });
 })();

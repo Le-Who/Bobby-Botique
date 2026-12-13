@@ -243,7 +243,7 @@ const CrocModule = (() => {
     root.append(title);
     for (const puzzle of data.puzzles || []) {
       const line = document.createElement('p');
-      const flag = ready => ready ? '✅' : '❌';
+      const flag = ready => ready == null ? '— нет данных' : ready ? '— есть' : '— нет';
       line.textContent = `${puzzle.difficulty.toUpperCase()}: слово ${flag(puzzle.word_ready)} · подсказки ${flag(puzzle.hints_ready)} · промпт ${flag(puzzle.prompt_ready)} · картинка ${flag(puzzle.image_ready)}`;
       root.append(line);
     }
@@ -310,9 +310,9 @@ const CrocModule = (() => {
       document.getElementById('croc-stats-subs-detail').textContent = `Осталось отправить: ${data.pending_today ?? 0}`;
       document.getElementById('croc-stats-games').textContent = data.finished || '0';
       document.getElementById('croc-stats-games-detail').textContent = `Побед: ${data.won ?? 0} | В игре: ${data.active ?? 0}`;
-      document.getElementById('croc-stats-placeholder').textContent = `Баннер: ${data.placeholder_set ? 'Установлен ✅' : 'Не задан ⚠️'}`;
+      document.getElementById('croc-stats-placeholder').textContent = `Баннер: ${data.placeholder_set ? 'Установлен' : 'Не задан'}`;
       document.getElementById('croc-stats-model').textContent = `Модель: ${data.image_model || '—'}`;
-    } catch (e) { console.error('Croc stats error:', e); }
+    } catch (e) { showToast(`Статистика недоступна. ${e.message}`, 'error'); }
   }
 
   async function loadImage(img) {
@@ -337,7 +337,7 @@ const CrocModule = (() => {
       img.style.display = 'none';
       const placeholder = document.createElement('div');
       placeholder.className = 'image-placeholder';
-      placeholder.innerHTML = '<span>⚠️</span> <span>Ошибка загрузки</span>';
+      placeholder.textContent = 'Ошибка загрузки';
       container.appendChild(placeholder);
     } finally { spinner.remove(); }
   }
@@ -391,17 +391,24 @@ const CrocModule = (() => {
       <div class="puzzle-header"><div class="puzzle-date"></div><div class="puzzle-diff"></div></div>
       <p class="s2048-meta played-notice" hidden></p><div class="badge-missing" hidden>Не создан</div>
       <div class="puzzle-info"><div class="puzzle-word-row"><div class="puzzle-word"></div></div><div class="puzzle-topic"></div></div>
-      <div class="prompt-section prompt-controls"><div class="prompt-header"><span class="prompt-title">IMAGE PROMPT</span><button class="btn-text" data-croc-action="editPrompt">✏️ Изменить</button></div>
+      <div class="prompt-section prompt-controls"><div class="prompt-header"><span class="prompt-title">Описание изображения</span><button class="btn-text" data-croc-action="editPrompt">Изменить</button></div>
         <div class="puzzle-prompt"></div><div class="prompt-edit edit-hidden"><textarea class="prompt-input"></textarea>
           <div class="btn-row"><button class="btn btn-save" data-croc-action="savePrompt">Сохранить</button><button class="btn" data-croc-action="cancelPrompt">Отмена</button></div>
         </div>
       </div>
-      <div class="prompt-section mt-8 model-controls"><div class="prompt-header"><span class="prompt-title">IMAGE MODEL</span></div><select class="model-select" data-croc-action="saveModel"></select></div>
-    </div><div class="image-container"><img class="image-preview" alt="puzzle image" hidden><div class="image-placeholder"></div></div>
-    <div class="card-actions"><div class="btn-row"><button class="btn btn-regen" data-croc-action="regen">🖼️ Обновить арт</button><button class="btn btn-reset" data-croc-action="reset">🔀 Новое слово</button></div></div></div>`;
+      <div class="prompt-section mt-8 model-controls"><div class="prompt-header"><span class="prompt-title">Модель изображения</span></div><select class="model-select" data-croc-action="saveModel"></select></div>
+    </div><div class="image-container"><img class="image-preview" alt="Иллюстрация" hidden><div class="image-placeholder"></div></div>
+    <div class="card-actions"><div class="btn-row"><button class="btn btn-regen" data-croc-action="regen">Обновить арт</button><button class="btn btn-reset" data-croc-action="reset">Новое слово</button></div></div></div>`;
 
   function releasePictures(root) {
     root.querySelectorAll('img[data-object-url]').forEach(img => URL.revokeObjectURL(img.dataset.objectUrl));
+  }
+
+  function filterDays() {
+    const filter = document.getElementById('croc-filter-date');
+    document.querySelectorAll('#croc-puzzle-container .puzzle-card').forEach(card => {
+      card.hidden = !!filter.value && card.dataset.date !== filter.value;
+    });
   }
 
   function renderPuzzles(puzzles, container, changed) {
@@ -409,6 +416,12 @@ const CrocModule = (() => {
     const active = document.activeElement;
     const selection = typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
     if (!previous) {
+      const filter = document.getElementById('croc-filter-date');
+      const dates = new Set(puzzles.map(p => p.date));
+      const selected = filter.value;
+      filter.replaceChildren(new Option('Все даты', ''));
+      for (const date of dates) filter.add(new Option(date, date));
+      if (dates.has(selected)) filter.value = selected;
       releasePictures(container);
       container.replaceChildren();
     }
@@ -426,8 +439,9 @@ const CrocModule = (() => {
       const missing = !p.target_word;
       const today = p.date === kyivTodayStr;
       card.id = `croc-card-${key}`;
+      card.dataset.date = p.date;
       card.classList.toggle('card-today', today);
-      card.querySelector('.puzzle-date').textContent = new Date(p.date).toLocaleDateString('ru-RU', {weekday:'short', month:'short', day:'numeric'});
+      card.querySelector('.puzzle-date').textContent = new Date(p.date).toLocaleDateString('ru-RU', {timeZone:'UTC',weekday:'short', month:'short', day:'numeric'});
       if (today) {
         const badge = document.createElement('span');
         badge.className = 'today-badge'; badge.textContent = 'сегодня';
@@ -463,6 +477,7 @@ const CrocModule = (() => {
       const model = card.querySelector('.model-select');
       const imageDraft=imageModelDrafts.get(key);
       model.id = `croc-model-${key}`; model.disabled = !!p.played || !!imageDraft?.saving || !!imageDraft?.conflict;
+      model.setAttribute('aria-label',`Модель изображения ${p.date}, ${p.difficulty}`);
       fillModels(model, imageModels, imageDraft?.value ?? p.image_model ?? 'qwen-image');
       const modelStatus=document.createElement('p');modelStatus.className='image-model-status';modelStatus.setAttribute('role','status');modelStatus.textContent=imageDraft?.status || '';
       card.querySelector('.model-controls').append(modelStatus);
@@ -471,14 +486,14 @@ const CrocModule = (() => {
       card.querySelector('[data-croc-action="savePrompt"]').disabled = !!p.played || !!draft?.saving || !!draft?.conflict;
       const regen = card.querySelector('[data-croc-action="regen"]');
       regen.id = `croc-regen-${key}`; regen.disabled = missing || !!(p.played && p.image_file_id);
-      regen.textContent = p.played && !p.image_file_id ? '🖼️ Добавить арт' : '🖼️ Обновить арт';
+      regen.textContent = p.played && !p.image_file_id ? 'Добавить арт' : 'Обновить арт';
       const reset = card.querySelector('[data-croc-action="reset"]');
       reset.id = `croc-reset-${key}`; reset.disabled = !!p.played;
       card.querySelectorAll('[data-croc-action]').forEach(element => {element.dataset.date = p.date; element.dataset.diff = p.difficulty;});
       const image = card.querySelector('img');
       const placeholder = card.querySelector('.image-placeholder');
       placeholder.hidden = !!p.image_file_id;
-      placeholder.textContent = '❌ Изображение отсутствует';
+      placeholder.textContent = 'Изображение отсутствует';
       if (p.image_file_id) {image.dataset.fileId = p.image_file_id; image.hidden = false; image.style.display = 'none';}
       if (previous) previous.before(card); else container.append(card);
       const old = previous?.querySelector('img[data-file-id]');
@@ -488,6 +503,7 @@ const CrocModule = (() => {
       } else if (image.dataset.fileId) loadImage(image);
       if (previous) { releasePictures(previous); previous.remove(); }
     });
+    filterDays();
     if (active && !active.isConnected && active.id) {
       const focused = document.getElementById(active.id);
       if (focused && container.contains(focused)) { focused.focus({preventScroll:true}); if (selection) focused.setSelectionRange?.(...selection); }
@@ -582,6 +598,7 @@ const CrocModule = (() => {
   function init() {
     if (initialized) return;
     initialized = true;
+    document.getElementById('croc-filter-date').addEventListener('change',filterDays);
     window.addEventListener('daily-job-updated', event => {
       const job = event.detail;
       if (job.kind?.startsWith('croc.') && ['succeeded','failed','cancelled','expired','unknown_delivery'].includes(job.state)) {
@@ -645,7 +662,8 @@ const CrocModule = (() => {
     if (action === 'loadPuzzles') loadPuzzles();
     else if (action === 'toggleSecurity') {
       document.body.classList.toggle('security-mode');
-      target.textContent = document.body.classList.contains('security-mode') ? '👁 Показать' : '🔒 Скрыть слова';
+      target.setAttribute('aria-pressed',String(document.body.classList.contains('security-mode')));
+      target.textContent = document.body.classList.contains('security-mode') ? 'Показать' : 'Скрыть слова';
     }
   });
 

@@ -182,10 +182,13 @@
   function header(item, id) {
     const heading = element("div", "card-heading");
     const names = element("div");
-    names.append(element("h3", "", item.title || id), element("div", "technical muted", id));
+    names.append(element("h3", "", item.title || id));
+    if (item.title && item.title !== id) names.append(element("div", "technical muted", id));
     const badges = element("div", "badges");
-    if (item.source) badges.append(element("span", "badge", `Источник: ${item.source}`));
-    if (item.execution) badges.append(element("span", "badge", item.execution));
+    const sources = {default:"По умолчанию", baseline:"Базовая настройка", admin:"Назначено вручную", override:"Назначено вручную"};
+    const strategies = {legacy:"Исходный порядок", sequential:"Последовательно", hedged:"Параллельный резерв"};
+    if (item.source) badges.append(element("span", "badge", sources[item.source] || `Источник: ${item.source}`));
+    if (item.execution) badges.append(element("span", "badge", strategies[item.execution] || item.execution));
     heading.append(names, badges);
     return heading;
   }
@@ -227,9 +230,11 @@
   function markDraft(section, id, value, node, status) {
     drafts.setDraft(section, id, value);
     node.classList.add("dirty");
-    if (section === "process" || section === "prompt" || section === "command") {
-      const content = section === "process" ? value.models : section === "command" ? value : [value];
-      node.dataset.search = [node.dataset.searchIdentity, ...content].join(" ").toLocaleLowerCase("ru");
+    if (section === "command") {
+      node.dataset.search = [node.dataset.searchIdentity, ...value].join(" ").toLocaleLowerCase("ru");
+    } else if (section === "process" || section === "prompt") {
+      const button = [...byId(section + "-index").children].find(entry => entry.dataset.id === id);
+      button?.classList.add("dirty");
     }
     message(status, `Черновик · исходная ревизия ${drafts.getDraft(section, id).expected_revision}`);
     discardDraftControl(node, section, id);
@@ -338,7 +343,8 @@
       }
     } catch (error) {
       if (error.status === 409 || error.status === 401 || error.status === 403 || error.outcomeUnknown) needsRefresh = true;
-      message(status, errorText(error), true);
+      if (status.isConnected && !status.closest("[hidden]")) message(status, errorText(error), true);
+      else notice(errorText(error), true);
       if (error.outcomeUnknown) {
         notice(errorText(error), true);
         try {
@@ -414,21 +420,21 @@
     const id = String(item.id);
     const pollinations = id === "image.pollinations";
     const node = card("process", id);
-    node.dataset.group = item.group || "";
     const draft = drafts.getDraft("process", id);
-    node.dataset.searchIdentity = [id, item.title, ...(item.models || [])].join(" ");
-    node.dataset.search = [node.dataset.searchIdentity, ...(draft?.value.models || [])].join(" ").toLocaleLowerCase("ru");
     node.append(header(item, id), meta(item));
-    if (item.note) node.append(element("p", item.editable ? "muted" : "readonly", item.note));
-    if (item.baseline_source) node.append(element("p", "muted", `Источник базовой модели: ${item.baseline_source}.`));
-    if (item.scope) node.append(element("p", "control-note", item.scope));
-    if (item.cache_note) node.append(element("p", "muted", item.cache_note));
+    const description = element("details", "process-info");
+    description.append(element("summary", "", "Правила применения"));
+    if (item.note) description.append(element("p", item.editable ? "muted" : "readonly", item.note));
+    if (item.baseline_source) description.append(element("p", "muted", `Источник базовой модели: ${item.baseline_source}.`));
+    if (item.scope) description.append(element("p", "control-note", item.scope));
+    if (item.cache_note) description.append(element("p", "muted", item.cache_note));
     if (Array.isArray(item.evidence) && item.evidence.length) {
       const evidence = element("details", "technical muted");
       evidence.append(element("summary", "", `Исполнитель: ${item.executor_family || "код приложения"}`));
       item.evidence.forEach(location => evidence.append(element("p", "", `${location.file}${location.line ? `:${location.line}` : ""} · ${location.function}`)));
-      node.append(evidence);
+      description.append(evidence);
     }
+    if (description.childElementCount > 1) node.append(description);
     if (!item.editable) {
       node.append(element("p", "readonly", item.apply === "manual_migration"
         ? "Смена модели выполняется отдельной миграцией с переиндексацией."
@@ -512,12 +518,13 @@
     const reasoningField = element("label", "field", "Рассуждения OpenAI");
     const reasoningNote = element("span", "muted", "Уровень рассуждений задаёт администратор. По умолчанию модели используется базовый режим выбранной модели. Более высокий уровень может увеличить задержку и расход токенов.");
     if (!checkbox.disabled && !inherit.hidden) reasoningNote.textContent += " При наследовании учитывается только модель пользователя, которая поддерживает заданный уровень.";
-    reasoningField.append(reasoning, reasoningNote);
+    reasoningField.append(reasoning);
+    options.append(reasoningNote);
     options.append(reasoningField);
     const updateReasoningControl = models => {
       const allowedEfforts = reasoningEffortsFor(models, catalog, reasoningEfforts);
       for (const option of reasoning.options) option.disabled = option.value !== "" && !allowedEfforts.includes(option.value);
-      reasoningField.hidden = !allowedEfforts.length && !reasoning.value;
+      reasoningNote.hidden = reasoningField.hidden = !allowedEfforts.length && !reasoning.value;
     };
     updateReasoningControl(current.models);
     const status = feedback(node);
@@ -543,6 +550,7 @@
     checkbox.addEventListener("change", changed);
     tier.addEventListener("change", changed);
     reasoning.addEventListener("change", changed);
+    node.insertBefore(element("h4", "route-title", "Порядок моделей"), status);
     node.insertBefore(chain, status);
     node.insertBefore(options, status);
     const actions = actionRow(node);
@@ -587,22 +595,20 @@
     container.replaceChildren();
     const left = String(before || "").split("\n");
     const right = String(after || "").split("\n");
-    let changed = 0;
-    const max = Math.max(left.length, right.length);
-    for (let i = 0; i < max; i += 1) {
-      if (left[i] === right[i]) continue;
-      changed += 1;
-      if (left[i] !== undefined) container.append(element("div", "diff-removed", `− ${left[i]}`));
-      if (right[i] !== undefined) container.append(element("div", "diff-added", `+ ${right[i]}`));
-    }
-    if (!changed) container.append(element("div", "muted", "Отличий от базового шаблона нет."));
+    let start = 0, end = 0;
+    const common = Math.min(left.length, right.length);
+    while (start < common && left[start] === right[start]) start++;
+    while (start + end < common && left.at(-1 - end) === right.at(-1 - end)) end++;
+    const removed = left.slice(start, left.length - end);
+    const added = right.slice(start, right.length - end);
+    if (!removed.length && !added.length) container.append(element("div", "muted", "Отличий от базового шаблона нет."));
+    if (removed.length) container.append(element("div", "diff-removed", removed.map(line => "− " + line).join("\n")));
+    if (added.length) container.append(element("div", "diff-added", added.map(line => "+ " + line).join("\n")));
   }
 
   function renderPrompt(item) {
     const id = String(item.id);
     const node = card("prompt", id);
-    node.dataset.searchIdentity = [id, item.title].join(" ");
-    node.dataset.search = [node.dataset.searchIdentity, drafts.getDraft("prompt", id)?.value ?? item.text].join(" ").toLocaleLowerCase("ru");
     node.append(header(item, id), meta(item));
     const sources = [...(item.evidence || []).map(location => ({ ...location, kind: "Чтение" })),
       ...(item.definitions || []).map(location => ({ ...location, kind: "Определение" }))];
@@ -621,18 +627,24 @@
     input.readOnly = item.editable === false;
     input.setAttribute("aria-label", `Текст промпта: ${item.title || id}`);
     input.spellcheck = false;
-    node.append(input);
+    const stats = element("small", "muted");
+    const updateStats = () => { stats.textContent = `${input.value.length.toLocaleString("ru")} симв.`; };
+    updateStats();
+    const label = element("div", "prompt-label");
+    label.append(element("strong", "", input.readOnly ? "Только чтение" : "Текст инструкции"), stats);
+    node.append(label, input);
     const comparison = element("details", "baseline");
     comparison.append(element("summary", "", "Сравнить с базовым шаблоном"));
     const diff = element("div", "diff technical");
-    diffPreview(diff, item.baseline, input.value);
     comparison.append(diff);
+    comparison.addEventListener("toggle", () => { if (comparison.open) diffPreview(diff, item.baseline, input.value); });
     node.append(comparison);
     if (item.editable === false) {
       node.append(element("p", "readonly", item.note || "Этот шаблон не используется текущими обработчиками."));
       if (item.current_prompt) {
         const link = element("a", "current-prompt-link", "Открыть действующую инструкцию");
         const url = new URL(location.href);
+        url.searchParams.delete("prompt_kind");
         url.searchParams.set("prompt", item.current_prompt);
         url.hash = "prompts";
         link.href = url.href;
@@ -640,6 +652,8 @@
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           const search = byId("prompt-search");
+          byId("prompt-kind").value = "";
+          byId("prompt-kind").dispatchEvent(new Event("change"));
           search.value = item.current_prompt;
           search.dispatchEvent(new Event("input", { bubbles: true }));
           const current = [...byId("prompt-list").children].find(card => card.dataset.id === item.current_prompt);
@@ -652,10 +666,10 @@
     }
     const status = feedback(node);
     input.addEventListener("input", () => {
+      updateStats();
       markDraft("prompt", id, input.value, node, status);
       if (comparison.open) diffPreview(diff, item.baseline, input.value);
     });
-    comparison.addEventListener("toggle", () => { if (comparison.open) diffPreview(diff, item.baseline, input.value); });
     const actions = actionRow(node);
     actions.append(mutationButton("Сбросить к базовому", "quiet", () => save("prompt", id, status, true)));
     actions.append(mutationButton("Сохранить промпт", "save", () => save("prompt", id, status, false)));
@@ -739,7 +753,7 @@
       node.append(bindings);
       return node;
     }));
-    filterCards("command");
+    filterCommands();
   }
 
   function renderCatalog(item) {
@@ -988,7 +1002,10 @@
       message(status, "Каталог Pollinations недоступен. Сохранённые ID показаны в форме, лимит и тайм-аут можно изменить.", true);
     } finally {
       button.disabled = false;
-      if (drafts.getSnapshot()?.pollinations_images) render();
+      if (drafts.getSnapshot()?.pollinations_images) {
+        if (active === "images") render();
+        else rendered.delete("images");
+      }
     }
   }
 
@@ -1507,6 +1524,158 @@
     holder.replaceChildren(node);
   }
 
+  const collator = new Intl.Collator("ru", { numeric: true });
+  const byTitle = (a, b) => collator.compare(a.title || a.id, b.title || b.id);
+  const selected = { process: "", prompt: "" };
+  const routesPerPage = 6;
+  const rendered = new Set();
+  let active = "processes";
+
+  function openEditor(target) {
+    target.tabIndex = -1;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"start"});
+  }
+
+  function renderProcesses(data, processes) {
+    renderBaseProvider(data.base_provider);
+    renderBudget("research", data.budgets?.research, "Бюджет агентного исследования",
+      "Время, токены, страницы и итерации делят все резервные модели. Настройки применяются к следующему исследованию. 0 страниц запрещает чтение страниц.");
+    renderLiveRoutes(data, processes);
+    const shortcuts = byId("route-shortcuts");
+    shortcuts.replaceChildren();
+    for (const [target, label, value] of [
+      ["base-provider", "Базовый провайдер", data.base_provider?.provider],
+      ["live-route-profile", "Быстрые ответы", data.live_routes?.provider],
+      ["budget-research", "Бюджет исследования", data.budgets?.research && "Лимиты"],
+    ]) {
+      if (!value) continue;
+      const button = action(label, "route-jump", () => openEditor(byId(target)));
+      button.append(element("strong", "", {gemini:"Gemini", openai:"OpenAI", baseline:"Исходные маршруты", openrouter:"OpenRouter", opencode:"Opencode Go", freetheai:"FreeTheAI"}[value] || value));
+      shortcuts.append(button);
+    }
+    const group = byId("process-group");
+    const previous = group.value;
+    const names = [...new Set(processes.map(item => item.group).filter(Boolean))].sort();
+    group.replaceChildren(new Option("Все группы", ""), new Option("Черновики", "draft"), ...names.map(name => new Option(name, name)));
+    group.value = previous;
+    const groups = ["Общение", "Поиск", "Изображения", "Аудио", "Документы", "Игры", "Астрология", "Память"];
+    const priority = id => id === "chat" ? 0 : id === "inline" ? 1 : 2;
+    const groupOrder = item => groups.includes(item.group) ? groups.indexOf(item.group) : groups.length;
+    processes.sort((a, b) => groupOrder(a) - groupOrder(b) || priority(a.id) - priority(b.id) || byTitle(a, b));
+    buildIndex("process", processes);
+  }
+
+  function buildIndex(section, items) {
+    const isPrompt = section === "prompt";
+    const index = byId(section + "-index");
+    const picker = byId(section + "-picker");
+    const list = byId(section + "-list");
+    const search = byId(section + "-search");
+    const filter = byId(isPrompt ? "prompt-kind" : "process-group");
+    const rows = items.map(item => {
+      const button = action("", "index-entry", () => choose(item.id, true));
+      const title = item.title || item.id;
+      button.dataset.id = item.id;
+      button.append(element("strong", "", title), element("span", "", isPrompt ? item.id : item.models?.[0] || item.id));
+      button.classList.toggle("dirty", !!drafts.getDraft(section, item.id));
+      return {item, button, option:new Option(title, item.id),
+        identity:[item.id, item.title, ...(item.models || [])].join(" ").toLocaleLowerCase("ru")};
+    });
+    index.replaceChildren(...rows.map(row => row.button));
+    let matches = [];
+    const choose = (id, focus) => {
+      const current = matches.find(row => row.item.id === id) || matches[0];
+      index.querySelector("[aria-current]")?.removeAttribute("aria-current");
+      selected[section] = current?.item.id || "";
+      picker.value = selected[section];
+      picker.disabled = !current;
+      if (!current) {
+        list.replaceChildren(element("p", "notice", "Ничего не найдено. Измените запрос или фильтр."));
+        return;
+      }
+      current.button.setAttribute("aria-current", "true");
+      const existing = focus && [...list.children].find(card => card.dataset.id === id);
+      if (!existing && isPrompt) {
+        list.replaceChildren(renderPrompt(current.item));
+      } else if (!existing) {
+        const offset = Math.floor(matches.indexOf(current) / routesPerPage) * routesPerPage;
+        const page = matches.slice(offset, offset + routesPerPage);
+        list.replaceChildren(...page.map(row => renderProcess(row.item)));
+        if (matches.length > page.length) {
+          const nav = element("div", "page-actions");
+          const previous = action("Назад", "secondary", () => choose(matches[offset - routesPerPage].item.id, true));
+          const next = action("Далее", "secondary", () => choose(matches[offset + routesPerPage].item.id, true));
+          previous.disabled = offset === 0;
+          next.disabled = offset + routesPerPage >= matches.length;
+          nav.append(previous, element("span", "muted", `${offset + 1}–${offset + page.length} из ${matches.length}`), next);
+          list.append(nav);
+        }
+      }
+      if (focus) {
+        const target = existing || [...list.children].find(card => card.dataset.id === id);
+        if (target) openEditor(target);
+      }
+      if (current.button.offsetTop < index.scrollTop || current.button.offsetTop + current.button.offsetHeight > index.scrollTop + index.clientHeight) {
+        index.scrollTop = current.button.offsetTop;
+      }
+    };
+    const update = event => {
+      const query = search.value.trim().toLocaleLowerCase("ru");
+      const mode = filter.value;
+      matches = rows.filter(({item, button, identity}) => {
+        const draft = drafts.getDraft(section, item.id);
+        const value = isPrompt ? draft?.value ?? item.text : draft?.value.models.join(" ");
+        let fits = !mode || item.group === mode;
+        if (mode === "draft") fits = !!draft;
+        if (mode === "changed") fits = item.text !== item.baseline;
+        if (mode === "readonly") fits = item.editable === false;
+        button.hidden = !fits || !(identity.includes(query) || value?.toLocaleLowerCase("ru").includes(query));
+        return !button.hidden;
+      });
+      byId(section + "-visible").textContent = `${matches.length} из ${rows.length}`;
+      picker.replaceChildren(...matches.map(row => row.option));
+      choose(matches.find(row => row.item.id === query)?.item.id || selected[section]);
+      if (event?.isTrusted && list.getBoundingClientRect().top < byId("page-title").getBoundingClientRect().bottom) {
+        list.scrollIntoView({block:"start"});
+      }
+    };
+    picker.onchange = () => choose(picker.value, true);
+    search.oninput = update;
+    filter.onchange = update;
+    update();
+  }
+
+  function renderSection(section) {
+    const data = drafts.getSnapshot();
+    if (!data || rendered.has(section)) return;
+    if (section === "processes") {
+      renderProcesses(data, data.processes.filter(item => !data.pollinations_images || item.id !== "image.pollinations"));
+    } else if (section === "prompts") {
+      buildIndex("prompt", [...data.prompts].sort((a, b) => Number(a.editable === false) - Number(b.editable === false) || byTitle(a, b)));
+    } else if (section === "audio") {
+      byId("audio-list").replaceChildren(...(data.audio || []).map(renderAudio));
+    } else if (section === "images") {
+      renderBudget("gemini-image", data.budgets?.["gemini-image"], "Лимиты Gemini Images",
+        "0 запросов на ключ или отправок на модель приостанавливает генерацию. 0 операций на пользователя снимает пользовательский лимит. Квоты действуют со следующего запроса.");
+      renderPollinationsImages(data.pollinations_images, data.processes.find(item => item.id === "image.pollinations"));
+    } else if (section === "queues") {
+      renderBudget("heavy-callbacks", data.budgets?.["heavy-callbacks"], "Тяжёлые callback",
+        "Предел действует на экземпляр при следующем допуске. Уже начатые callback продолжают работу.");
+    } else if (section === "catalogs") {
+      byId("catalog-list").replaceChildren(...data.catalogs.map(renderCatalog));
+    } else if (section === "limits") {
+      const holder = byId("limit-list");
+      const limits = data.limits;
+      holder.replaceChildren(addCustom("limit", holder, limits, "model", renderLimit), ...limits.map(renderLimit));
+      for (const id of new Set([...drafts.entries("limit"), ...drafts.entries("rpm")].map(([id]) => id))) {
+        if (!limits.some(item => String(item.model) === id)) holder.append(renderLimit({model:id, limit:null, source:"Новый"}));
+      }
+    } else if (section === "history") renderHistory(data.history);
+    else if (section === "commands") renderCommands();
+    rendered.add(section);
+  }
+
   function render() {
     const focused = document.activeElement;
     const focusedCard = focused?.closest("article[data-id]");
@@ -1515,56 +1684,13 @@
     const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
     const data = drafts.getSnapshot();
     byId("revision").textContent = `Ревизия ${data.revision}`;
-    const processes = (data.processes || []).filter(item => !data.pollinations_images || item.id !== "image.pollinations");
-    renderBaseProvider(data.base_provider);
-    renderBudget("research", data.budgets?.research, "Бюджет агентного исследования",
-      "Время, токены, страницы и итерации делят все резервные модели. Настройки применяются к следующему исследованию. 0 страниц запрещает чтение страниц.");
-    renderBudget("gemini-image", data.budgets?.["gemini-image"], "Лимиты Gemini Images",
-      "0 запросов на ключ или отправок на модель приостанавливает генерацию. 0 операций на пользователя снимает пользовательский лимит. Квоты действуют со следующего запроса.");
-    renderBudget("heavy-callbacks", data.budgets?.["heavy-callbacks"], "Тяжёлые callback",
-      "Предел действует на экземпляр при следующем допуске. Уже начатые callback продолжают работу.");
-    renderLiveRoutes(data, processes);
-    const prompts = Array.isArray(data.prompts) ? data.prompts : [];
-    const catalogs = Array.isArray(data.catalogs) ? data.catalogs : [];
-    const limits = Array.isArray(data.limits) ? data.limits : [];
-    byId("process-count").textContent = String(processes.length);
-    byId("prompt-count").textContent = String(prompts.length);
-    const groups = ["Общение", "Поиск", "Изображения", "Аудио", "Документы", "Игры", "Астрология", "Память"];
-    const collator = new Intl.Collator("ru", { numeric: true });
-    const priority = id => id === "chat" ? 0 : id === "inline" ? 1 : 2;
-    const groupOrder = item => groups.includes(item.group) ? groups.indexOf(item.group) : groups.length;
-    const orderedProcesses = [...processes].sort((left, right) => groupOrder(left) - groupOrder(right) ||
-      priority(left.id) - priority(right.id) || collator.compare(left.title || left.id, right.title || right.id));
-    byId("process-list").replaceChildren(...orderedProcesses.map(renderProcess));
-    const group = byId("process-group");
-    const selectedGroup = group.value;
-    group.replaceChildren(element("option", "", "Все группы"));
-    group.firstElementChild.value = "";
-    [...new Set(processes.map(item => item.group).filter(Boolean))].sort().forEach(name => {
-      const option = element("option", "", name);
-      option.value = name;
-      group.append(option);
-    });
-    group.value = selectedGroup;
-    const orderedPrompts = [...prompts].sort((left, right) => Number(left.editable === false) - Number(right.editable === false) ||
-      collator.compare(left.title || left.id, right.title || right.id));
-    byId("prompt-list").replaceChildren(...orderedPrompts.map(renderPrompt));
-    byId("audio-list").replaceChildren(...(data.audio || []).map(renderAudio));
-    byId("audio-count").textContent = String((data.audio || []).length);
-    renderPollinationsImages(data.pollinations_images, data.processes.find(item => item.id === "image.pollinations"));
-    const catalogHolder = byId("catalog-list");
-    catalogHolder.replaceChildren(...catalogs.map(renderCatalog));
-    const limitHolder = byId("limit-list");
-    limitHolder.replaceChildren(addCustom("limit", limitHolder, limits, "model", renderLimit),
-      ...limits.map(renderLimit));
-    [...new Set([...drafts.entries("limit"), ...drafts.entries("rpm")].map(([id]) => id))].forEach((id) => {
-      if (!limits.some((item) => String(item.model) === id)) limitHolder.append(renderLimit({ model: id, limit: null, source: "Новый" }));
-    });
-    renderHistory(Array.isArray(data.history) ? data.history : []);
-    renderCommands();
+    byId("process-count").textContent = data.processes.filter(item => !data.pollinations_images || item.id !== "image.pollinations").length;
+    byId("prompt-count").textContent = data.prompts.length;
+    byId("audio-count").textContent = data.audio?.length || 0;
+    byId("command-count").textContent = commandsSnapshot.available ? commandsSnapshot.commands.length : "—";
+    rendered.clear();
+    renderSection(active);
     document.dispatchEvent(new CustomEvent("controls:snapshot", { detail: data }));
-    filterCards("process");
-    filterCards("prompt");
     if (focusedCard && focusIndex >= 0) {
       const replacement = [...document.querySelectorAll("article[data-id]")].find(node =>
         node.dataset.id === focusedCard.dataset.id && node.dataset.section === focusedCard.dataset.section);
@@ -1577,27 +1703,27 @@
     }
   }
 
-  function filterCards(section) {
-    const query = byId(`${section}-search`).value.trim().toLocaleLowerCase("ru");
-    const group = section === "process" ? byId("process-group").value : "";
-    const kind = section === "command" ? byId("command-kind").value : "";
-    const cards = [...byId(`${section}-list`).children];
+  function filterCommands() {
+    const query = byId("command-search").value.trim().toLocaleLowerCase("ru");
+    const kind = byId("command-kind").value;
+    const cards = [...byId("command-list").children];
     let visible = 0;
-    cards.forEach(node => {
-      node.hidden = (group && node.dataset.group !== group) || (kind && node.dataset.kind !== kind) || !(node.dataset.search || "").includes(query);
-      if (!node.hidden) visible += 1;
-    });
-    byId(`${section}-visible`).textContent = `Показано ${visible} из ${cards.length}`;
+    for (const node of cards) {
+      node.hidden = (kind && node.dataset.kind !== kind) || !node.dataset.search.includes(query);
+      if (!node.hidden) visible++;
+    }
+    byId("command-visible").textContent = `Показано ${visible} из ${cards.length}`;
   }
 
-  ["process", "prompt", "command"].forEach(section => byId(`${section}-search`).addEventListener("input", () => filterCards(section)));
-  byId("process-group").addEventListener("change", () => filterCards("process"));
-  byId("command-kind").addEventListener("change", () => filterCards("command"));
+  byId("command-search").addEventListener("input", filterCommands);
+  byId("command-kind").addEventListener("change", filterCommands);
 
   byId("refresh").addEventListener("click", load);
   byId("pollinations-catalog-refresh").addEventListener("click", loadPollinationsCatalog);
   document.addEventListener("controls:sectionchange", event => {
-    if (event.detail === "images" && !pollinationsCatalogLoaded) loadPollinationsCatalog();
+    active = event.detail;
+    renderSection(active);
+    if (active === "images" && !pollinationsCatalogLoaded) loadPollinationsCatalog();
   });
   document.addEventListener("controls:request-snapshot", () => {
     const data = drafts.getSnapshot();

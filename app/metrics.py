@@ -273,7 +273,8 @@ class MetricsCollector:
             }
             for name, start in starts.items()
         }
-        traffic = {"timezone": "Europe/Kyiv", "periods": periods}
+        days: list[dict[str, Any]] = []
+        traffic = {"timezone": "Europe/Kyiv", "periods": periods, "days": days}
         if not db.db_manager.is_connected:
             return traffic
         try:
@@ -305,27 +306,49 @@ class MetricsCollector:
                     return traffic
                 coverage_start = rows[0]["coverage_start"].astimezone(tz)
                 self._drain_events()
+                totals: dict[str, tuple[int, int]] = {}
+                invalid_days: set[str] = set()
+                for row in sorted(rows, key=lambda item: item["metric_date"]):
+                    day = row["metric_date"].isoformat()
+                    try:
+                        saved_users = int(row["user_requests"])
+                        saved_attempts = int(row["api_attempts"])
+                        own_saved = int(row.get("own_api_attempts", 0))
+                    except ValueError, TypeError, OverflowError, KeyError:
+                        invalid_days.add(day)
+                        days.append(
+                            {"date": day, "user_requests": None, "api_attempts": None, "coverage": "unavailable"}
+                        )
+                        continue
+                    users = saved_users + sum(
+                        entry["request_count"] for entry in self._user_daily.get(day, {}).values()
+                    )
+                    attempts = saved_attempts + max(0, self._api_daily.get(day, 0) - own_saved)
+                    totals[day] = users, attempts
+                    midnight = datetime.combine(row["metric_date"], datetime.min.time(), tzinfo=tz)
+                    coverage = "complete"
+                    if row["metric_date"] < coverage_start.date():
+                        coverage = "unavailable"
+                    elif coverage_start > midnight:
+                        coverage = "partial"
+                    days.append(
+                        {
+                            "date": day,
+                            "user_requests": users,
+                            "api_attempts": None if coverage == "unavailable" else attempts,
+                            "coverage": coverage,
+                        }
+                    )
                 for name, start in starts.items():
                     first_day, last_day = start.date().isoformat(), current.date().isoformat()
-                    user_pending = sum(
-                        data["request_count"]
-                        for day, users in self._user_daily.items()
-                        if first_day <= day <= last_day
-                        for data in users.values()
-                    )
-                    selected = [row for row in rows if start.date() <= row["metric_date"] <= current.date()]
-                    own_saved = {
-                        row["metric_date"].isoformat(): int(row.get("own_api_attempts", 0)) for row in selected
-                    }
-                    api_pending = sum(
-                        max(0, count - own_saved.get(day, 0))
-                        for day, count in self._api_daily.items()
-                        if first_day <= day <= last_day
-                    )
+                    if any(first_day <= day <= last_day for day in invalid_days):
+                        periods[name]["reason"] = "Invalid daily traffic counts."
+                        continue
+                    selected = [counts for day, counts in totals.items() if first_day <= day <= last_day]
                     complete = coverage_start <= start
                     periods[name].update(
-                        user_requests=sum(int(row["user_requests"]) for row in selected) + user_pending,
-                        api_attempts=sum(int(row["api_attempts"]) for row in selected) + api_pending,
+                        user_requests=sum(users for users, _ in selected),
+                        api_attempts=sum(attempts for _, attempts in selected),
                         available=True,
                         complete=complete,
                         coverage="complete" if complete else "partial",

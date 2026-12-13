@@ -38,7 +38,12 @@ process.stdin.on('end', async () => {
       },
       overview: { system: { cpu_percent: 22, memory_percent: 33, disk_percent: 44 },
         services: { database: 'connected', redis: 'connected', bot: 'running' },
-        metrics: { total_requests: 12000, traffic: { timezone: 'Europe/Kyiv', periods: {
+        metrics: { total_requests: 12000, traffic: { timezone: 'Europe/Kyiv',
+          days: [2, 3, 5, 1, 6, 3, 4].map((value, i) => ({
+            date: '2026-10-' + (17+i), user_requests: value,
+            api_attempts: [null, null, null, null, null, 50, 11][i],
+            coverage: i < 5 ? 'unavailable' : i === 5 ? 'partial' : 'complete',
+          })), periods: {
           today: { start: '2026-10-23T00:00:00+03:00', end: '2026-10-23T14:30:00+03:00', user_requests: 4, api_attempts: 11, available: true },
           last_7_days: { start: '2026-10-17T00:00:00+03:00', end: '2026-10-23T14:30:00+03:00', user_requests: 24, api_attempts: 61, available: true,
             complete: false, coverage: 'partial', observed_start: '2026-10-22T10:15:00+03:00', reason: 'API recording started during this period <img src=x onerror=alert(1)>' },
@@ -113,6 +118,17 @@ process.stdin.on('end', async () => {
       ] };
       await page.goto('http://gemaibot.test/');
       await page.locator('#live-status').filter({ hasText: 'LIVE' }).waitFor();
+      await page.keyboard.press('Control+k');
+      const finder = page.getByLabel('Найти раздел');
+      assert.equal(await finder.evaluate(el => el === document.activeElement), true);
+      await finder.fill('trivia');
+      assert.equal(await page.locator('#console-menu nav a:visible').first().getAttribute('href'), '/admin_daily#trivia');
+      await finder.fill('ошибки');
+      await finder.press('Enter');
+      await page.locator('#panel-errors').waitFor();
+      await page.getByLabel('Поиск ошибок').fill('previous');
+      assert.equal(await page.locator('.error-row').count(), 1);
+      await page.getByLabel('Поиск ошибок').fill('');
       const errorTimes = page.locator('#error-log .error-ts');
       assert.match(await errorTimes.nth(0).textContent(), /14\.11\.2026.*21:36:11/s);
       assert.match(await errorTimes.nth(1).textContent(), /13\.11\.2026.*21:36:11/s);
@@ -122,10 +138,28 @@ process.stdin.on('end', async () => {
       await page.screenshot({ path: path.join(data.screenshots, 'dashboard-errors-desktop.png'), fullPage: true });
       await page.setViewportSize({ width: 390, height: 844 });
       await page.screenshot({ path: path.join(data.screenshots, 'dashboard-errors-mobile.png'), fullPage: true });
+      await page.locator('#console-open').click();
+      await page.locator('#console-filter').fill('промпты');
+      assert.equal(await page.locator('#console-menu nav a:visible').first().getAttribute('href'), '/controls#prompts');
+      await page.keyboard.press('Escape');
+      if (await page.locator('#console-menu').isVisible()) await page.keyboard.press('Escape');
+      await page.locator('#console-menu').waitFor({ state: 'hidden' });
       await page.setViewportSize({ width: 1366, height: 900 });
       await page.locator('#tab-overview').click();
-      assert.match(await page.locator('[data-source="queue"]').textContent(), /stale/);
-      assert.match(await page.locator('[data-source="metrics"]').textContent(), /current/);
+      assert.equal(await page.locator('#plot-bars button').count(), 7);
+      await page.locator('#plot-bars button').last().focus();
+      await page.keyboard.press('ArrowLeft');
+      assert.match(await page.locator('#plot-value').innerText(), /22 окт.*50.*частично/);
+      await page.keyboard.press('Home');
+      assert.match(await page.locator('#plot-value').innerText(), /API нет данных/);
+      await page.keyboard.press('End');
+      await page.screenshot({path: path.join(data.screenshots, 'overview.png')});
+      await page.setViewportSize({width:320, height:800});
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({path: path.join(data.screenshots, 'overview-mobile.png'), fullPage:true});
+      await page.setViewportSize({width:1366, height:900});
+      assert.match(await page.locator('[data-source="queue"]').textContent(), /устарел/);
+      assert.match(await page.locator('[data-source="metrics"]').textContent(), /актуален/);
       for (const state of ['starting', 'ready', 'draining', 'stopped', 'failed']) {
         snapshot.overview.lifecycle = { state, ready: state === 'ready' };
         await page.evaluate(() => refreshAll());
@@ -143,18 +177,18 @@ process.stdin.on('end', async () => {
         memory_source: currentMemory, redis_source: staleRedis };
       await page.evaluate(() => refreshAll());
       assert.equal(await page.locator('#req-count').textContent(), '4', 'Last-good traffic stays visible while marked stale');
-      assert.match(await page.locator('#traffic-note').textContent(), /stale.*traffic/i);
-      assert.match(await page.locator('#cache-source-status').textContent(), /memory: current.*redis: stale/i);
+      assert.match(await page.locator('#traffic-note').textContent(), /данные устарели/i);
+      assert.match(await page.locator('#cache-source-status').textContent(), /память — актуален.*redis — устарел/i);
       snapshot.sources.traffic = { ...staleTraffic, available: false, observed_at: Date.now() / 1000 - 61 };
       snapshot.sources.redis_cache = { ...staleRedis, available: false, observed_at: Date.now() / 1000 - 61 };
       snapshot.infrastructure.cache = { ...snapshot.infrastructure.cache, redis_available: false, redis_keys: null,
         redis_source: snapshot.sources.redis_cache };
       await page.evaluate(() => refreshAll());
-      assert.equal(await page.locator('#req-count').textContent(), 'Unavailable', 'Unavailable traffic must not show cached counts as current');
+      assert.equal(await page.locator('#req-count').textContent(), 'Нет данных', 'Unavailable traffic must not show cached counts as current');
       assert.equal(await page.locator('#c-mem-hits').textContent(), '12', 'Healthy memory survives the Redis source outage');
-      assert.equal(await page.locator('#c-mem-items').textContent(), 'Unavailable');
-      assert.match(await page.locator('[data-source="redis_cache"]').textContent(), /unavailable/);
-      assert.match(await page.locator('#cache-source-status').textContent(), /memory: current.*redis: unavailable/i);
+      assert.equal(await page.locator('#c-mem-items').textContent(), 'Нет данных');
+      assert.match(await page.locator('[data-source="redis_cache"]').textContent(), /недоступен/);
+      assert.match(await page.locator('#cache-source-status').textContent(), /память — актуален.*redis — недоступен/i);
       snapshot.sources.traffic = { ...staleTraffic, stale: false, available: true, observed_at: Date.now() / 1000 };
       snapshot.sources.redis_cache = { ...staleRedis, stale: false, available: true, observed_at: Date.now() / 1000 };
       snapshot.infrastructure.cache = { ...snapshot.infrastructure.cache, redis_available: true, redis_keys: 9,
@@ -176,17 +210,17 @@ process.stdin.on('end', async () => {
       assert.equal(dashboardReads, beforeHidden + 1, 'Visibility burst shares one HTTP refresh');
       assert.equal(await page.locator('#req-count').textContent(), '4', 'User requests come only from the selected calendar period');
       assert.equal(await page.locator('#api-attempt-count').textContent(), '11');
-      assert.match(await page.locator('#traffic-range').textContent(), /23 Oct 2026.*Kyiv/);
-      await page.getByLabel('Traffic period').selectOption('last_7_days');
+      assert.match(await page.locator('#traffic-range').textContent(), /23 окт.*2026.*Киев/);
+      await page.getByLabel('Период нагрузки').selectOption('last_7_days');
       assert.equal(await page.locator('#req-count').textContent(), '24');
       assert.equal(await page.locator('#api-attempt-count').textContent(), '61');
-      assert.match(await page.locator('#traffic-range').textContent(), /17 Oct 2026/);
-      assert.match(await page.locator('#traffic-note').textContent(), /Partial API coverage.*22 Oct 2026.*10:15.*Kyiv/);
+      assert.match(await page.locator('#traffic-range').textContent(), /17 окт.*2026/);
+      assert.match(await page.locator('#traffic-note').textContent(), /Неполный учёт API.*22 окт.*2026.*10:15.*Киеву/);
       assert.equal(await page.locator('#traffic-note img').count(), 0);
-      await page.getByLabel('Traffic period').selectOption('last_30_days');
+      await page.getByLabel('Период нагрузки').selectOption('last_30_days');
       assert.equal(await page.locator('#req-count').textContent(), '104');
       assert.equal(await page.locator('#api-attempt-count').textContent(), '311');
-      await page.getByLabel('Traffic period').selectOption('last_7_days');
+      await page.getByLabel('Период нагрузки').selectOption('last_7_days');
       assert.equal(await page.locator('#db-pool').textContent(), '5');
       const cpuSamplesBeforeFailure = await page.evaluate(() => cpuHistory.length);
       snapshot.infrastructure.database = { available: false };
@@ -195,8 +229,8 @@ process.stdin.on('end', async () => {
       snapshot.overview.services.database = 'unknown';
       snapshot.sources.queue = { available: false, stale: true, observed_at: Date.now() / 1000 - 61, scope: 'process' };
       await page.evaluate(() => refreshAll());
-      assert.match(await page.locator('[data-source="queue"]').textContent(), /unavailable/);
-      assert.match(await page.locator('[data-source="metrics"]').textContent(), /current/);
+      assert.match(await page.locator('[data-source="queue"]').textContent(), /недоступен/);
+      assert.match(await page.locator('[data-source="metrics"]').textContent(), /актуален/);
       assert.equal(await page.locator('#db-pool').textContent(), '—', 'Lost source must clear earlier pool values');
       assert.equal(await page.locator('#c-redis-hits').textContent(), '—', 'Lost cache source must clear earlier capacity');
       assert.equal(await page.evaluate(() => cpuHistory.length), cpuSamplesBeforeFailure, 'Missing CPU readings must never become zero samples');
@@ -216,38 +250,38 @@ process.stdin.on('end', async () => {
       assert.equal(await groups.count(), 3, 'Each exact model ID has one group');
       assert.equal(await page.locator('#gemini-models details[open]').count(), 0, 'Models start collapsed');
       const fixture = page.locator('#gemini-models details[data-model="gemini-fixture"]');
-      assert.match(await fixture.locator('summary').innerText(), /2 keys/);
+      assert.match(await fixture.locator('summary').innerText(), /Ключей 2/);
       assert.match(await fixture.locator('summary').innerText(), /155/);
       await fixture.locator('summary').focus();
       await page.keyboard.press('Enter');
       assert.equal(await fixture.getAttribute('open'), '');
       const limited = fixture.locator('tr').filter({ hasText: 'two***' });
       assert.match(await limited.innerText(), /80/);
-      assert.doesNotMatch(await limited.innerText(), /Available|Exhausted/);
-      assert.match(await limited.innerText(), /Blocked|threshold/i);
+      assert.doesNotMatch(await limited.innerText(), /RPD допускает|исчерпан/);
+      assert.match(await limited.innerText(), /Достигнут локальный порог/i);
       const unlimited = page.locator('#gemini-models details[data-model="gemini-unlimited"]');
       await unlimited.locator('summary').click();
-      assert.match(await unlimited.innerText(), /No local limit/i);
+      assert.match(await unlimited.innerText(), /Без локального лимита/i);
       assert.equal(await page.locator('#gemini-models img').count(), 0);
-      await page.getByLabel('Search models or masked keys').fill('two***');
+      await page.getByLabel('Поиск по модели или маске ключа').fill('two***');
       assert.equal(await page.locator('#gemini-models details:visible').count(), 1);
-      assert.match(await fixture.locator('summary').innerText(), /2 keys/, 'Search retains complete model totals');
+      assert.match(await fixture.locator('summary').innerText(), /Ключей 2/, 'Search retains complete model totals');
       assert.equal(await fixture.locator('tbody tr:visible').count(), 1, 'Masked key search isolates matching key rows');
-      await page.getByLabel('Sort models').selectOption('used');
+      await page.getByLabel('Сортировка моделей').selectOption('used');
       await page.evaluate(() => refreshAll());
-      assert.equal(await page.getByLabel('Search models or masked keys').inputValue(), 'two***');
-      assert.equal(await page.getByLabel('Sort models').inputValue(), 'used');
+      assert.equal(await page.getByLabel('Поиск по модели или маске ключа').inputValue(), 'two***');
+      assert.equal(await page.getByLabel('Сортировка моделей').inputValue(), 'used');
       assert.equal(await fixture.getAttribute('open'), '');
-      await page.getByLabel('Search models or masked keys').fill('no-match');
-      assert.match(await page.locator('#keys-empty').innerText(), /No models or masked keys match/i);
-      await page.getByLabel('Search models or masked keys').fill('');
+      await page.getByLabel('Поиск по модели или маске ключа').fill('no-match');
+      assert.match(await page.locator('#keys-empty').innerText(), /Модели и ключи не найдены/i);
+      await page.getByLabel('Поиск по модели или маске ключа').fill('');
       assert.equal(await unlimited.getAttribute('open'), '', 'Filtered-out groups retain expansion state');
       assert.equal(await groups.first().getAttribute('data-model'), 'gemini-fixture', 'Usage sort is descending');
-      await page.getByLabel('Sort models').selectOption('pressure');
+      await page.getByLabel('Сортировка моделей').selectOption('pressure');
       assert.equal(await groups.first().getAttribute('data-model'), '<img src=x onerror=alert(1)>', 'Pressure uses per-key admission limits');
-      await page.getByRole('button', { name: 'Collapse all models' }).click();
+      await page.getByRole('button', { name: 'Свернуть все модели' }).click();
       assert.equal(await page.locator('#gemini-models details[open]').count(), 0);
-      await page.getByRole('button', { name: 'Expand all models' }).click();
+      await page.getByRole('button', { name: 'Раскрыть все модели' }).click();
       assert.equal(await page.locator('#gemini-models details[open]').count(), 3);
       usage.rows.push(
         { model_name: 'gemini-fixture-preview', api_key_preview: 'preview***', request_count: 7, daily_limit: null, admission_limit: null, is_available: true },
@@ -258,56 +292,56 @@ process.stdin.on('end', async () => {
       const unknown = page.locator('#gemini-models details[data-model="gemini-unknown"]');
       assert.equal(await unknown.getAttribute('open'), null, 'New models remain collapsed during refresh');
       await unknown.locator('summary').click();
-      assert.match(await unknown.locator('summary').innerText(), /Usage unknown/, 'Missing usage never presents a zero total');
-      assert.match(await unknown.innerText(), /Unknown/);
+      assert.match(await unknown.locator('summary').innerText(), /Расход неизвестен/, 'Missing usage never presents a zero total');
+      assert.match(await unknown.innerText(), /Неизвестно/);
       assert.equal(await unknown.locator('tbody td').nth(1).textContent(), '—', 'Invalid usage never becomes zero or markup');
       assert.equal(await page.locator('#gemini-models img').count(), 0);
       snapshot.overview.metrics.traffic.periods.last_7_days.available = false;
       await page.evaluate(() => refreshAll());
-      assert.equal(await page.locator('#req-count').textContent(), 'Unavailable');
-      assert.equal(await page.locator('#api-attempt-count').textContent(), 'Unavailable');
+      assert.equal(await page.locator('#req-count').textContent(), 'Нет данных');
+      assert.equal(await page.locator('#api-attempt-count').textContent(), 'Нет данных');
       snapshot.overview.metrics.traffic.periods.last_7_days.available = true;
       snapshot.overview.metrics.traffic.periods.today.user_requests = 0;
       snapshot.overview.metrics.traffic.periods.today.api_attempts = 0;
       await page.evaluate(() => refreshAll());
       await page.locator('#tab-overview').click();
-      await page.getByLabel('Traffic period').selectOption('today');
+      await page.getByLabel('Период нагрузки').selectOption('today');
       assert.equal(await page.locator('#req-count').textContent(), '0', 'Measured zero is distinct from unavailable');
-      await page.getByLabel('Traffic period').selectOption('last_7_days');
+      await page.getByLabel('Период нагрузки').selectOption('last_7_days');
       await page.locator('#tab-providers').click();
       const tavilyRow = name => page.locator('#tavily-tbody tr').filter({
         has: page.getByRole('cell', { name: `${name}***`, exact: true }),
       });
-      assert.match(await tavilyRow('zero-threshold').innerText(), /Blocked at local threshold/i);
-      assert.doesNotMatch(await tavilyRow('zero-threshold').innerText(), /Near Limit|Available|Exhausted/i);
-      assert.match(await tavilyRow('normal').innerText(), /Local credits admit/i);
-      assert.match(await tavilyRow('threshold').innerText(), /Blocked at local threshold/i);
-      assert.match(await tavilyRow('exhausted').innerText(), /Exhausted/i);
-      assert.match(await tavilyRow('unknown').innerText(), /Unknown/i);
+      assert.match(await tavilyRow('zero-threshold').innerText(), /Достигнут локальный порог/i);
+      assert.doesNotMatch(await tavilyRow('zero-threshold').innerText(), /Близко к лимиту|Кредиты допускают|исчерпаны/i);
+      assert.match(await tavilyRow('normal').innerText(), /Кредиты допускают/i);
+      assert.match(await tavilyRow('threshold').innerText(), /Достигнут локальный порог/i);
+      assert.match(await tavilyRow('exhausted').innerText(), /Кредиты исчерпаны/i);
+      assert.match(await tavilyRow('unknown').innerText(), /Неизвестно/i);
       for (const name of ['missing', 'invalid']) {
         const row = tavilyRow(name);
-        assert.match(await row.innerText(), /Unknown/i);
+        assert.match(await row.innerText(), /Неизвестно/i);
         assert.equal(await row.locator('td').nth(1).innerText(), '—');
         assert.equal(await row.locator('td').nth(2).innerText(), '—');
         assert.equal(await row.locator('td').nth(3).innerText(), '—');
         assert.equal(await row.locator('img').count(), 0);
       }
       await page.locator('#tab-errors').click();
-      assert.doesNotMatch(await page.locator('#error-log').innerText(), /all systems normal/i);
+      assert.doesNotMatch(await page.locator('#error-log').innerText(), /не зарегистрировал недавних ошибок/i);
       failDashboard = true;
       await page.evaluate(() => refreshAll());
-      assert.equal(await page.locator('#live-status').textContent(), 'STALE');
+      assert.equal(await page.locator('#live-status').textContent(), 'Устарело');
       failDashboard = false;
       snapshot.providers.gemini = { available: false, rows: [] };
       delete snapshot.overview.metrics.traffic;
       await page.evaluate(() => refreshAll());
-      assert.equal(await page.locator('#req-count').textContent(), 'Unavailable', 'Missing traffic never falls back to legacy totals');
-      assert.equal(await page.locator('#api-attempt-count').textContent(), 'Unavailable');
+      assert.equal(await page.locator('#req-count').textContent(), 'Нет данных', 'Missing traffic never falls back to legacy totals');
+      assert.equal(await page.locator('#api-attempt-count').textContent(), 'Нет данных');
       await page.locator('#tab-providers').click();
-      assert.match(await page.locator('#keys-empty').innerText(), /Gemini metrics unavailable/);
+      assert.match(await page.locator('#keys-empty').innerText(), /Метрики Gemini недоступны/);
       snapshot.providers.gemini = { available: true, rows: [] };
       await page.evaluate(() => refreshAll());
-      assert.match(await page.locator('#keys-empty').innerText(), /No Gemini keys configured/);
+      assert.match(await page.locator('#keys-empty').innerText(), /Ключи Gemini не настроены/);
       snapshot.providers.gemini = usage;
       await page.evaluate(() => refreshAll());
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));

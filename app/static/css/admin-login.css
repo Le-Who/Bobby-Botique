@@ -1,0 +1,156 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: var(--admin-bg);
+  color: var(--admin-text);
+  font: 14px/1.5 var(--admin-font);
+}
+
+main {
+  width: min(100%, 900px);
+  padding: 32px;
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: clamp(32px, 6vw, 88px);
+  align-items: center;
+}
+
+.crystal {
+  width: 100%;
+}
+
+form {
+  min-width: 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 42px;
+  line-height: 1.1;
+  font-weight: 650;
+  letter-spacing: -.045em;
+}
+
+p {
+  margin: 8px 0 36px;
+  font-size: 17px;
+  color: var(--admin-muted);
+}
+
+label {
+  font-weight: 550;
+}
+
+.field {
+  position: relative;
+  margin-top: 8px;
+}
+
+input,
+button {
+  font: inherit;
+  border-radius: 8px;
+  min-height: 46px;
+}
+
+input {
+  display: block;
+  width: 100%;
+  padding: 10px 48px 10px 14px;
+  color: inherit;
+  background: var(--admin-field);
+  border: 1px solid var(--admin-control-line);
+  border-color: color-mix(in srgb, var(--admin-control-line) 60%, var(--admin-muted));
+  font-size: 16px;
+  caret-color: var(--admin-accent);
+}
+
+input::-ms-reveal {
+  display: none;
+}
+
+input:focus,
+button:focus-visible {
+  outline: 2px solid var(--admin-accent);
+  outline-offset: 3px;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+}
+
+#reveal {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 46px;
+  line-height: 0;
+  background: transparent;
+  color: var(--admin-muted);
+}
+
+#reveal:focus-visible {
+  outline-offset: -5px;
+}
+
+#reveal:hover {
+  color: var(--admin-text);
+}
+
+[aria-pressed="false"] .slash {
+  display: none;
+}
+
+.error-msg {
+  margin-top: 12px;
+  color: var(--admin-error);
+  overflow-wrap: anywhere;
+}
+
+button[type="submit"] {
+  width: 100%;
+  margin-top: 24px;
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--admin-primary);
+  color: var(--admin-ink);
+}
+
+button[type="submit"]:hover {
+  background: var(--admin-accent);
+}
+
+@media (max-width: 680px) {
+  main {
+    max-width: 396px;
+    padding: 24px;
+    grid-template-columns: 100%;
+    gap: 12px;
+  }
+
+  .crystal {
+    justify-self: center;
+    width: min(100%, 25svh, 180px);
+  }
+
+  h1,
+  p {
+    text-align: center;
+  }
+
+  h1 {
+    font-size: 34px;
+  }
+
+  p {
+    margin: 4px 0 28px;
+    font-size: 16px;
+  }
+}

@@ -68,9 +68,7 @@
       const field=control.closest('.field');
       const text=board ? `Клетка ${Number(control.dataset.y)+1}, ${Number(control.dataset.x)+1}`
         : control.placeholder || field?.querySelector('label')?.textContent || control.title;
-      const names={'sub-search':'Поиск подписчика','sub-status-filter':'Статус подписки','sub-game-filter':'Игра подписки',
-        'offer-status-filter':'Статус предложения','offer-game-filter':'Игра предложения','offer-limit':'Количество предложений'};
-      control.setAttribute('aria-label',text || names[control.id] || `Поле ${control.id || index+1}`);
+      control.setAttribute('aria-label',text || `Поле ${control.id || index+1}`);
     });
     document.querySelectorAll('button').forEach(button => {
       button.setAttribute('aria-busy',String(button.disabled && /⏳|Сохраня|Отправ|Подгот|Провер|Загруз/.test(button.textContent)));
@@ -81,7 +79,26 @@
     document.documentElement.style.setProperty('--daily-header-height',`${header.offsetHeight}px`);
     document.documentElement.style.setProperty('--daily-sticky-height',`${header.offsetHeight+tabs.offsetHeight+12}px`);
   }
+  function sections() {
+    const nav = document.getElementById('daily-jump');
+    const targets = document.querySelectorAll('.tab-panel.active :is([data-jump],h2[id],.question-card)');
+    nav.replaceChildren(new Option('К разделу…', ''));
+    for (const target of targets) {
+      if (target.closest('[hidden]')) continue;
+      const title = target.dataset.jump || target.firstElementChild?.textContent || target.textContent;
+      nav.add(new Option(title, target.id));
+    }
+    nav.hidden = nav.options.length <= 2;
+  }
   function init(activate) {
+    document.getElementById('daily-jump').addEventListener('change', event => {
+      const target = document.getElementById(event.target.value);
+      event.target.selectedIndex = 0;
+      if (!target) return;
+      target.tabIndex = -1;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'start'});
+    });
     const tabs=[...document.querySelectorAll('.tab-btn')];
     document.querySelector('.tab-nav').setAttribute('role','tablist');
     document.querySelector('.tab-nav').setAttribute('aria-label','Разделы Daily');
@@ -99,11 +116,21 @@
         if(await activate(tabs[next].dataset.tab)!==false) tabs[next].focus();
       });
     });
-    const observer=new MutationObserver(()=>{enhanceLabels();});
+    const controls = 'input,textarea,select,button,label';
+    const observer=new MutationObserver(records=>{
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1 && (node.matches(controls) || node.querySelector(controls))) {
+            enhanceLabels();
+            return;
+          }
+        }
+      }
+    });
     observer.observe(document.body,{childList:true,subtree:true});
     new ResizeObserver(layout).observe(document.querySelector('.header'));
     new ResizeObserver(layout).observe(document.querySelector('.tab-nav'));
     enhanceLabels(); layout();
   }
-  root.DailyChrome={today,shiftDate,confirm,init,enhanceLabels,fetch,updateCalendar};
+  root.DailyChrome={today,shiftDate,confirm,init,enhanceLabels,fetch,updateCalendar,sections};
 })(globalThis);

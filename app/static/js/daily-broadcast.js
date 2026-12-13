@@ -6,14 +6,16 @@ const BroadcastModule = (() => {
   const SUB_LIMIT = 50;
   const OFFER_LIMIT = 50;
 
+  const names = {crocodile:'Крокодил',2048:'2048',trivia:'Trivia',daily_challenge:'Игра дня',horoscope:'Гороскоп',tarot:'Таро'};
+
   function updateDailyDriverUI(mode) {
     const label = document.getElementById('daily-driver-label');
     if (label) {
-      const modeNames = { crocodile: '🐊 Daily Crocodile', 2048: '🎲 Daily 2048', trivia: '🧠 Daily Trivia' };
-      label.textContent = modeNames[mode] || mode;
+      label.textContent = names[mode] || mode;
     }
     document.querySelectorAll('#daily-mode-buttons button').forEach(btn => {
       const btnMode = btn.getAttribute('data-daily-mode');
+      btn.setAttribute('aria-pressed',String(btnMode===mode));
       if (btnMode === mode) {
         btn.classList.add('btn-primary');
         btn.classList.remove('btn-refresh');
@@ -25,6 +27,8 @@ const BroadcastModule = (() => {
   }
 
   async function setDailyMode(mode) {
+    const buttons = document.querySelectorAll('#daily-mode-buttons button');
+    buttons.forEach(btn => {btn.disabled = true;});
     try {
       const res = await fetch('/api/admin/daily-mode', {
         method: 'POST',
@@ -37,18 +41,25 @@ const BroadcastModule = (() => {
         return;
       }
       updateDailyDriverUI(mode);
-      showToast(`Daily-игра по умолчанию: ${mode}`, 'success');
+      await loadOverview();
+      showToast(`Игра по умолчанию: ${names[mode]}`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      buttons.forEach(btn => {btn.disabled = false;});
     }
   }
 
+  let currentOverviewRead;
   async function loadOverview() {
+    const read = Symbol();
+    currentOverviewRead = read;
     const container = document.getElementById('channel-cards');
     try {
       const res = await fetch('/api/admin/broadcast/overview', { headers: getHeaders });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (read !== currentOverviewRead) return;
       if (data.error) throw new Error(data.error);
       const channels = data.channels || [];
       renderChannelCards(channels);
@@ -57,6 +68,7 @@ const BroadcastModule = (() => {
         updateDailyDriverUI(challengeCh.active_game);
       }
     } catch (e) {
+      if (read !== currentOverviewRead) return;
       container.innerHTML = `<div class="empty-state error-text">Ошибка загрузки: ${escapeHtml(e.message)}</div>`;
     }
   }
@@ -82,28 +94,29 @@ const BroadcastModule = (() => {
       const isEnabled = ch.delivery_enabled;
       const dotCls = isEnabled ? 'dot-on' : 'dot-off';
       const cardCls = isEnabled ? 'enabled' : 'disabled';
+      const name = escapeHtml(ch.name || names[ch.id] || ch.id);
       const toggleHtml = ch.id !== 'tarot' || ch.subscribers > 0
         ? `<div class="channel-toggle">
+            <span>${isEnabled ? 'Рассылка включена' : 'Рассылка отключена'}</span>
             <label class="switch">
-              <input type="checkbox" ${isEnabled ? 'checked' : ''} data-channel="${ch.id}" class="channel-toggle-chk">
-              <span class="slider"></span>
+              <input type="checkbox" ${isEnabled ? 'checked' : ''} aria-label="Рассылка ${name}" data-channel="${escapeHtml(ch.id)}" class="channel-toggle-chk">
             </label>
            </div>` : '';
       return `
         <div class="channel-card ${cardCls}">
           <div class="channel-card-header">
             <div class="channel-name">
-              <span class="channel-status-dot ${dotCls}"></span>${ch.emoji} ${ch.name}
+              <span class="channel-status-dot ${dotCls}"></span>${name}
             </div>
-            ${ch.active_game ? `<span class="channel-mode-badge">${ch.active_game}</span>` : ''}
+            ${ch.active_game ? `<span class="channel-mode-badge">${escapeHtml(names[ch.active_game] || ch.active_game)}</span>` : ''}
           </div>
           <div class="channel-stats">
             <div class="channel-stat-line">
               <span>Подписчики</span>
-              <span>${ch.subscribers != null ? ch.subscribers : '—'}</span>
+              <span>${escapeHtml(ch.subscribers ?? '—')}</span>
             </div>
-            ${ch.pending_today != null ? `<div class="channel-stat-line"><span>Ожидает</span><span>${ch.pending_today}</span></div>` : ''}
-            ${ch.id === 'tarot' ? tarotDeliveryStats(ch.delivery_journal) : ch.sent_today != null ? `<div class="channel-stat-line"><span>Отправлено</span><span>${ch.sent_today}</span></div>` : ''}
+            ${ch.pending_today != null ? `<div class="channel-stat-line"><span>Ожидает</span><span>${escapeHtml(ch.pending_today)}</span></div>` : ''}
+            ${ch.id === 'tarot' ? tarotDeliveryStats(ch.delivery_journal) : ch.sent_today != null ? `<div class="channel-stat-line"><span>Отправлено</span><span>${escapeHtml(ch.sent_today)}</span></div>` : ''}
             ${ch.last_sent_at ? `<div class="channel-stat-line"><span>Последняя</span><span>${new Date(ch.last_sent_at).toLocaleTimeString('ru-RU')}</span></div>` : ''}
           </div>
           ${toggleHtml}
@@ -137,7 +150,10 @@ const BroadcastModule = (() => {
     });
   }
 
+  let currentSubscriberRead;
   async function loadSubscribers(offset = 0) {
+    const read = Symbol();
+    currentSubscriberRead = read;
     subOffset = offset;
     const channel = document.getElementById('sub-filter-channel').value;
     const status = document.getElementById('sub-filter-status').value;
@@ -148,26 +164,27 @@ const BroadcastModule = (() => {
     if (uid) params.set('user_id', uid);
 
     const tbody = document.getElementById('sub-tbody');
-    tbody.innerHTML = '<tr><td colspan="5" class="empty-state"><div class="image-spinner" style="margin:0 auto 8px;"></div>Загрузка...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state"><div class="image-spinner"></div>Загрузка...</td></tr>';
     try {
       const res = await fetch('/api/admin/broadcast/subscribers?' + params, { headers: getHeaders });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (read !== currentSubscriberRead) return;
       if (data.error) throw new Error(data.error);
       const rows = data.rows || [];
-      document.getElementById('sub-count-label').textContent = `Всего: ${data.total}`;
+      document.getElementById('sub-count-label').textContent = `Всего: ${data.total ?? rows.length}`;
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="empty-state"><span class="empty-state-icon">🙅</span>Подписчиков не найдено</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Подписчиков не найдено</td></tr>';
       } else {
         tbody.innerHTML = rows.map(r => {
           const isActive = r.status === 'active';
           const isSnoozed = r.status === 'snoozed';
           const rowCls = isActive ? '' : 'row-inactive';
           let statusBadge;
-          if (isActive) statusBadge = '<span class="badge-status badge-status-active">✦ active</span>';
-          else if (isSnoozed) statusBadge = '<span class="badge-status badge-status-snoozed">⏸ snoozed</span>';
-          else statusBadge = '<span class="badge-status badge-status-inactive">— inactive</span>';
-          const channels = (r.channels || []).map(c => `<span class="badge-channel">${c}</span>`).join('');
+          if (isActive) statusBadge = '<span class="badge-status badge-status-active">Активен</span>';
+          else if (isSnoozed) statusBadge = '<span class="badge-status badge-status-snoozed">На паузе</span>';
+          else statusBadge = '<span class="badge-status badge-status-inactive">Неактивен</span>';
+          const channels = (r.channels || []).map(c => `<span class="badge-channel">${escapeHtml(names[c] || c)}</span>`).join('');
           const lastSent = r.last_sent
             ? new Date(r.last_sent).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
             : null;
@@ -178,14 +195,14 @@ const BroadcastModule = (() => {
             <td>
               <div class="cell-user">
                 <span class="cell-user-name">${nameStr || 'Без имени'}</span>
-                <span class="cell-user-id">${r.user_id}</span>
+                <span class="cell-user-id">${escapeHtml(r.user_id)}</span>
               </div>
             </td>
             <td>${channels || '<span class="cell-date-never">нет</span>'}</td>
             <td class="td-r">
               <div class="cell-time">
-                <span class="cell-time-hour">${hourStr}</span>
-                <span class="cell-time-tz">${tzStr}</span>
+                <span class="cell-time-hour">${escapeHtml(hourStr)}</span>
+                <span class="cell-time-tz">${escapeHtml(tzStr)}</span>
               </div>
             </td>
             <td class="td-r">${lastSent
@@ -198,7 +215,8 @@ const BroadcastModule = (() => {
       document.getElementById('sub-prev').disabled = offset <= 0;
       document.getElementById('sub-next').disabled = rows.length < SUB_LIMIT;
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="5" class="error-state"><div class="error-state-icon">🚨</div><div class="error-state-msg">${escapeHtml(e.message)}</div></td></tr>`;
+      if (read !== currentSubscriberRead) return;
+      tbody.innerHTML = `<tr><td colspan="5" class="error-state"><div class="error-state-msg">${escapeHtml(e.message)}</div></td></tr>`;
     }
   }
 
@@ -208,7 +226,7 @@ const BroadcastModule = (() => {
     const bar = document.getElementById('offer-batch-bar');
     const countEl = document.getElementById('offer-batch-count');
     const n = _selectedUids.size;
-    bar.style.display = n > 0 ? 'flex' : 'none';
+    bar.hidden = n === 0;
     countEl.textContent = `${n} выбрано`;
   }
 
@@ -229,7 +247,7 @@ const BroadcastModule = (() => {
     if (uid) params.set('user_id', uid);
 
     const tbody = document.getElementById('offer-tbody');
-    tbody.innerHTML = '<tr><td colspan="8" class="empty-state"><div class="image-spinner" style="margin:0 auto 8px;"></div>Загрузка...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state"><div class="image-spinner"></div>Загрузка...</td></tr>';
     _selectedUids.clear();
     _updateBatchBar();
     document.getElementById('offer-select-all').checked = false;
@@ -244,10 +262,10 @@ const BroadcastModule = (() => {
       if (read !== currentOfferRead) return;
       if (data.error) throw new Error(data.error);
       const rows = data.rows || [];
-      document.getElementById('offer-count-label').textContent = `Всего: ${data.total}`;
+      document.getElementById('offer-count-label').textContent = `Всего: ${data.total ?? rows.length}`;
 
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="8" class="empty-state"><span class="empty-state-icon">🙅</span>Нет данных по выбранным фильтрам</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Нет данных по выбранным фильтрам</td></tr>';
       } else {
         tbody.innerHTML = rows.map((r) => {
           const offerAt = r.offer_sent_at
@@ -257,32 +275,32 @@ const BroadcastModule = (() => {
             ? new Date(r.snoozed_until).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
             : null;
           const subBadge = r.is_subscribed
-            ? '<span class="badge-status badge-status-yes">✦ подписан</span>'
-            : '<span class="badge-status badge-status-no">— нет</span>';
+            ? '<span class="badge-status badge-status-yes">Подписан</span>'
+            : '<span class="badge-status badge-status-no">Нет</span>';
           const nameStr = escapeHtml(r.display_name || '');
           const rowCls = r.is_subscribed ? '' : 'row-inactive';
-          return `<tr class="${rowCls}" data-uid="${r.user_id}" data-channel="${r.channel}">
-            <td style="text-align:center;padding:9px 8px;"><input type="checkbox" class="offer-row-chk" value="${r.user_id}"></td>
+          return `<tr class="${rowCls}" data-uid="${escapeHtml(r.user_id)}" data-channel="${escapeHtml(r.channel)}">
+            <td><input type="checkbox" class="offer-row-chk" aria-label="Выбрать ${escapeHtml(r.user_id)}" value="${escapeHtml(r.user_id)}"></td>
             <td>
               <div class="cell-user">
                 <span class="cell-user-name">${nameStr || 'Без имени'}</span>
-                <span class="cell-user-id">${r.user_id}</span>
+                <span class="cell-user-id">${escapeHtml(r.user_id)}</span>
               </div>
             </td>
-            <td><span class="badge-channel">${r.channel_emoji} ${r.channel}</span></td>
+            <td><span class="badge-channel">${escapeHtml(names[r.channel] || r.channel)}</span></td>
             <td class="td-r">${offerAt
               ? `<span class="cell-date-val">${offerAt}</span>`
               : '<span class="cell-date-never">никогда</span>'}</td>
             <td class="td-r">${snoozedUntil
-              ? `<span class="badge-status badge-status-snoozed">⏸ ${snoozedUntil}</span>`
+              ? `<span class="badge-status badge-status-snoozed">${snoozedUntil}</span>`
               : '<span class="cell-date-never">—</span>'}</td>
             <td>${subBadge}</td>
             <td>
               <button class="btn btn-sm offer-send-btn"
-                data-uid="${r.user_id}"
-                data-channel="${r.channel}"
-                data-subscribed="${r.is_subscribed}"
-                title="Отправить оффер">✈️</button>
+                data-uid="${escapeHtml(r.user_id)}"
+                data-channel="${escapeHtml(r.channel)}"
+                data-subscribed="${r.is_subscribed === true}"
+                title="Отправить приглашение">Отправить</button>
             </td>
           </tr>`;
         }).join('');
@@ -308,7 +326,7 @@ const BroadcastModule = (() => {
       document.getElementById('offer-next').disabled = rows.length < OFFER_LIMIT;
     } catch (e) {
       if (read !== currentOfferRead) return;
-      tbody.innerHTML = `<tr><td colspan="8" class="error-state"><div class="error-state-icon">🚨</div><div class="error-state-msg">${escapeHtml(e.message)}</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="error-state"><div class="error-state-msg">${escapeHtml(e.message)}</div></td></tr>`;
     }
   }
 
@@ -361,6 +379,11 @@ const BroadcastModule = (() => {
       loadSubscribers(subOffset);
       loadOfferHistory(offerOffset);
     });
+    for (const prefix of ['sub','offer']) {
+      document.getElementById(prefix+'-filter-uid').addEventListener('keydown',event => {
+        if (event.key === 'Enter') document.getElementById('btn-load-'+prefix+'s').click();
+      });
+    }
     document.getElementById('btn-load-subs').addEventListener('click', () => loadSubscribers(0));
     document.getElementById('sub-prev').addEventListener('click', () => loadSubscribers(Math.max(0, subOffset - SUB_LIMIT)));
     document.getElementById('sub-next').addEventListener('click', () => loadSubscribers(subOffset + SUB_LIMIT));

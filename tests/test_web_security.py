@@ -147,7 +147,7 @@ async def test_login_with_wrong_password(client):
     )
     assert response.status_code == 200
     data = await response.get_data()
-    assert b"Invalid password" in data
+    assert "Неверный пароль" in data.decode("utf-8")
 
 
 @pytest.mark.asyncio

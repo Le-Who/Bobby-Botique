@@ -144,5 +144,5 @@ def test_dashboard_template_uses_one_snapshot_request_and_escapes_dynamic_errors
     assert "const d = await apiFetch(API.dashboard)" in template
     assert "escapeHtml" in template
     assert "escapeHtml(msg)" in template
-    assert "Metrics unavailable" in template
-    assert "Error metrics unavailable" in template
+    assert "Метрики недоступны" in template
+    assert "Нет данных об ошибках" in template

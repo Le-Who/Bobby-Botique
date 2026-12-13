@@ -158,16 +158,31 @@
       const data=await api.adminRequest('/api/admin/daily/readiness?days=8');
       root.DailyChrome?.updateCalendar(data);
       target.replaceChildren();
+      if(!data.days?.length) target.append(node('p','Нет данных о готовности. Обновите календарь позже.'));
       for(const day of data.days || []) {
         const row=node('div'); row.className='info-card'; row.append(node('strong',day.date));
         const croc=day.croc;
-        const details=(croc?.puzzles || []).map(p=>`${p.difficulty}: ${p.fully_ready ? 'готово' : p.hints_ready ? 'текст готов, арт ожидается' : 'не готово'}`);
-        if(croc?.available === false) details.push('Croc: недоступно');
-        details.push(`2048: ${day.daily2048?.available === false ? 'недоступно' : day.daily2048?.ready ? 'готово' : 'не готово'}`);
-        details.push(`Trivia: ${day.trivia?.available === false ? 'недоступно' : day.trivia?.ready ? 'готово' : 'не готово'}`);
-        details.push(`Tarot: ${day.tarot?.available === false ? 'недоступно' : `${day.tarot?.ready || 0}/${day.tarot?.total || 156}`}`);
-        row.append(node('p',details.join(' · ')));
-        for(const [kind,label] of [['croc.prepare_day','Подготовить Croc'],['tarot.prepare','Дополнить Tarot']]) {
+        function line(name, value, ready) {
+          const detail = node('p',name);
+          detail.className = 'readiness-line';
+          const state = node('span',value);
+          state.className = ready ? 'ready' : 'pending';
+          detail.append(state);
+          row.append(detail);
+        }
+        if (croc?.available === false || !croc?.puzzles?.length) line('Крокодил','нет данных');
+        else for (const puzzle of croc.puzzles) {
+          const text = puzzle.word_ready && puzzle.hints_ready;
+          line('Croc ' + puzzle.difficulty, puzzle.fully_ready ? 'готово' : text ? 'есть текст' : 'не готово', puzzle.fully_ready);
+        }
+        for (const [label,game] of [['2048',day.daily2048],['Trivia',day.trivia]]) {
+          const available = game && game.available !== false;
+          line(label, !available ? 'недоступно' : game.ready ? 'готово' : 'не готово', available && game.ready);
+        }
+        const tarot = day.tarot;
+        const total = tarot?.total || 156;
+        line('Таро', !tarot || tarot.available === false ? 'недоступно' : `${tarot.ready || 0}/${total}`, tarot?.available !== false && tarot?.ready === total);
+        for(const [kind,label] of [['croc.prepare_day','Подготовить Croc'],['tarot.prepare','Дополнить Таро']]) {
           const button=node('button',label); button.type='button';
           button.addEventListener('click',async()=>{button.disabled=true; try {await run({kind,date:day.date,mode:'missing'});} catch(error){announce(error.message);} finally{button.disabled=false;}});
           row.append(button);
