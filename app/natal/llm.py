@@ -12,8 +12,9 @@ from app.natal.text_safety import (
     plain_reading_text,
     sanitize_user_facing_sections,
 )
-from app.process_policies import resolve_process
+from app.process_policies import execute_text_process, resolve_process
 from app.prompt_registry import get_prompt_text, register_controlled_text
+from app.providers.base import is_openai_model
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,9 @@ _ABSTRACT_STYLE_RE = re.compile(
             r"\bнатив\b",
             r"сфер[ау]\s+ваших\s+личных\s+ресурсов",
             r"сопоставьте две темы",
+            r"центральн\w*\s+энерги",
+            r"раскрыть\s+(?:ваш\w*\s+)?потенциал",
+            r"энергетическ\w*\s+ритм",
             r"проработк\w*\s+энерги",
             r"раскры[тв]\w*\s+ресурсный\s+потенциал",
         )
@@ -51,26 +55,28 @@ _ABSTRACT_STYLE_RE = re.compile(
 )
 
 _VOICE = (
-    "Обращайся к человеку напрямую, на «вы». Пиши как спокойный практик с живым любопытством "
-    "и добрым чувством юмора. Чтобы не звучать как справочник, начни с одной узнаваемой мелочи. "
-    "Пусть получится живой разбор конкретного человека, который можно пересказать другу.\n"
-    "Не перечисляй расчетные точки подряд. Собери из них цельный человеческий сюжет. "
-    "Планеты используй внутри жизненных тем. Не создавай отдельные секции по каждой планете. "
-    "Простыми словами свяжи роль планеты, особенность знака и, если известен дом, обстановку, где это можно заметить.\n"
-    "Используй жизненные примеры. Придумай для каждой темы свою бытовую сцену, короткую реплику или выбор. "
-    "Уместна мягкая ирония над знакомой ситуацией. Не приписывай читателю события, проблемы, пол, профессию или семью. "
-    "Начни тему с короткого вывода о жизни человека. Выдели одну ключевую мысль полужирным. "
-    "Отделяй пример и вопрос пустой строкой. Не указывай орбы, градусы, угловые минуты, таблицы и формулы. "
-    "Для связи используй короткий заголовок вида **Солнце и Луна — трин.** только если такая связь есть в данных. "
-    "Чередуй рассказ, диалог и вопрос. Не начинай разделы одинаково. "
-    "Покажи конкретную цену привычки, когда обсуждаешь негативные стороны. Пиши без лести и запугивания. "
-    "Не используй рубрики «Пример», «Теневая сторона», шаблон «вам может быть важно» и абстракции про проработку энергий.\n"
-    "Если есть аспекты, для двух-трёх самых точных связей или для единственной доступной назови обе планеты и тип связи. "
-    "Покажи на одном поступке, за что отвечает каждая, как желания помогают друг другу или спорят и что можно попробовать. "
-    "Расшифруй термин при первом упоминании. Пример интонации для квадрата Сатурна и Урана — "
-    "«Вы месяц налаживали работу и вдруг хотите всё переделать. Сатурну жаль терять то, что работает. "
-    "Урану тесно в собственных правилах. Какое одно правило вы бы отменили на неделю?» "
-    "Придумай свои ситуации по расчёту. Без аспектов пропусти этот раздел.\n"
+    "Обращайся к человеку напрямую, на «вы». Ты внимательный и спокойный практик. "
+    "Чтобы не звучать как справочник, пиши так, как объяснил бы что-то другу за чаем. "
+    "Нужен живой разбор конкретного человека, который легко читать с телефона.\n"
+    "В каждой главе одна мысль. Начни с короткого вывода до 100 знаков на отдельной строке **полужирным**. "
+    "По этим строкам читатель должен понять свои сильные стороны, что его ранит и чего он ждёт от близких. "
+    "Через пустую строку покажи ту же мысль в одном бытовом эпизоде. Две-три короткие фразы. "
+    "Третий абзац нужен только для полезной детали, например реплики, которую можно сказать вслух. "
+    "Не заканчивай каждую главу вопросом. Не проси читателя самостоятельно додумывать смысл.\n"
+    "Пример подачи, не копируй его. **Вы часто помогаете дольше, чем собирались.**\n\n"
+    "Вас просили проверить одну строчку, а вы уже полчаса переделываете весь документ. "
+    "Можно заранее сказать «я посмотрю текст, на оформление сегодня времени нет».\n"
+    "Свяжи жизненные примеры в цельный человеческий сюжет. В section-summary назови одну привычку и её цену. "
+    "В section-love покажи, как человек узнаёт любовь, в section-relationships — как сам заботится и чего хочет в ответ. "
+    "В работе покажи конкретную ценность его вклада. Показывай и негативные стороны без лести, запугивания и ярлыков. "
+    "Не выдумывай биографию, пол и семью. Не повторяй одинаковые ситуации, рубрики и советы в разных главах.\n"
+    "Не перечисляй расчетные точки подряд. Планеты используй внутри жизненных тем. "
+    "Не создавай отдельные секции по каждой планете. Свяжи наблюдение с реальным положением из расчёта. "
+    "Можно подписать пример короткой строкой курсивом, например *Венера во Льве.* "
+    "Не пиши орбы, градусы, таблицы, формулы и общие определения. Планеты не говорят и не принимают решений.\n"
+    "Исключение из формата — section-aspects. Для каждой из максимум трёх самых точных связей назови обе планеты "
+    "и вид связи в заголовке **Солнце и Луна — трин.** Только существующие пары в порядке из расчёта. "
+    "После каждого заголовка опиши поступок, где две привычки помогают друг другу или мешают. Нет связей — пропусти главу.\n"
     "Для possible_signs оставь оба варианта. Учитывай changing_houses, ascendant_changes_sign и moon_uncertainty. "
     "Не привязывай вывод к точке, которая меняется со временем рождения. "
     "Матрицу разбираем отдельно. Не создавай разделы section-destiny- и не повторяй идентификаторы.\n"
@@ -162,15 +168,38 @@ async def generate_interpretation(
     language: str = "ru",
     focus: str = "general",
 ) -> list[ReportSection]:
-    prompt = build_interpretation_prompt(chart, language, focus)
+    stage = "setup"
+    plan = "unresolved"
+
+    def local_reading(reason: str) -> list[ReportSection]:
+        logger.warning("Natal local reading stage=%s plan=%s reason=%s", stage, plan, reason)
+        return _fallback_sections(chart)
+
     try:
         from app.providers import get_provider_router
 
         router = get_provider_router()
+        prompt = build_interpretation_prompt(chart, language, focus)
         policy = await resolve_process("natal", (_NATAL_INTERPRETATION_MODEL,))
+        uses_openai = policy.explicit and any(is_openai_model(model) for model in policy.models)
+        plan = "gemini"
+        if uses_openai:
+            plan = "openai" if all(is_openai_model(model) for model in policy.models) else "mixed"
 
         async def request_interpretation(text: str) -> str:
             history = [{"role": "user", "parts": [text]}]
+            if uses_openai:
+                response, _tokens = await execute_text_process(
+                    "natal",
+                    (_NATAL_INTERPRETATION_MODEL,),
+                    history,
+                    router=router,
+                    resolved_policy=policy,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    timeout=_NATAL_LLM_TIMEOUT_SECONDS,
+                )
+                return response
             if policy.explicit:
                 return await router.execute_gemini_model_plan(
                     policy.models,
@@ -191,39 +220,23 @@ async def generate_interpretation(
             )
             return response
 
-        response = await request_interpretation(prompt)
-        sections = _parse_sections(response or "")
-        if sections and _sections_contradict_calculated_signs(chart, sections):
-            logger.warning(
-                "Natal LLM interpretation rejected: response contradicted calculated planet signs",
-            )
-            return _fallback_sections(chart)
-        if sections and _sections_need_quality_repair(sections):
-            repair_prompt = _build_interpretation_repair_prompt(chart, language, focus, response or "")
-            repaired_response = await request_interpretation(repair_prompt)
-            repaired_sections = _parse_sections(repaired_response or "")
-            if (
-                not repaired_sections
-                or _sections_contradict_calculated_signs(chart, repaired_sections)
-                or _sections_need_quality_repair(repaired_sections)
-            ):
-                logger.warning(
-                    "Natal LLM repair rejected or unparsable: sections=%d response_len=%d",
-                    len(repaired_sections),
-                    len(repaired_response or ""),
-                )
-                return _fallback_sections(chart)
-            sections = repaired_sections
-        if not sections:
-            logger.warning(
-                "Natal LLM interpretation was unparsable: response_len=%d",
-                len(response or ""),
-            )
-        clean_sections = sanitize_user_facing_sections(sections)
-        return complete_chart_reading(chart, clean_sections) if clean_sections else _fallback_sections(chart)
+        for stage in ("interpretation", "repair"):
+            response = await request_interpretation(prompt)
+            if not response or not response.strip():
+                return local_reading("empty")
+            sections = _parse_sections(response)
+            if not sections:
+                return local_reading("format")
+            if _sections_contradict_calculated_signs(chart, sections):
+                return local_reading("contradiction")
+            if not _sections_need_quality_repair(sections):
+                clean_sections = sanitize_user_facing_sections(sections)
+                return complete_chart_reading(chart, clean_sections) if clean_sections else local_reading("filtered")
+            if stage == "interpretation":
+                prompt = _build_interpretation_repair_prompt(chart, language, focus, response)
+        return local_reading("quality")
     except Exception as exc:
-        logger.warning("Natal LLM interpretation failed type=%s", type(exc).__name__)
-        return _fallback_sections(chart)
+        return local_reading(type(exc).__name__)
 
 
 def _parse_sections(markdown: str) -> list[ReportSection]:
@@ -261,12 +274,18 @@ def _sections_need_quality_repair(sections: list[ReportSection]) -> bool:
         return True
     if _ABSTRACT_STYLE_RE.search(joined):
         return True
-    repeated_openings = [section.body_markdown[:45].casefold() for section in sections]
-    if len(set(repeated_openings)) < len(sections) - 1:
-        return True
-    has_example = any(word in joined for word in ("например", "пример", "«", "представьте", "вспомните"))
-    has_tension = any(word in joined for word in ("тен", "слаб", "риск", "меша", "трудно", "слишком", "зато", "но "))
-    return not (has_example and has_tension)
+    chapters = [item.body_markdown for item in sections if item.id in required_ids]
+    examples: set[str] = set()
+    for body in chapters:
+        paragraphs = re.split(r"\n\s*\n", body)
+        if len(body) > 600 or any(len(paragraph) > 330 for paragraph in paragraphs) or body.count("?") > 2:
+            return True
+        if len(paragraphs) >= 2:
+            examples.add(paragraphs[1].strip().casefold())
+    openings = {body[:45].casefold() for body in chapters}
+    return (
+        len(openings) < len(chapters) - 1 or len(examples) < len(chapters) // 2 or joined.count("теневая сторона") >= 3
+    )
 
 
 def _build_interpretation_repair_prompt(chart: ChartData, language: str, focus: str, first_response: str) -> str:
@@ -289,7 +308,7 @@ def _fallback_sections(chart: ChartData) -> list[ReportSection]:
 
 
 def _title_hints_for_chart(chart: ChartData) -> list[str]:
-    hints = ["Краткое резюме — главные темы карты"]
+    hints = ["Короткий портрет — привычка, её цена и что можно сказать вслух"]
     hints.extend(f"{topic.title} — `{topic.key}`" for topic in TOPICS)
     for planet in chart.planets:
         hints.append(f"Расчетная опора внутри тем: {planet.label} — {_point_meaning_for_prompt(planet.key)}")

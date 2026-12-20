@@ -39,22 +39,6 @@ _RAY_POINTS = {
 }
 
 
-_RAY_SCENES = {
-    "axis_top_outer": "Вы услышали чей-то рассказ и подумали «вот бы мне так». У кого вам хотелось бы научиться {strength}?",
-    "axis_top_mid": "Два интересных занятия совпали по времени. В каком из них вам удастся {strength}?",
-    "axis_top_inner": "Вспомните решение, которым до сих пор гордитесь. Помогло ли вам тогда умение {strength}?",
-    "axis_right_outer": "В компанию пришёл новичок. На каком примере вы показали бы ему, как {strength}?",
-    "axis_right_mid": "Общее дело застопорилось. Что бы вы предложили, если бы друзья рассчитывали на ваше умение {strength}?",
-    "axis_right_inner": "Допустим, завтра у вас на час меньше работы. Хотелось бы всё равно потратить этот час на то, чтобы {strength}?",
-    "axis_bottom_outer": "Тяжёлая неделя позади, вы освободили себе вечер. Хочется ли вам и дома {strength}?",
-    "axis_bottom_mid": "Вспомните субботу, после которой действительно прибавилось сил. Было ли у вас время {strength}?",
-    "axis_bottom_inner": "Пора сделать паузу, а вы всё ещё пытаетесь {strength}. По какому признаку вы поймёте, что на сегодня хватит?",
-    "axis_left_outer": "С вами знакомят нового человека. Как скоро он догадается, что вы умеете {strength}?",
-    "axis_left_mid": "Спросите друга, что ему запомнилось при знакомстве. Вспомнит ли он ваше умение {strength}?",
-    "axis_left_inner": "Рядом с близкими порой ведёшь себя совсем иначе. С кем вам легче всего {strength}?",
-}
-
-
 def _position_sources() -> dict[str, tuple[str, ...]]:
     sources: dict[str, tuple[str, ...]] = {
         "comfort": ("portrait", "higher_self", "soul_task"),
@@ -194,31 +178,38 @@ def matrix_point_reading(position: DestinyMatrixPosition) -> str:
     meaning = ARCANA.get(position.arcana)
     if not meaning or meaning.label != position.arcana_label:
         return position.interpretation
-    if position.key == "money_channel":
-        return meaning.work
-    if position.key == "karmic_tail":
-        return meaning.relationship
-    if position.key == "portrait":
-        return f"При знакомстве в вас могут заметить умение {meaning.strength}. За какой совет к вам возвращаются?"
-    if position.key == "higher_self":
-        return f"Что вас вдохновляет в других? Для этого аркана важна способность {meaning.strength}. У кого вы хотели бы этому научиться?"
-    if position.key == "soul_task":
-        return f"Где вы находите применение своему умению {meaning.strength}? Вспомните дело, за которое вы берётесь по своей воле."
-    if position.key == "comfort":
-        return f"Когда день идёт наперекосяк, вам может помочь умение {meaning.strength}. {meaning.practice}"
-    if position.key in {"male_talent", "female_talent"}:
-        return f"Кто из ваших близких умел {meaning.strength}? Вспомните случай, когда вы вдруг поступили в точности так же."
     if position.kind == "intermediate":
-        scene = _RAY_SCENES.get(position.key)
-        return scene.format(strength=meaning.strength) if scene else meaning.practice
-    return meaning.scene
+        return {
+            "axis_top_outer": meaning.value,
+            "axis_top_mid": meaning.gift,
+            "axis_top_inner": meaning.practice,
+            "axis_right_outer": f"Знакомая просьба? «{meaning.request}»",
+            "axis_right_mid": meaning.work_tip,
+            "axis_right_inner": meaning.work,
+            "axis_bottom_outer": meaning.rest,
+            "axis_bottom_mid": meaning.risk,
+            "axis_bottom_inner": f"Когда вы в последний раз слышали дома что-то похожее? «{meaning.family}»",
+            "axis_left_outer": meaning.scene,
+            "axis_left_mid": meaning.love_tip,
+            "axis_left_inner": meaning.relationship,
+        }.get(position.key, meaning.practice)
+    return {
+        "money_channel": meaning.work,
+        "karmic_tail": f"{meaning.risk} {meaning.practice}",
+        "portrait": meaning.gift,
+        "higher_self": meaning.value,
+        "soul_task": f"Вот с какой просьбой к вам могут обратиться. «{meaning.request}»",
+        "comfort": meaning.rest,
+        "male_talent": f"Знакомы ли вам эти слова с детства? «{meaning.family}»",
+        "female_talent": meaning.relationship,
+    }.get(position.key, meaning.scene)
 
 
 def matrix_line_reading(line: DestinyMatrixLine, positions: dict[str, DestinyMatrixPosition]) -> tuple[str, str]:
     if len(line.position_keys) != 3 or not all(key in positions for key in line.position_keys):
         return "", ""
     first, middle, last = (positions[key] for key in line.position_keys)
-    anchor = last if line.key == "love_line" else middle
+    anchor = {"love_line": last, "male_line": first, "female_line": first}.get(line.key, middle)
     meaning = ARCANA.get(anchor.arcana)
     if not meaning or meaning.label != anchor.arcana_label:
         return "", ""
@@ -226,174 +217,111 @@ def matrix_line_reading(line: DestinyMatrixLine, positions: dict[str, DestinyMat
         return meaning.love_tip, meaning.relationship
     if line.key == "money_line":
         return meaning.work_tip, meaning.work
-    if line.key == "male_line":
-        return (
-            "Что из семейного опыта пригодилось в работе",
-            f"Бывает, коллеги благодарят вас за то, что в семье считалось само собой разумеющимся. "
-            f"Кто из родных показал вам, как {first.interpretation}?",
-        )
-    if line.key == "female_line":
-        return (
-            "Какую семейную привычку вы сохранили",
-            f"Вы слышите собственную интонацию и вдруг узнаёте чей-то голос из детства. "
-            f"Кто из близких умел {first.interpretation}? Что из этого вы делаете теперь по-своему?",
-        )
+    if line.key in {"male_line", "female_line"}:
+        return f"«{meaning.family}»", "Вспомните, от кого из родных вы могли услышать эти слова. Вы сами так говорите?"
     if line.key == "karmic_tail":
-        return (
-            "Момент, когда можно ответить иначе",
-            f"В середине разговора вы вдруг понимаете, что уже знаете его финал. "
-            f"Вот что может повторяться в таких случаях. {meaning.risk} "
-            "Какую фразу вы хотели бы попробовать вместо привычной?",
-        )
+        return meaning.risk, meaning.practice
     return "", ""
 
 
+def can_refresh_matrix(matrix: DestinyMatrixData) -> bool:
+    def recognized(entry: DestinyMatrixPosition | DestinyMatrixLifePeriod) -> bool:
+        return entry.arcana in ARCANA and ARCANA[entry.arcana].label == entry.arcana_label
+
+    keys = {p.key for p in matrix.positions}
+    return (
+        matrix.system == "destiny-matrix-22"
+        and all(key in keys for key, *_ in _POSITION_LAYOUT)
+        and all(recognized(point) for point in matrix.positions)
+        and all(recognized(period) for period in matrix.life_periods)
+    )
+
+
 def build_destiny_matrix_sections(matrix: DestinyMatrixData) -> list[ReportSection]:
-    by_key = {position.key: position for position in matrix.positions}
-    center = by_key["center"]
-    portrait = by_key["portrait"]
-    higher_self = by_key["higher_self"]
-    soul_task = by_key["soul_task"]
-    comfort = by_key["comfort"]
-    male = by_key["male_talent"]
-    female = by_key["female_talent"]
-    money = by_key["money_channel"]
-    karmic = by_key["karmic_tail"]
-    story = ARCANA[center.arcana]
-    if comfort.arcana == soul_task.arcana:
-        work_skills = (
-            f"На обоих концах линии одно и то же число — **{_arcana(comfort)}**. "
-            f"Вам может казаться, что все умеют {comfort.interpretation}. "
-            "Как раз такую часть своей работы легко не заметить."
+    points = {position.key: position for position in matrix.positions}
+    meanings = {key: ARCANA[p.arcana] for key, p in points.items() if p.arcana in ARCANA}
+    center = meanings["center"]
+    portrait = meanings["portrait"]
+    comfort = meanings["comfort"]
+    work = meanings["money_channel"]
+    love = meanings["female_talent"]
+    family = meanings["male_talent"]
+    role = meanings["soul_task"]
+    values = meanings["higher_self"]
+    habit = meanings["karmic_tail"]
+
+    def chapter(key: str, title: str, lead: str, example: str, *refs: str) -> ReportSection:
+        anchor = points[refs[0]]
+        return ReportSection(
+            id=f"section-destiny-{key}",
+            title=title,
+            body_markdown=f"**{lead}**\n\n{example}\n\n*{anchor.label} · {_arcana(anchor)}.*",
+            chart_refs=[f"destiny:{ref}" for ref in refs],
         )
-    else:
-        work_skills = (
-            "Вот за что к вам могут обращаться снова.\n\n"
-            f"**{_arcana(comfort)}** — за умение {comfort.interpretation}.\n\n"
-            f"**{_arcana(soul_task)}** — за умение {soul_task.interpretation}."
-        )
-    if center.arcana == portrait.arcana:
-        impression = (
-            "Внешний портрет — **"
-            + _arcana(portrait)
-            + "**. Одно и то же число повторяется в центре и слева. Как думаете, легко ли при первом знакомстве догадаться, что для вас действительно важно?"
-        )
-    else:
-        impression = f"Внешний портрет — **{_arcana(portrait)}**. При знакомстве люди могут раньше всего заметить, как вы умеете {portrait.interpretation}. А что они обычно узнают о вас только со временем?"
+
+    family_words = f"«{family.family}»"
+    if love != family:
+        family_words += f"\n\n«{love.family}»"
+    rest, _, example = comfort.rest.partition(". ")
     return [
-        ReportSection(
-            id="section-destiny-matrix",
-            title="Что в вас замечают сразу",
-            body_markdown=(
-                f"{story.scene}\n\n"
-                f"Ваша центральная энергия — **{_arcana(center)}**. Как в вашем случае проявляется эта тема — {story.theme}?\n\n"
-                f"{impression}"
-            ),
-            chart_refs=["destiny:center", "destiny:portrait"],
+        chapter("matrix", "За что вас ценят близкие", center.gift, center.scene, "center"),
+        chapter("comfort", "Как отдохнуть по-своему", f"{rest}.", example, "comfort"),
+        chapter(
+            "relationships",
+            "Что важно обсудить вдвоём",
+            love.love_tip,
+            love.relationship,
+            "female_talent",
+            "karmic_tail",
+            "center",
         ),
-        ReportSection(
-            id="section-destiny-comfort",
-            title="К чему вы возвращаетесь за передышкой",
-            body_markdown=(
-                "Вечер наконец свободен. На что первым делом потянуло — что-то закончить, кому-то позвонить, остаться в тишине?\n\n"
-                f"Зона комфорта — **{_arcana(comfort)}**. Привычный ход здесь — {comfort.interpretation}. "
-                f"У него есть и обратная сторона. {comfort.shadow}\n\n"
-                f"{ARCANA[comfort.arcana].practice}"
-            ),
-            chart_refs=["destiny:comfort"],
-        ),
-        ReportSection(
-            id="section-destiny-relationships",
-            title="Как вы договариваетесь о близости",
-            body_markdown=(
-                f"{ARCANA[female.arcana].relationship}\n\n"
-                f"Это один из сюжетов линии отношений. На её конце — **{_arcana(female)}**, в начале — **{_arcana(karmic)}**. "
-                f"Вот где можно оступиться. {karmic.shadow}\n\n"
-                f"В центре — **{_arcana(center)}**. Что изменится, если в этот момент попробовать {center.interpretation}?"
-            ),
-            chart_refs=["destiny:karmic_tail", "destiny:center", "destiny:female_talent"],
-        ),
-        ReportSection(
-            id="section-destiny-money",
-            title="За что на самом деле ценят вашу работу",
-            body_markdown=(
-                f"{ARCANA[money.arcana].work}\n\n"
-                f"В матрице это ваш денежный канал — **{_arcana(money)}**. "
-                f"{work_skills}\n\n"
-                "Вспомните, за что вас недавно поблагодарили. Что именно с вашей помощью стало проще?"
-            ),
-            chart_refs=["destiny:money_channel", "destiny:soul_task", "destiny:comfort"],
+        chapter(
+            "money",
+            "За что вам готовы платить",
+            work.work_tip,
+            work.work,
+            "money_channel",
+            "comfort",
+            "soul_task",
         ),
         ReportSection(
             id="section-destiny-lineage",
-            title="Какие семейные привычки остались с вами",
+            title="Какие слова вы могли слышать дома",
             body_markdown=(
-                "Поймали себя на том, что говорите в точности как кто-то из родных? Даже интонация та же. "
-                "С таких мелочей удобно читать две диагонали матрицы.\n\n"
-                f"Мужская линия соединяет **{_arcana(male)}**, **{_arcana(center)}** и **{_arcana(money)}**. "
-                f"Кто из близких показывал, как {male.interpretation}? Применяете ли вы это в работе?\n\n"
-                f"Женская линия соединяет **{_arcana(female)}**, **{_arcana(center)}** и **{_arcana(karmic)}**. "
-                f"У кого получалось {female.interpretation}? В какой ситуации вам сегодня хочется поступить по-своему?\n\n"
-                f"**Кармический хвост — {_arcana(karmic)}.** Так здесь называют повторяющийся сюжет. "
-                "Вы сами решаете, какие из семейных привычек стоит сохранить."
+                f"{family_words}\n\n"
+                "Если эти слова вам знакомы, вспомните, кто их говорил. В какой ситуации вы сами звучите так же?"
             ),
             chart_refs=[
-                "destiny:male_talent",
-                "destiny:center",
-                "destiny:money_channel",
-                "destiny:female_talent",
-                "destiny:karmic_tail",
+                f"destiny:{key}" for key in ("male_talent", "center", "money_channel", "female_talent", "karmic_tail")
             ],
         ),
-        ReportSection(
-            id="section-destiny-self-search",
-            title="Что даётся вам легче, чем кажется",
-            body_markdown=(
-                "Поиск себя можно начать с переписки. Найдите несколько сообщений, в которых вас о чём-то просили. "
-                "Например, «помоги выбрать», «объясни ещё раз», «побудь со мной». Какая просьба повторяется?\n\n"
-                f"У портрета, **{_arcana(portrait)}**, своя подсказка — {portrait.interpretation}. "
-                f"Центр, **{_arcana(center)}**, предлагает другую проверку. {story.practice}\n\n"
-                "Что вам самому понравилось в этой роли? Лёгкость и удовольствие не всегда совпадают."
-            ),
-            chart_refs=["destiny:portrait", "destiny:center"],
+        chapter(
+            "self-search",
+            "Что в вас замечают при знакомстве",
+            portrait.gift if portrait != center else f"Уже при знакомстве заметно, что вы умеете {portrait.strength}.",
+            portrait.scene
+            if portrait != center
+            else "Спросите друга, чем вы запомнились ему в день знакомства. Что из этого он замечает в вас до сих пор?",
+            "portrait",
         ),
-        ReportSection(
-            id="section-destiny-socialization",
-            title="Какую роль вы берёте в компании",
-            body_markdown=(
-                "Вы с друзьями собираетесь за город. Кто-то ищет место, кто-то примиряет любителей палаток с любителями гостиниц, кто-то напоминает про дождь. Чем занимаетесь вы?\n\n"
-                f"**Социализация** в матрице — вопрос о вашем месте в общем деле. Справа стоит **{_arcana(soul_task)}**. "
-                f"Подсказка этой точки — {soul_task.interpretation}. "
-                "Вам хочется делать это и дальше или было бы интересно однажды поменяться с кем-нибудь ролями?"
-            ),
-            chart_refs=["destiny:soul_task"],
+        chapter(
+            "socialization",
+            "С чем к вам идут друзья",
+            f"«{role.request}»",
+            f"За такой просьбой часто стоит ваша способность {role.strength}. Вам нравится эта роль или вы просто привыкли соглашаться?",
+            "soul_task",
         ),
-        ReportSection(
-            id="section-destiny-spiritual",
-            title="Чем вы дорожите, когда приходится выбирать",
-            body_markdown=(
-                "Духовная гармония звучит отвлечённо. А вот два приглашения на один вечер — вполне конкретный выбор. Куда вы пошли бы, если бы точно знали, что никто не обидится?\n\n"
-                f"Верхнее число **{_arcana(higher_self)}** напоминает об умении {higher_self.interpretation}. "
-                f"В центре — **{_arcana(center)}**, его тема — {story.theme}. "
-                "Какая из этих подсказок лучше объясняет ваш выбор?"
-            ),
-            chart_refs=["destiny:higher_self", "destiny:center"],
+        chapter(
+            "spiritual",
+            "Что для вас особенно важно",
+            values.value,
+            "Вспомните выбор, которым вы довольны до сих пор. Что вы тогда решили сохранить, даже если пришлось от чего-то отказаться?",
+            "higher_self",
         ),
-        ReportSection(
-            id="section-destiny-energy",
-            title="После каких дел остаются силы",
-            body_markdown=(
-                "Бывает, что после восьми часов за любимым делом ещё охота гулять, а один короткий звонок выматывает на весь день. "
-                "Чтобы заметить свой энергетический ритм, сравните два таких вечера.\n\n"
-                f"**{_arcana(comfort)}** внизу схемы отвечает за привычный способ восстановиться, **{_arcana(money)}** на линии работы — за то, куда уходят силы. "
-                f"Если вы весь день старались {money.interpretation}, чего вам хочется теперь?\n\n"
-                "Пару дней записывайте, какое занятие хотелось продолжить и после какого вы с облегчением посмотрели на часы."
-            ),
-            chart_refs=["destiny:comfort", "destiny:money_channel"],
-        ),
+        chapter("energy", "На что незаметно уходят силы", habit.risk, habit.practice, "karmic_tail"),
         ReportSection(
             id="section-destiny-periods",
-            title="Восемь десятилетий в вопросах",
+            title="Что меняется с возрастом",
             body_markdown=_periods_markdown(matrix.life_periods),
             chart_refs=[f"destiny:age:{period.start_age}" for period in matrix.life_periods],
         ),
@@ -572,36 +500,31 @@ def _matrix_node(position: DestinyMatrixPosition) -> str:
     )
 
 
-_AGE_SCENES = {
-    0: "Вспомните двор, любимую игру или место за семейным столом. Кто рядом с вами умел {strength}?",
-    10: "Друзья зовут за компанию, дома ждут совсем другого. Помогало ли в такие минуты умение {strength}?",
-    20: "Первая работа, смена учёбы, знакомство с новой компанией. В какой из таких историй пригодилось бы умение {strength}?",
-    30: "Представьте, что двое планируют переезд и каждый по-своему понимает слово «уют». Где здесь пригодится способность {strength}?",
-    40: "В общем деле освободилась важная роль. Как она изменится, если вы возьмётесь за неё и попробуете {strength}?",
-    50: "Вас просят показать, как вы справились со сложной задачей. Как бы вы научили другого {strength}?",
-    60: "В расписании появился свободный день. Что вам хочется вернуть в него? Возможно, как раз то занятие, где можно {strength}.",
-    70: "Представьте, что близкие собирают истории о вашей жизни. Какая из них лучше всего покажет ваше умение {strength}?",
-}
-
-
 def _periods_markdown(periods: list[DestinyMatrixLifePeriod]) -> str:
     lines = [
-        "Выберите десятилетие. Если оно уже позади, вспомните один день того времени. Если впереди — представьте, что вам хотелось бы взять с собой. Числа на схеме отмечают смену тем.",
+        "Выберите десятилетие. Для каждого возраста здесь есть вопрос и пример, который можно сравнить со своим опытом.",
     ]
     questions = {start: question for start, _, _, question in _PERIOD_KEYS}
     for period in periods:
         meaning = ARCANA[period.arcana]
         question = questions.get(period.start_age, "Что вы хотели бы сохранить из этого опыта?")
-        example = _AGE_SCENES.get(period.start_age, "Вам пригодилось бы умение {strength}?").format(
-            strength=meaning.strength
-        )
+        example = {
+            0: f"Звучали ли дома похожие слова? «{meaning.family}»",
+            10: meaning.gift,
+            20: meaning.value,
+            30: meaning.relationship,
+            40: f"С такой просьбой к вам могут обращаться чаще других. «{meaning.request}»",
+            50: meaning.work,
+            60: meaning.rest,
+            70: meaning.scene,
+        }.get(period.start_age, meaning.gift)
         lines.extend(
             [
                 f"### {period.start_age}-{period.end_age} лет — {_arcana(period)}",
                 f"**Главный сюжет.** {period.focus.capitalize()}. {question}",
                 f"**Как это может проявиться.** {example}",
-                f"**Теневой риск.** {meaning.risk}",
-                f"**Практичный ориентир.** {meaning.practice}",
+                f"**Что мешает.** {meaning.risk}",
+                f"**Что попробовать.** {meaning.practice}",
             ]
         )
     return "\n\n".join(lines)

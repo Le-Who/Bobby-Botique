@@ -36,17 +36,19 @@ def test_matrix_readings_turn_each_symbol_into_different_real_life_situations():
 
 
 def test_identical_arcana_get_a_different_context_on_each_ray():
+    from app.natal.arcana import ARCANA
     from app.natal.destiny_matrix import matrix_point_reading
 
     matrix = calculate_destiny_matrix("2003-06-30")
-    center = next(p for p in matrix.positions if p.key == "center")
     points = [p for p in matrix.positions if p.kind == "intermediate"]
-    readings = [
-        matrix_point_reading(p.model_copy(update={"arcana": center.arcana, "arcana_label": center.arcana_label}))
-        for p in points
-    ]
-    assert len(set(readings)) == len(points) == 12
-    assert all(60 < len(text) <= 280 and "?" in text for text in readings)
+    for number, meaning in ARCANA.items():
+        readings = [
+            matrix_point_reading(p.model_copy(update={"arcana": number, "arcana_label": meaning.label})) for p in points
+        ]
+        assert len(set(readings)) == len(points) == 12
+        assert all(12 < len(text) <= 280 and "{" not in text for text in readings)
+        assert meaning.rest in readings and meaning.work in readings and meaning.relationship in readings
+        assert sum("?" in text for text in readings) < len(readings) // 2
 
 
 def test_repeated_endpoints_avoid_duplicate_strength_in_work_reading():
@@ -58,8 +60,9 @@ def test_repeated_endpoints_avoid_duplicate_strength_in_work_reading():
     right.arcana_label = shared.arcana_label
     right.interpretation = shared.interpretation
     work = next(s for s in build_destiny_matrix_sections(matrix) if s.id == "section-destiny-money")
-    assert work.body_markdown.count(shared.interpretation) == 1
-    assert "обоих" in work.body_markdown.lower()
+    assert work.body_markdown.count(shared.interpretation) <= 1
+    assert work.body_markdown.count("**") == 2
+    assert "destiny:comfort" in work.chart_refs and "destiny:soul_task" in work.chart_refs
 
 
 def test_calculate_destiny_matrix_uses_stable_22_arcana_positions():
@@ -151,20 +154,23 @@ def test_comfort_label_matches_the_position_interpreted_as_comfort():
 
     assert [position.key for position in comfort_positions] == ["comfort"]
     assert comfort_positions[0].arcana == 14
-    assert "Зона комфорта — **14. Умеренность**" in comfort_section.body_markdown
+    assert "*Зона комфорта · 14. Умеренность.*" in comfort_section.body_markdown
     assert "destiny:comfort" in comfort_section.chart_refs
 
 
-def test_lineage_interpretation_names_all_positions_in_each_diagonal():
+def test_lineage_keeps_both_diagonals_in_reference_and_family_phrases_in_reading():
     matrix = calculate_destiny_matrix("2003-06-30")
     sections = build_destiny_matrix_sections(matrix)
     lineage = next(section for section in sections if section.id == "section-destiny-lineage")
 
-    assert "Мужская линия соединяет **9. Отшельник**, **10. Колесо Фортуны** и **19. Солнце**" in lineage.body_markdown
-    assert (
-        "Женская линия соединяет **11. Справедливость**, **10. Колесо Фортуны** и **17. Звезда**"
-        in lineage.body_markdown
-    )
+    from app.natal.arcana import ARCANA
+
+    assert ARCANA[9].family in lineage.body_markdown
+    assert ARCANA[11].family in lineage.body_markdown
+    by_key = {line.key: line for line in matrix.lines}
+    assert by_key["male_line"].summary == "9. Отшельник → 10. Колесо Фортуны → 19. Солнце"
+    assert by_key["female_line"].summary == "11. Справедливость → 10. Колесо Фортуны → 17. Звезда"
+    assert "→" not in lineage.body_markdown
     assert {"destiny:male_talent", "destiny:center", "destiny:money_channel"} <= set(lineage.chart_refs)
     assert {"destiny:female_talent", "destiny:center", "destiny:karmic_tail"} <= set(lineage.chart_refs)
 
@@ -239,26 +245,26 @@ def test_build_destiny_matrix_sections_returns_user_facing_interpretation():
     assert len(sections) >= 9
     full_text = "\n".join(section.body_markdown for section in sections)
     lowered = full_text.lower()
-    assert "Ваша центральная энергия — **11. Справедливость**" in full_text
-    assert "портрет — **9. Отшельник**" in full_text
-    assert "денежный канал — **18. Луна**" in full_text
-    assert "Поиск себя" in full_text
-    assert "Социализация" in full_text
-    assert "Духовная гармония" in full_text
-    assert "энергетический ритм" in lowered
+    assert "Центр личности · 11. Справедливость" in full_text
+    assert "Портрет · 9. Отшельник" in full_text
+    assert "Денежный канал · 18. Луна" in full_text
+    assert "центральная энергия" not in lowered
+    assert "энергетический ритм" not in lowered
+    assert "в этой позиции" not in lowered
+    for section in sections[:-1]:
+        assert len(section.body_markdown) < 430
+        assert section.body_markdown.count("?") <= 2
+        assert "аркан" not in section.body_markdown.lower()
     assert "### 0-9 лет — 9. Отшельник" in full_text
     assert "**Главный сюжет.**" in full_text
     assert "**Как это может проявиться.**" in full_text
-    assert "**Теневой риск.**" in full_text
-    assert "**Практичный ориентир.**" in full_text
+    assert "**Что мешает.**" in full_text
+    assert "**Что попробовать.**" in full_text
     assert "Возможные события периода" not in full_text
     assert "0-9 лет" in full_text
     assert "10-19 лет" in full_text
-    assert "смен" in lowered
-    assert "например" in lowered
-    assert "тен" in lowered
+    assert "«" in full_text
     assert "когда" in lowered
-    assert "в вашем случае" in lowered
     assert "что в этой позиции должно быть" not in lowered
     assert "не прогноз" not in lowered
     assert "не заменяет" not in lowered
@@ -300,4 +306,4 @@ def test_periods_offer_distinct_questions_and_concrete_suggestions():
     assert len(cards) == 8
     assert all("?" in card and len(card) < 650 for card in cards)
     assert len({card.split("**Главный сюжет.**")[1].split("\n")[0] for card in cards}) == 8
-    assert len({card.split("**Теневой риск.**")[1].split("\n")[0] for card in cards}) > 4
+    assert len({card.split("**Что мешает.**")[1].split("\n")[0] for card in cards}) > 4

@@ -51,6 +51,7 @@ process.stdin.on('end',async()=>{
   const luna='openai-direct/gpt-6-luna',terra='openai-direct/gpt-6.1-terra',sol='openai-direct/gpt-6.1-sol',mini='openai-direct/gpt-4o-mini';
   let revision=1,conflict=false,provider='openai',loads=0,catalog=[luna,mini,terra];const writes=[];
   const routes={chat:{models:[luna],strategy:'sequential',inherit_user_model:false,service_tier:'default'},search:{models:[luna],strategy:'sequential',inherit_user_model:false,service_tier:'default'},'chat.complex':{models:[terra],strategy:'sequential',inherit_user_model:false,service_tier:'flex',reasoning_effort:'low'},'roles.generate':{models:[terra],strategy:'sequential',inherit_user_model:false}};
+  routes.natal={models:['gemini-test'],strategy:'sequential',inherit_user_model:false};
   const badLuna='openai-direct/gpt-6.1-luna';
   const modelError='Эта модель не поддерживается прямым OpenAI API. Выберите openai-direct/gpt-6-luna.';
   const allEfforts=['none','low','medium','high'];
@@ -59,6 +60,7 @@ process.stdin.on('end',async()=>{
    catalogs:[{provider:'openai',models:catalog,supported_models:[luna,terra,sol,mini],flex_models:[luna,terra,sol],
     reasoning_efforts_by_model:{[luna]:allEfforts,[terra]:allEfforts,[sol]:['low','medium','high'],[mini]:[]}}],
    processes:[...Object.entries(routes).map(([id,value])=>({id,title:id==='chat'?'Диалог':'Ответ с поиском',group:'Общение',editable:true,user_model_allowed:false,service_tier_explicit:true,service_tiers:['default','flex'],...value,
+    ...(id==='natal'?{title:'Натальная интерпретация',group:'Астрология',user_model_allowed:true,service_tier_explicit:!!value.service_tier,openai_model_choices:[sol,terra,luna],reasoning_efforts:allEfforts,flex_standard_recovery:false}:{}),
     ...(id==='roles.generate'?{title:'Роли: создание инструкции',user_model_allowed:true,service_tier_explicit:false,openai_model_choices:[sol,terra,luna],reasoning_efforts:allEfforts,flex_standard_recovery:false}:{}),
    })),
     {id:'research',title:'Agentic research',models:['gemini-test'],editable:true,openai_model_choices:[],reasoning_efforts:[],service_tiers:['default']}],
@@ -187,6 +189,24 @@ process.stdin.on('end',async()=>{
   assert.equal(await research.locator('.model-picker').count(),0);
   assert.equal(await research.getByLabel('Тариф обработки',{exact:true}).isVisible(),false);
   assert.equal(await research.getByLabel('Reasoning effort',{exact:true}).isVisible(),false);
+  const natal=page.locator('article[data-id="natal"]');
+  const natalTier=natal.getByLabel('Тариф обработки',{exact:true});
+  await natal.getByLabel('Выбрать модель OpenAI 1').selectOption(luna);
+  assert.equal(await natalTier.isVisible(),true);
+  assert.equal(await natalTier.inputValue(),'default');
+  const base=natal.getByLabel('Сначала пробовать базовую модель Gemini');
+  await base.check();
+  assert.equal(await natalTier.locator('option[value="flex"]').evaluate(option=>option.disabled),true);
+  await base.uncheck();
+  assert.equal(await natalTier.locator('option[value="flex"]').evaluate(option=>option.disabled),false);
+  for(const [next,rev] of [['flex','10'],['default','11']]){
+    await natalTier.selectOption(next);
+    await natal.getByRole('button',{name:'Сохранить маршрут',exact:true}).click();
+    await page.waitForFunction(rev=>document.querySelector('#revision').textContent.includes(rev),rev);
+    assert.deepEqual(routes.natal.models,[luna]);
+    assert.equal(routes.natal.service_tier,next);
+    assert.equal(await natalTier.inputValue(),next);
+  }
   assert.deepEqual(errors,[]);
   process.stdout.write('Model/tier save, incompatible combination, CAS conflict, profile round-trip, catalog addition and mobile passed.\n');
  }finally{await browser.close();}

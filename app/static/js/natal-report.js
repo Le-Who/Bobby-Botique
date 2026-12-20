@@ -7,7 +7,7 @@
   function updateNavigation() {
     const scrollPadding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
     const threshold = Math.max(scrollPadding, (navigation?.getBoundingClientRect().bottom || 0) + 30) + 2;
-    let current = '#overview';
+    let current = navigationLinks[0]?.getAttribute('href');
     navigationLinks.forEach((link) => {
       const section = document.getElementById(link.getAttribute('href').slice(1));
       if (section && section.getBoundingClientRect().top <= threshold) current = link.getAttribute('href');
@@ -284,8 +284,7 @@
     summary.append(label, takeaway);
     const [reading, question] = splitQuestion(card.querySelector('small').textContent);
     const body = document.createElement('p');
-    const meaning = card.querySelector('span')?.textContent;
-    body.textContent = meaning ? meaning + '. ' + reading : reading;
+    body.textContent = reading;
     story.append(summary, body);
     if (question) {
       const prompt = document.createElement('p');

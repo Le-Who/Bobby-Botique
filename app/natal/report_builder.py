@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 from app.natal.aspect_readings import aspect_meaning, aspect_reading, aspect_takeaway
 from app.natal.calculator import ASPECT_ANGLES, zodiac_sign
 from app.natal.destiny_matrix import (
+    build_destiny_matrix_sections,
+    can_refresh_matrix,
     matrix_calculations,
     matrix_line_reading,
     matrix_point_reading,
@@ -56,13 +58,15 @@ _LEGACY_PERIOD_LINE_RE = re.compile(
 )
 _PERIOD_HEADING_RE = re.compile(r"^###\s+(?P<age>[^—\n]+?)\s+—\s+(?P<arcana>.+?)\s*$")
 _PERIOD_FIELD_RE = re.compile(
-    r"^\*\*(?P<label>Главный сюжет|Как это может проявиться|Теневой риск|Практичный ориентир)\.\*\*\s*"
+    r"^\*\*(?P<label>Главный сюжет|Как это может проявиться|Теневой риск|Практичный ориентир|Что мешает|Что попробовать)\.\*\*\s*"
     r"(?P<value>.*)$"
 )
 _PERIOD_FIELD_KEYS = {
     "Главный сюжет": "story",
     "Как это может проявиться": "manifestation",
     "Теневой риск": "shadow",
+    "Что мешает": "shadow",
+    "Что попробовать": "guidance",
     "Практичный ориентир": "guidance",
 }
 
@@ -107,7 +111,8 @@ def build_hosted_report_html(report: NatalReport, *, script_nonce: str = "") -> 
     reading_html = _full_reading_html(full_sections)
     visual_layers = _visual_layers(report, display_sections, reading_html)
     digest = _digest_html(reading_digest(report.chart, display_sections))
-    result_shell = _result_shell(report, title, visual_layers, display_sections, has_digest=bool(digest))
+    chapter_start = '<section class="chapters">' if digest else '<section class="chapters" id="full-reading">'
+    result_shell = _result_shell(report, title, visual_layers, display_sections, digest=digest)
     positions_html = _positions_reference_html(positions)
     has_natal = bool(report.chart.planets)
     if has_natal:
@@ -131,8 +136,8 @@ def build_hosted_report_html(report: NatalReport, *, script_nonce: str = "") -> 
         '<link rel="stylesheet" href="/static/css/natal-report.css">'
         "</head><body><main>"
         f"{result_shell}"
-        f'<section id="full-reading">{digest}'
-        '<div class="section-head" id="chapters"><h2>Полный разбор</h2><p>Откройте любую тему, чтобы прочитать пример.</p></div>'
+        f"{chapter_start}"
+        '<div class="section-head" id="chapters"><h2>Полный разбор</h2><p>Нажмите на тему, чтобы прочитать пример.</p></div>'
         f"{reading_html}</section>"
         f"{positions_html}"
         f'<footer class="footer">{telegraph}'
@@ -144,16 +149,31 @@ def build_hosted_report_html(report: NatalReport, *, script_nonce: str = "") -> 
 def _digest_html(items: list[tuple[str, str, str]]) -> str:
     if not items:
         return ""
+    icons = {
+        "section-identity": "spark",
+        "section-emotions": "moon",
+        "section-love": "heart",
+        "section-work-money": "work",
+        "section-aspects": "link",
+        "section-destiny-matrix": "sun",
+        "section-destiny-relationships": "conversation",
+        "section-destiny-money": "work",
+        "section-destiny-comfort": "moon",
+        "section-destiny-energy": "bolt",
+    }
     rows = []
     for key, category, takeaway in items:
+        symbol = _ui_icon(icons.get(key, "bolt"))
         rows.append(
-            f'<a href="#{key}"><span class="digest-topic">{html.escape(category)}</span>'
+            f'<a href="#{key}"><span class="digest-symbol">{symbol}</span>'
+            f'<span class="digest-topic">{html.escape(category)}</span>'
             f"<strong>{html.escape(takeaway)}</strong>"
             f'<span class="point-arrow" aria-hidden="true">{_ui_icon("chevron")}</span></a>'
         )
     return (
         '<nav class="reading-digest" aria-labelledby="digest-title">'
         '<h2 id="digest-title">Главное за минуту</h2>'
+        "<p>Выберите строчку, чтобы увидеть пример из жизни.</p>"
         f'<div class="digest-items">{"".join(rows)}</div></nav>'
     )
 
@@ -170,7 +190,7 @@ def _full_reading_html(full_sections: list[tuple[ReportSection, str]]) -> str:
                 "natal",
                 "Натальная карта",
                 "Разбор натальной карты",
-                "О личности, привычных реакциях, отношениях и самореализации.",
+                "Как вы ведёте себя в работе, дружбе и любви.",
                 natal_sections,
             )
         )
@@ -180,7 +200,7 @@ def _full_reading_html(full_sections: list[tuple[ReportSection, str]]) -> str:
                 "destiny",
                 "Матрица судьбы",
                 "Разбор матрицы судьбы",
-                "Числа и арканы здесь служат поводом для размышления. Вы сами решаете, какие образы вам близки.",
+                "У каждого числа своя тема. Сравните примеры со своим опытом.",
                 destiny_sections,
             )
         )
@@ -398,21 +418,68 @@ _LEGACY_FALLBACK = (
 )
 
 
+_PREVIOUS_READINGS = {
+    "section-summary": ("Один день без планов", "Представьте, что завтра у вас вдруг освободился целый день."),
+    "section-identity": ("Когда вы чувствуете себя собой", "Здесь речь о том, что хочется выбрать самому"),
+    "section-emotions": ("Как вы приходите в себя после трудного дня", "По Луне смотрят, в какой обстановке"),
+    "section-thinking": ("Как вы находите нужные слова", "По Меркурию можно поразмышлять"),
+    "section-love": ("По каким мелочам вы узнаёте симпатию", "Венера рассказывает о вкусе и симпатии."),
+    "section-action": ("Что помогает вам решиться", "Здесь интересно, как вы начинаете дело"),
+    "section-work-money": ("Сколько стоит ваше время", "За этими минутами иногда стоят годы учёбы"),
+    "section-shadow-patterns": (
+        "Когда привычная защита мешает",
+        "Попробуйте восстановить минуту перед привычной реакцией.",
+    ),
+    "section-relationships": ("Что для вас значит «я рядом»", "Спросите друг друга, какой знак внимания запомнился"),
+    "section-growth": ("Чему хочется научиться дальше", "Выберите маленькую пробу."),
+    "section-ascendant": ("Какими вас видят в первые пять минут", "Так называют знак, который восходил"),
+    "section-aspects": ("Какие желания уживаются, а какие спорят", "У каждой планеты в этой истории своя роль."),
+    "section-destiny-matrix": ("Что в вас замечают сразу", "Ваша центральная энергия —"),
+    "section-destiny-comfort": ("К чему вы возвращаетесь за передышкой", "Вечер наконец свободен."),
+    "section-destiny-relationships": ("Как вы договариваетесь о близости", "Это один из сюжетов линии отношений."),
+    "section-destiny-money": ("За что на самом деле ценят вашу работу", "В матрице это ваш денежный канал"),
+    "section-destiny-lineage": (
+        "Какие семейные привычки остались с вами",
+        "С таких мелочей удобно читать две диагонали",
+    ),
+    "section-destiny-self-search": ("Что даётся вам легче, чем кажется", "Поиск себя можно начать с переписки."),
+    "section-destiny-socialization": ("Какую роль вы берёте в компании", "Вы с друзьями собираетесь за город."),
+    "section-destiny-spiritual": ("Чем вы дорожите, когда приходится выбирать", "Духовная гармония звучит отвлечённо."),
+    "section-destiny-energy": ("После каких дел остаются силы", "Чтобы заметить свой энергетический ритм"),
+    "section-destiny-periods": ("Восемь десятилетий в вопросах", "Числа на схеме отмечают смену тем."),
+}
+
+
+def _previous_reading(section: ReportSection) -> bool:
+    signature = _PREVIOUS_READINGS.get(section.id)
+    return bool(signature and section.title == signature[0] and signature[1] in section.body_markdown)
+
+
 def _display_sections(report: NatalReport) -> list[ReportSection]:
-    sections = _merge_related_sections(report.sections)
-    raw_sections = {
+    """Refresh known built-in copy from the saved chart, preserving custom prose and topic selection."""
+    old = {section.id for section in report.sections if _previous_reading(section)}
+    raw = {
         section.id
-        for section in sections
-        if section.id in {"section-summary", "section-aspects"} and section.body_markdown.startswith(_LEGACY_FALLBACK)
+        for section in report.sections
+        if section.id in {"section-summary", "section-aspects"}
+        and report.chart.planets
+        and section.body_markdown.startswith(_LEGACY_FALLBACK)
     }
-    if not raw_sections or not report.chart.planets:
-        return sections
-    readable = {section.id: section for section in build_local_sections(report.chart)}
-    return [
-        readable[section.id] if section.id in raw_sections else section
-        for section in sections
-        if section.id not in raw_sections or section.id in readable
-    ]
+    if not old and not raw:
+        return _merge_related_sections(report.sections)
+    replacements: dict[str, ReportSection] = {}
+    if report.chart.planets and (raw or any(not key.startswith("section-destiny-") for key in old)):
+        replacements.update((s.id, s) for s in build_local_sections(report.chart))
+    matrix = report.chart.destiny_matrix
+    if matrix and any(key.startswith("section-destiny-") for key in old) and can_refresh_matrix(matrix):
+        replacements.update((s.id, s) for s in build_destiny_matrix_sections(matrix))
+    return _merge_related_sections(
+        [
+            replacements.get(s.id, s) if s.id in old or s.id in raw else s
+            for s in report.sections
+            if s.id not in raw or s.id in replacements
+        ]
+    )
 
 
 def _merge_related_sections(sections: list[ReportSection]) -> list[ReportSection]:
@@ -479,6 +546,12 @@ def _footer_note_html(note: str) -> str:
 
 def _ui_icon(name: str) -> str:
     shapes = {
+        "spark": '<path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM18 2v6m-3-3h6"/>',
+        "heart": '<path d="M12 21 4 13C-2 6 7 0 12 7C17 0 26 6 20 13Z"/>',
+        "conversation": '<path d="M4 16Q2 14 2 10C2 1 18 1 18 10Q18 17 9 17L4 20ZM12 20Q15 21 17 20L21 22 20 18Q23 15 21 11"/>',
+        "link": '<circle cx="8" cy="12" r="6"/><circle cx="16" cy="12" r="6"/>',
+        "work": '<rect x="2" y="7" width="20" height="13" rx="3"/><path d="M8 7V4h8v3M3 12Q12 16 21 12M12 13v3"/>',
+        "bolt": '<path d="m14 2-10 12h7l-1 8 10-12h-7Z"/>',
         "sun": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
         "moon": '<path d="M12 3A9 9 0 1 0 21 12A9 9 0 0 1 12 3Z"/>',
         "ascendant": '<path d="M12 21V3M7 8l5-5 5 5"/>',
@@ -493,13 +566,24 @@ def _ui_icon(name: str) -> str:
 
 
 def _result_shell(
-    report: NatalReport, title: str, visual_layers: str, sections: list[ReportSection], *, has_digest: bool
+    report: NatalReport, title: str, visual_layers: str, sections: list[ReportSection], *, digest: str
 ) -> str:
-    reading_links = (
-        '<a href="#full-reading">Главное</a><a href="#chapters">Разбор</a>'
-        if has_digest
-        else '<a href="#full-reading">Разбор</a>'
+    diagram_label = (
+        "Схемы"
+        if report.chart.planets and report.chart.destiny_matrix
+        else "Карта"
+        if report.chart.planets
+        else "Матрица"
     )
+    if digest:
+        links = (
+            '<a href="#full-reading" aria-current="location">Главное</a>'
+            f'<a href="#overview">{diagram_label}</a>'
+            '<a href="#chapters">Разбор</a>'
+        )
+    else:
+        links = '<a href="#overview" aria-current="location">Обзор</a><a href="#full-reading">Разбор</a>'
+    intro = f'<section id="full-reading">{digest}</section>' if digest else ""
     heading = html.escape(title)
     if report.chart.planets and report.chart.destiny_matrix:
         heading = f'<span class="long-title">{heading}</span><span class="short-title">Карта и матрица</span>'
@@ -507,8 +591,8 @@ def _result_shell(
         f'<header class="report-masthead"><span class="brand-mark" aria-hidden="true">{_ui_icon("sun")}</span>'
         f'<h1 id="overview-title">{heading}</h1></header>'
         '<nav class="report-nav" aria-label="Разделы результата">'
-        '<a href="#overview" aria-current="location">Обзор</a>'
-        f'{reading_links}<a href="#positions">Расчёты</a></nav>'
+        f'{links}<a href="#positions">Расчёты</a></nav>'
+        f"{_calculation_note_html(report)}{intro}"
         '<section id="overview" class="result-shell" aria-labelledby="overview-title">'
         '<p class="sr-only">Ваш результат уже готов</p>'
         f"{visual_layers}"
@@ -607,7 +691,7 @@ def _first_natal_section_id(sections: list[ReportSection]) -> str:
     for section in sections:
         if not section.id.lower().startswith("section-destiny"):
             return section.id
-    return "full-reading"
+    return "chapters"
 
 
 def _position_group(key: str, title: str, cards: list[str], note: str = "") -> str:
@@ -727,9 +811,11 @@ def _matrix_groups(matrix: DestinyMatrixData, section_ids: set[str]) -> str:
     by_key = {p.key: p for p in matrix.positions}
     for line in matrix.lines:
         headline, reading = matrix_line_reading(line, by_key)
-        target = {"love_line": "section-destiny-relationships", "money_line": "section-destiny-money"}.get(
-            line.key, "section-destiny-lineage"
-        )
+        target = {
+            "love_line": "section-destiny-relationships",
+            "money_line": "section-destiny-money",
+            "karmic_tail": "section-destiny-energy",
+        }.get(line.key, "section-destiny-lineage")
         lines.append(
             _position_card(
                 target if target in section_ids else None,
@@ -794,8 +880,26 @@ def _planet_target_section(planet_key: str, section_ids: set[str]) -> str | None
     return next((key for key in (target, raw) if key in section_ids), None)
 
 
+_CHAPTER_TOPICS = {
+    "section-summary": "Главное",
+    "section-love": "Любовь",
+    "section-destiny-matrix": "Сильная сторона",
+    "section-destiny-comfort": "Отдых",
+    "section-destiny-relationships": "Отношения",
+    "section-destiny-money": "Работа и деньги",
+    "section-destiny-lineage": "Семья",
+    "section-destiny-self-search": "Первое впечатление",
+    "section-destiny-socialization": "Дружба",
+    "section-destiny-spiritual": "Ценности",
+    "section-destiny-energy": "Усталость",
+    "section-destiny-periods": "По десятилетиям",
+}
+
+
 def _section_category(section: ReportSection) -> str:
     section_id = section.id.lower()
+    if section_id in _CHAPTER_TOPICS:
+        return _CHAPTER_TOPICS[section_id]
     title = section.title.lower()
     if "destiny" in section_id or "матриц" in title:
         return "Матрица судьбы"
@@ -1108,9 +1212,7 @@ def _visual_layers(report: NatalReport, sections: list[ReportSection], reading_h
         svg = _hosted_wheel(report, redirects)
         aside = _quick_positions_html(report, sections)
         if svg or aside:
-            layers.append(
-                _visual_stage_html("chart", "Натальная карта", svg, aside, notice=_calculation_note_html(report))
-            )
+            layers.append(_visual_stage_html("chart", "Натальная карта", svg, aside))
     if chart.destiny_matrix is not None:
         fallback = "#section-destiny-periods" if "section-destiny-periods" in ids else "#positions"
         redirects = {f"#period-{age}": fallback for age in range(0, 80, 10) if f'id="period-{age}"' not in reading_html}
@@ -1145,7 +1247,7 @@ def _aspect_legend(svg: str) -> str:
     return f'<div class="aspect-key">{"".join(items)}</div>' if items else ""
 
 
-def _visual_stage_html(kind: str, title: str, svg: str, aside: str, *, notice: str = "") -> str:
+def _visual_stage_html(kind: str, title: str, svg: str, aside: str) -> str:
     diagram_id = f"{kind}-diagram"
     hint = "Выберите планету" if kind == "chart" else "Выберите число"
     legend = _aspect_legend(svg) if kind == "chart" else ""
@@ -1163,7 +1265,7 @@ def _visual_stage_html(kind: str, title: str, svg: str, aside: str, *, notice: s
         else ""
     )
     visual = (
-        f'<div class="{kind}-stage">{notice}<div class="visual-tools">'
+        f'<div class="{kind}-stage"><div class="visual-tools">'
         f'<span class="diagram-label">{html.escape(title)}</span>'
         f'<span class="diagram-hint" hidden>{hint}</span>{mode_switch}'
         f'<button type="button" class="visual-zoom-toggle" aria-controls="{diagram_id}" '
@@ -1172,7 +1274,7 @@ def _visual_stage_html(kind: str, title: str, svg: str, aside: str, *, notice: s
         f'role="region" aria-label="{html.escape(title)}: схема с прокруткой">'
         f"{svg}</div>{aspect_tools}{legend}</div>"
         if svg
-        else notice
+        else ""
     )
     return (
         f'<section id="{kind}-stage" class="diagram-stage" aria-label="{html.escape(title)}">{visual}'
@@ -1195,14 +1297,16 @@ def _visual_stage_html(kind: str, title: str, svg: str, aside: str, *, notice: s
 def _destiny_target_section(position_key: str, section_ids: set[str]) -> str | None:
     target_by_position = {
         "center": "section-destiny-matrix",
-        "portrait": "section-destiny-matrix",
+        "portrait": "section-destiny-self-search"
+        if "section-destiny-self-search" in section_ids
+        else "section-destiny-matrix",
         "higher_self": "section-destiny-spiritual",
         "soul_task": "section-destiny-socialization",
         "comfort": "section-destiny-comfort",
         "female_talent": "section-destiny-relationships",
         "money_channel": "section-destiny-money",
         "male_talent": "section-destiny-lineage",
-        "karmic_tail": "section-destiny-lineage",
+        "karmic_tail": "section-destiny-energy",
     }
     if position_key.startswith("axis_"):
         position_key = {"top": "higher_self", "right": "soul_task", "bottom": "comfort", "left": "portrait"}.get(

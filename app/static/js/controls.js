@@ -471,7 +471,8 @@
     checkbox.disabled = item.user_model_allowed === false;
     if (checkbox.disabled) checkbox.title = "Модель ответа задаёт активный профиль администратора.";
     if ((item.capabilities || []).includes("provider_order")) inherit.hidden = true;
-    inherit.append(checkbox, element("span", "", pollinations ? "Пробовать базовую модель режима первой" : "Учитывать модель пользователя"));
+    const inheritLabel = id === "natal" ? "Сначала пробовать базовую модель Gemini" : "Учитывать модель пользователя";
+    inherit.append(checkbox, element("span", "", pollinations ? "Пробовать базовую модель режима первой" : inheritLabel));
     if (checkbox.disabled) inherit.append(element("span", "muted", "Активный профиль задаёт модель ответа; выбор пользователя не применяется."));
     const options = element("div", "options");
     if (!pollinations) options.append(strategyField);
@@ -517,7 +518,8 @@
     reasoning.value = storedEffort;
     const reasoningField = element("label", "field", "Рассуждения OpenAI");
     const reasoningNote = element("span", "muted", "Уровень рассуждений задаёт администратор. По умолчанию модели используется базовый режим выбранной модели. Более высокий уровень может увеличить задержку и расход токенов.");
-    if (!checkbox.disabled && !inherit.hidden) reasoningNote.textContent += " При наследовании учитывается только модель пользователя, которая поддерживает заданный уровень.";
+    if (id === "natal") reasoningNote.textContent += " Если задать уровень вручную, базовая модель Gemini пропускается.";
+    else if (!checkbox.disabled && !inherit.hidden) reasoningNote.textContent += " При наследовании учитывается только модель пользователя, которая поддерживает заданный уровень.";
     reasoningField.append(reasoning);
     options.append(reasoningNote);
     options.append(reasoningField);

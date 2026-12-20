@@ -332,8 +332,8 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
         ("app/games/daily_trivia_authoring.py", "audit_semantic_bank"),
     ),
     "natal": _row(
-        "ProviderRouter: Gemini model plan / Markdown",
-        "Интерпретация рассчитанной натальной карты и проверка качества разделов.",
+        "ProviderRouter: Gemini / OpenAI Responses, Markdown",
+        "Интерпретация и исправление текста используют один маршрут. Для прямого OpenAI доступны Standard и Flex.",
         "Сохранённые натальные отчёты не перегенерируются этим контролом.",
         ("app/natal/llm.py", "generate_interpretation"),
     ),

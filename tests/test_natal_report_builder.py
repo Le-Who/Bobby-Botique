@@ -69,16 +69,17 @@ def test_plain_reading_keeps_numbers_in_reference_and_links_the_short_version(sa
     for topic in ("identity", "emotions", "aspects", "destiny-matrix", "destiny-money", "destiny-relationships"):
         assert f'href="#section-{topic}"' in digest
     assert "0,91°" not in body and "орб" not in body.lower()
-    assert 'class="reflection"' in body
+    assert html.index('class="reading-digest"') < html.index('id="overview"')
     for topic in ("summary", "destiny-matrix", "destiny-money", "destiny-relationships"):
         chapter = body.split(f'<details id="section-{topic}"', 1)[1].split("</details>", 1)[0]
-        assert chapter.count('class="reflection"') == 1
+        assert chapter.count('class="reflection"') <= 1
+        assert '<div class="reading-body"><p><b>' in chapter
     assert 'class="point-math"' in html
     positions = html.split('<details id="positions"', 1)[1]
     assert "0,91°" in positions and "24°05′" in positions
     assert 'data-headline="' in positions and 'data-headline="Телец"' in positions
     mirrored = build_telegraph_markdown(sample_natal_report)
-    assert mirrored.index("Один день без планов") < mirrored.index("| Орб |")
+    assert mirrored.index("Что бывает трудно сказать вслух") < mirrored.index("| Орб |")
     assert "0,91°" in mirrored
 
 
@@ -107,7 +108,7 @@ def test_short_reading_uses_a_matching_thought_and_a_linked_pair(sample_natal_re
     digest = html.split('class="reading-digest"', 1)[1].split("</nav>", 1)[0]
     assert lead in digest and "Ещё чуть-чуть" not in digest
     assert "Солнце и Венера" in digest and "Солнце и Луна" not in digest
-    assert 'href="#full-reading">Главное</a>' in html and 'href="#chapters">Разбор</a>' in html
+    assert 'href="#full-reading" aria-current="location">Главное</a>' in html and 'href="#chapters">Разбор</a>' in html
     assert lead in build_telegraph_markdown(sample_natal_report).split("## Характер", 1)[0]
 
 
@@ -202,9 +203,60 @@ def test_legacy_mechanical_notes_get_a_readable_equivalent_without_touching_stor
     snapshot = sample_natal_report.model_copy(deep=True)
     for rendered in (build_hosted_report_html(sample_natal_report), build_telegraph_markdown(sample_natal_report)):
         assert "sun square moon" not in rendered and "LLM-интерпретация" not in rendered
-        assert "Солнце и Луна — квадрат" in rendered and "Один день без планов" in rendered
+        assert "Солнце и Луна — квадрат" in rendered and "Что бывает трудно сказать вслух" in rendered
         assert "Авторский текст на месте." in rendered
     assert sample_natal_report == snapshot
+
+
+def test_saved_template_chapters_refresh_in_both_views_without_changing_the_report(sample_natal_report):
+    report = sample_natal_report
+    report.chart.destiny_matrix = calculate_destiny_matrix("2003-06-30")
+    report.sections = [
+        ReportSection(
+            id="section-identity",
+            title="Когда вы чувствуете себя собой",
+            body_markdown="За новыми идеями вы идёте в мастерскую к друзьям.",
+        ),
+        ReportSection(
+            id="section-summary",
+            title="Один день без планов",
+            body_markdown="Представьте, что завтра у вас вдруг освободился целый день.",
+        ),
+        ReportSection(
+            id="section-destiny-money",
+            title="За что на самом деле ценят вашу работу",
+            body_markdown="В матрице это ваш денежный канал — текст из старого шаблона.",
+        ),
+    ]
+    snapshot = report.model_copy(deep=True)
+    for view in (build_hosted_report_html(report), build_telegraph_markdown(report)):
+        personal = view.index("За новыми идеями вы идёте в мастерскую к друзьям.")
+        assert personal < view.index("Что бывает трудно сказать вслух") < view.index("За что вам готовы платить")
+        assert "Один день без планов" not in view and "текст из старого шаблона" not in view
+        assert "Как вы ведёте разговор" not in view and "Что меняется с возрастом" not in view
+    assert report == snapshot
+
+
+@pytest.mark.parametrize("legacy", ["partial", "different_system", "different_label"])
+def test_unrecognized_saved_matrix_keeps_its_original_chapter(sample_natal_report, legacy):
+    matrix = calculate_destiny_matrix("2003-06-30")
+    if legacy == "partial":
+        matrix.positions = [p for p in matrix.positions if p.key != "money_channel"]
+    elif legacy == "different_system":
+        matrix.system = "legacy"
+    else:
+        matrix.life_periods[0].arcana_label = "Другой символ"
+    sample_natal_report.chart.destiny_matrix = matrix
+    sample_natal_report.sections = [
+        ReportSection(
+            id="section-destiny-money",
+            title="За что на самом деле ценят вашу работу",
+            body_markdown="В матрице это ваш денежный канал из прежней версии.",
+        )
+    ]
+    for view in (build_hosted_report_html(sample_natal_report), build_telegraph_markdown(sample_natal_report)):
+        assert "ваш денежный канал из прежней версии" in view
+        assert "За что вам готовы платить" not in view
 
 
 def test_reference_covers_all_houses_angles_aspects_and_retrograde_motion(sample_natal_report):
@@ -455,8 +507,9 @@ def test_hosted_report_explains_destiny_matrix_positions_as_result_cards(sample_
     assert "Матрица судьбы" in html
     assert 'class="matrix-insight-grid"' not in html
     assert "Снимок разбора" not in html
-    assert "Ваша центральная энергия" in full_reading
-    assert "портрет —" in full_reading
+    assert "Центр личности · " in full_reading
+    assert "Портрет · " in full_reading
+    assert "Ваша центральная энергия" not in full_reading
     assert "Денежный канал" in html
     assert "кармический хвост" in html
     assert "Архетипы показывают паттерны, а не фиксированную судьбу" not in html

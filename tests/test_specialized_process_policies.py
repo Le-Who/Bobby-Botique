@@ -147,6 +147,117 @@ async def test_natal_interpretation_and_repair_keep_explicit_plan(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "models,tier,effort",
+    [
+        (["openai-direct/gpt-6-luna"], "flex", "low"),
+        (["openai-direct/gpt-6.1-terra"], "default", None),
+        (["gemini-3.6-flash", "openai-direct/gpt-6-luna"], "default", None),
+    ],
+)
+async def test_natal_openai_plan_is_pinned_for_interpretation_and_repair(monkeypatch, models, tier, effort):
+    from app.natal import llm
+    from app.natal.models import ChartData, InputQuality, TimePrecision
+    from app.process_policies import resolve_policy_value
+    from app.providers.openai import responses_payload
+    from app.providers.stream_types import (
+        FinishReason,
+        GroundingReport,
+        ProviderKind,
+        RouteUsed,
+        StreamCompleted,
+        TextDelta,
+        TokenUsage,
+    )
+
+    policy = resolve_policy_value(
+        "natal", {"models": models, "service_tier": tier, "reasoning_effort": effort}, (), revision=27
+    )
+    resolve = AsyncMock(return_value=policy)
+    monkeypatch.setattr(llm, "resolve_process", resolve)
+    calls = []
+
+    class Router:
+        async def stream(self, request):
+            calls.append(request)
+            yield TextDelta("## section-summary | Мой день\n")
+            yield TextDelta("Сначала." if len(calls) == 1 else "После исправления.")
+            yield StreamCompleted(
+                finish_reason=FinishReason.from_raw("STOP"),
+                usage=TokenUsage(total=10),
+                grounding=GroundingReport(),
+                route=RouteUsed(provider=ProviderKind.OPENAI, requested_model=models[-1], actual_model=models[-1]),
+            )
+
+    monkeypatch.setattr("app.providers.get_provider_router", lambda: Router())
+    monkeypatch.setattr(llm, "_sections_need_quality_repair", lambda sections: len(calls) == 1)
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[],
+        aspects=[],
+    )
+    result = await llm.generate_interpretation(chart, user_id=1, chat_id=2)
+    assert result[0].body_markdown == "После исправления."
+    resolve.assert_awaited_once()
+    assert len(calls) == 2 and "Сначала." in calls[1].turns[0].parts[0].text
+    for request in calls:
+        assert request.models == tuple(models)
+        assert request.service_tier.value == tier and request.policy_revision == 27
+        assert request.openai_uses_model_default is (effort is None)
+        assert (request.thinking_level.value if request.thinking_level else None) == effort
+        assert not request.allow_model_fallback and not request.allow_standard_recovery
+        assert not request.allow_deferred
+        assert (request.scope.user_id, request.scope.chat_id) == (1, 2)
+        payload = await responses_payload(request, models[-1])
+        assert payload["model"] == models[-1].removeprefix("openai-direct/")
+        assert payload["service_tier"] == tier and payload["store"] is False
+        assert payload["input"][0]["content"][0]["text"] == request.turns[0].parts[0].text
+        if effort:
+            assert payload["reasoning"]["effort"] == effort
+
+
+@pytest.mark.asyncio
+async def test_incomplete_natal_flex_stream_discards_partial_text_and_stays_local(monkeypatch, caplog):
+    from app.natal import llm
+    from app.natal.local_reading import build_local_sections
+    from app.natal.models import ChartData, InputQuality, PlanetPosition, TimePrecision
+    from app.process_policies import resolve_policy_value
+    from app.providers.stream_types import TextDelta
+
+    policy = resolve_policy_value(
+        "natal", {"models": ["openai-direct/gpt-6-luna"], "service_tier": "flex"}, (), revision=28
+    )
+    monkeypatch.setattr(llm, "resolve_process", AsyncMock(return_value=policy))
+    calls = []
+
+    class Router:
+        get_response = AsyncMock()
+        execute_gemini_model_plan = AsyncMock()
+
+        async def stream(self, request):
+            calls.append(request)
+            yield TextDelta("## section-summary | Черновик\nФрагмент до обрыва")
+
+    monkeypatch.setattr("app.providers.get_provider_router", lambda: Router())
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[PlanetPosition(key="sun", label="Солнце", sign="Дева", longitude=155, degree_in_sign=5)],
+        aspects=[],
+    )
+    sections = await llm.generate_interpretation(chart, user_id=1, chat_id=2)
+    assert sections == build_local_sections(chart)
+    assert len(calls) == 1 and calls[0].service_tier.value == "flex"
+    Router.get_response.assert_not_awaited()
+    Router.execute_gemini_model_plan.assert_not_awaited()
+    assert "stage=interpretation plan=openai reason=RuntimeError" in caplog.text
+    assert "Фрагмент до обрыва" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_tarot_preparation_uses_explicit_plan_for_each_card(monkeypatch):
     from app import tarot_daily as tarot
 

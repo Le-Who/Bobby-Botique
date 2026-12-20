@@ -22,8 +22,11 @@ a city sends its catalog ID and country code. The search text stays out of
 URLs. Disabling `NATAL_REPORTS_ENABLED` closes the questionnaire, lookup and
 submission routes for new input.
 
-When at least two takeaways have matching chapters, **Главное** links each
-one to its full explanation. **Разбор** opens the chapter list directly.
+When at least two takeaways have matching chapters, the page starts with
+**Главное**. Each line opens a chapter with an everyday example. Time
+uncertainty appears above the reading. **Схемы** opens both diagrams in
+combined reports. Single reports use **Карта** or **Матрица**.
+**Разбор** opens the chapter list directly.
 **Расчёты** holds the reference data. An individual point also has a
 collapsed **Детали расчёта** control when extra data is available.
 The plain-text mirror places its reference tables after the reading.
@@ -59,9 +62,14 @@ The plain-text mirror places its reference tables after the reading.
   With scripts disabled, both diagrams, links, native disclosures and the
   positions list remain available.
 
-A missing or invalid model reading falls back to local scenes tied to the
-calculated signs. If a repair is requested, its response goes through the
-same checks for structure and signs. The aspect chapter uses local stories
+The [natal process setting](runtime-controls.md) selects Gemini or direct
+OpenAI for new interpretations. A repair uses the same model order, tier
+and reasoning setting. Both responses are checked for structure, readable
+length, repetition and consistency with the calculated signs. Missing or
+invalid readings fall back to local scenes tied to the calculated signs.
+When rendering a saved report, the web and text views can replace known
+previous templates from stored chart data without a model call or a write
+to storage. They keep custom text and the selected topics. The aspect chapter uses local stories
 if its pair headings are absent or disagree with the chart. These are
 examples for reflection. The astronomical fixtures check positions only.
 

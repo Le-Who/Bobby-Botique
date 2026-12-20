@@ -19,7 +19,7 @@ def test_legacy_policy_shape_and_default_tier_are_preserved():
     assert resolve_policy_value("chat", None, ("gemini-test",)).service_tier.value == "default"
 
 
-@pytest.mark.parametrize("process", [*LIVE_PROCESS_IDS, "summary"])
+@pytest.mark.parametrize("process", [*LIVE_PROCESS_IDS, "summary", "natal"])
 def test_supported_openai_process_can_choose_flex_independently_of_model(process):
     value = validate_policy(process, {"models": [LUNA], "service_tier": "flex"})
     assert value["models"] == [LUNA]
@@ -31,6 +31,9 @@ def test_supported_openai_process_can_choose_flex_independently_of_model(process
     "process,models,tier",
     [
         ("research", [LUNA], "flex"),
+        ("natal", [LUNA, "gemini-test"], "flex"),
+        ("natal", ["openai-direct/gpt-4.1-mini"], "flex"),
+        ("natal", ["opencode-go/big-pickle"], "default"),
         ("image.pollinations", [LUNA], "flex"),
         ("chat", ["gemini-test"], "flex"),
         ("chat", ["openai-direct/gpt-4.1-mini"], "flex"),
@@ -92,7 +95,7 @@ async def test_primary_writer_preserves_flex_and_rejects_incompatible_model(tier
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("process_id", ["chat", "search", "roles.generate"])
+@pytest.mark.parametrize("process_id", ["chat", "search", "roles.generate", "natal"])
 async def test_dashboard_save_preview_conflict_and_restore_include_tier(tiers, monkeypatch, process_id):
     from app import web_controls
     from app.web import quart_app
@@ -139,6 +142,11 @@ async def test_dashboard_process_capabilities_show_registered_choices_only_for_d
         by_id = {row["id"]: row for row in await list_processes()}
         catalog = next(row for row in await models.list_catalogs() if row["provider"] == "openai")
 
+    natal = by_id["natal"]
+    assert natal["openai_model_choices"] == catalog["supported_models"]
+    assert natal["service_tiers"] == ["default", "flex"]
+    assert natal["flex_standard_recovery"] is False
+    assert natal["reasoning_efforts"] == ["none", "low", "medium", "high"]
     roles = by_id["roles.generate"]
     assert roles["openai_model_choices"] == catalog["supported_models"]
     assert LUNA in roles["openai_model_choices"]

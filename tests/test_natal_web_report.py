@@ -402,14 +402,14 @@ async def test_report_links_reveal_closed_sections_and_aliases_in_browser(monkey
     assert.ok((await page.locator('#matrix-stage .point-value').innerText()).includes('Справедливость'));
     await page.locator('#matrix-stage [data-position="portrait"]').click();
     assert.ok((await page.locator('#matrix-stage .point-value').innerText()).includes('Отшельник'));
-    assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-matrix');
+    assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-self-search');
     await page.locator('#matrix-stage .point-prev').click();
     await page.locator('#matrix-stage .point-picker').selectOption('matrix-axis_left_mid');
     assert.equal(await page.locator('[data-position="axis_left_mid"]').getAttribute('aria-current'), 'true');
     assert.equal(await page.locator('#matrix-stage .point-calculation').isVisible(),false);
     await page.locator('#matrix-stage .point-math summary').click();
     assert.ok((await page.locator('#matrix-stage .point-calculation').innerText()).includes(' + '));
-    for (const [ray, topic] of [['left', 'matrix'],['right', 'socialization'],['bottom', 'comfort'],['top','spiritual']]) {
+    for (const [ray, topic] of [['left', 'self-search'],['right', 'socialization'],['bottom', 'comfort'],['top','spiritual']]) {
       await page.locator('#matrix-stage .point-picker').selectOption('matrix-axis_' + ray + '_mid');
       assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-' + topic);
     }
@@ -938,7 +938,7 @@ async def test_report_theme_keeps_real_diagrams_and_precision_limits_in_browser(
       await page.locator('.report-nav a[href="#full-reading"]').click();
       await page.waitForFunction(() => document.querySelector('.report-nav a[href="#full-reading"]').getAttribute('aria-current') === 'location');
       assert.equal(await page.locator('.report-nav a[href="#full-reading"]').getAttribute('aria-current'), 'location');
-      assert.deepEqual(await page.locator('.report-nav a').allTextContents(), ['Обзор','Главное','Разбор','Расчёты']);
+      assert.deepEqual(await page.locator('.report-nav a').allTextContents(), ['Главное','Схемы','Разбор','Расчёты']);
       await page.locator('.report-nav a[href="#chapters"]').click();
       assert.equal(await page.locator('.report-nav [aria-current]').textContent(), 'Разбор');
       assert.ok(await page.locator('#chapters').evaluate(el => el.getBoundingClientRect().top >= document.querySelector('.report-nav').getBoundingClientRect().bottom));

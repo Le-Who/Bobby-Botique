@@ -182,7 +182,13 @@ PROCESSES: dict[str, ProcessSpec] = {
         "Викторина: дубликаты", "Игры", "", "gemini-3.5-flash-lite", ("json",), True
     ),
     "daily.trivia.audit": ProcessSpec("Викторина: аудит банка", "Игры", "", "gemini-3.5-flash-lite", ("json",), True),
-    "natal": ProcessSpec("Натальная интерпретация", "Астрология", "", "gemini-3.6-flash", ("text",), True),
+    "natal": ProcessSpec(
+        "Натальная интерпретация",
+        "Астрология",
+        "",
+        "gemini-3.6-flash",
+        note="Gemini или прямой OpenAI. Для Flex выберите совместимые модели OpenAI во всех строках и отключите базовую модель. Настройка действует на новые разборы.",
+    ),
     "tarot.daily": ProcessSpec("Таро дня", "Астрология", "", "gemini-3.5-flash-lite", gemini_only=True),
     "live": ProcessSpec(
         "Live Audio",
@@ -312,6 +318,7 @@ def validate_policy(process_id: str, value: Any) -> dict[str, Any]:
             raise ValueError("Этот исполнитель поддерживает только Gemini")
         if process_id in {
             "crocodile.judge",
+            "natal",
             "image.prompt_extract",
             "image.translate",
             "memory.expand",
@@ -620,6 +627,7 @@ async def execute_text_process(
     history: list[dict[str, Any]],
     *,
     router: Any = None,
+    resolved_policy: ResolvedPolicy | None = None,
     system_instruction: str | None = None,
     user_id: int | None = None,
     chat_id: int | None = None,
@@ -634,7 +642,7 @@ async def execute_text_process(
     from app.providers.stream_types import StreamCompleted, TextDelta, Workload
 
     router = router or get_provider_router()
-    policy = await resolve_process(process_id, baseline)
+    policy = resolved_policy or await resolve_process(process_id, baseline)
     if not policy.explicit:
         return await router.get_response(
             preferred_model=baseline[0],

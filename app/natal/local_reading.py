@@ -4,8 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from app.natal.arcana import ARCANA
-from app.natal.aspect_readings import aspect_meaning, aspect_reading, aspect_takeaway
+from app.natal.aspect_readings import aspect_reading, aspect_takeaway
 from app.natal.calculator import zodiac_sign
 from app.natal.models import ChartData, PlanetPosition, ReportSection, TimePrecision
 from app.natal.placements import aspect_description, planet_reading, sign_label
@@ -21,137 +20,137 @@ class _Topic:
 
 
 TOPICS = (
-    _Topic("section-identity", "Когда вы чувствуете себя собой", ("sun",)),
-    _Topic("section-emotions", "Как вы приходите в себя после трудного дня", ("moon",)),
-    _Topic("section-thinking", "Как вы находите нужные слова", ("mercury",)),
-    _Topic("section-love", "По каким мелочам вы узнаёте симпатию", ("venus",)),
-    _Topic("section-action", "Что помогает вам решиться", ("mars",)),
-    _Topic("section-work-money", "Сколько стоит ваше время", ("saturn", "mars", "sun")),
-    _Topic("section-shadow-patterns", "Когда привычная защита мешает", ("pluto", "uranus", "neptune", "moon", "sun")),
-    _Topic("section-relationships", "Что для вас значит «я рядом»", ("venus", "moon", "mars")),
-    _Topic("section-growth", "Чему хочется научиться дальше", ("jupiter", "sun")),
+    _Topic("section-identity", "Что заметно в ваших поступках", ("sun",)),
+    _Topic("section-emotions", "Что помогает в трудный день", ("moon",)),
+    _Topic("section-thinking", "Как вы ведёте разговор", ("mercury",)),
+    _Topic("section-love", "Как вы понимаете, что вас любят", ("venus",)),
+    _Topic("section-action", "Как вы берётесь за дело", ("mars",)),
+    _Topic("section-work-money", "На что уходит ваше время", ("saturn", "mars", "sun")),
+    _Topic("section-shadow-patterns", "Когда трудно отпустить ситуацию", ("pluto", "uranus", "neptune", "moon", "sun")),
+    _Topic("section-relationships", "Как вы заботитесь и чего ждёте в ответ", ("venus", "moon", "mars")),
+    _Topic("section-growth", "Как вам проще учиться", ("jupiter", "sun")),
 )
 
 
 @dataclass(frozen=True, slots=True)
 class _Sign:
     where: str
-    plan: str
-    rest: str
+    pressure: str
+    moment: str
+    words: str
     care: str
     request: str
-    choice: str
-    relief: str
+    hurt: str
 
 
 _SIGNS = {
     "Овен": _Sign(
         "в Овне",
-        "Наконец-то попробую то, что давно хотелось",
-        "Хочу выйти из дома, а там решу, куда идти",
-        "предложить «давай я заеду за тобой прямо сейчас»",
-        "Дай мне выговориться, через пару минут отпустит",
-        "Решиться бывает легче, если сразу что-то попробовать.",
-        "После спора вам может помочь быстрая прогулка.",
+        "Иногда вам проще сделать всё самостоятельно, чем дождаться помощи.",
+        "Вы предлагаете друзьям встретиться. Проходит час, никто не ответил, и вот вы уже выбрали кафе, забронировали столик и решаете, как всем добраться.",
+        "Я найду место, а кто возьмёт на себя дорогу?",
+        "Если близкому плохо, вы готовы сразу приехать и помочь.",
+        "Дай мне выговориться. Я скажу, если понадобится совет.",
+        "Вас задевает, когда на прямой вопрос отвечают намёками.",
     ),
     "Телец": _Sign(
         "в Тельце",
-        "Позавтракаю без спешки и проведу полдня за любимым делом",
-        "Хочу вкусной еды, удобное кресло и чтобы никто не торопил",
-        "привезти любимый ужин, ещё горячий",
-        "Посиди со мной, можно даже помолчать",
-        "Вам легче понять, чего вы хотите, когда вас не торопят.",
-        "Покой часто начинается с простых телесных удобств.",
+        "Вам трудно сказать «нет» тому, что долго было частью вашей жизни.",
+        "Встречи по пятницам уже утомляют, но вы по-прежнему приходите. Ведь когда-то это был самый любимый вечер недели.",
+        "Я хочу видеться с вами, только давайте теперь раз в месяц.",
+        "Вы можете привезти любимый ужин и остаться рядом, пока человек ест.",
+        "Посиди со мной немного. Можно даже помолчать.",
+        "Вам обидно, когда человек всё время торопится, даже наедине с вами.",
     ),
     "Близнецы": _Sign(
         "в Близнецах",
-        "Загляну на лекцию, а потом заскочу к друзьям обсудить услышанное",
-        "Хочу кому-нибудь позвонить и рассказать сразу всё, что накопилось за неделю",
-        "прислать смешную мелочь, понятную только вам двоим",
-        "Послушай, пока я пытаюсь в этом разобраться",
-        "Любопытство помогает вам находить своё дело.",
-        "Иногда понять, что вас задело, легче в разговоре.",
+        "Вам бывает трудно выбрать что-то одно и отказаться от остального.",
+        "На субботу у вас три интересных приглашения. Вы соглашаетесь на все и в каждом месте уже через полчаса смотрите на часы.",
+        "Мне хочется спокойно побыть с вами. Давайте выберем другой день?",
+        "Вы умеете рассмешить близкого своей, понятной только вам двоим шуткой.",
+        "Послушай меня немного. Мне проще разобраться, когда я говорю вслух.",
+        "Вас ранит, когда на вашу увлечённую историю отвечают одним «ясно».",
     ),
     "Рак": _Sign(
         "в Раке",
-        "Позову своих, давно мы все вместе не собирались",
-        "Хочу побыть дома и услышать родной голос",
-        "приготовить что-то по рецепту из детства",
-        "Обними меня, день сегодня был длинный",
-        "Свои люди могут превратить новое место в дом.",
-        "Порой достаточно услышать знакомый голос.",
+        "Вы можете скучать по человеку и всё равно ждать, пока он напишет первым.",
+        "Открываете чат, набираете сообщение и стираете. Хочется убедиться, что о встрече помните вы оба.",
+        "Мне не хватает наших разговоров. Созвонимся сегодня?",
+        "Вы помните, что успокаивало человека раньше, и стараетесь повторить именно это.",
+        "Обними меня, пожалуйста. Сегодня был длинный день.",
+        "Вам больно, когда близкий забывает о том, что вы решились доверить только ему.",
     ),
     "Лев": _Sign(
         "во Льве",
-        "Устрою праздник, хотя бы для двоих. И музыку подберу",
-        "Хочу рассказать, что у меня получилось, и увидеть, как за меня радуются",
-        "при всех рассказать, как здорово близкий человек с чем-то справился",
-        "Мне важно знать, что ты гордишься мной",
-        "Вам важно, чтобы в работе был виден ваш почерк.",
-        "Тёплое признание ваших усилий помогает выдохнуть.",
+        "Вам бывает неловко попросить, чтобы вашу радость разделили.",
+        "Вы отправляете близкому хорошую новость, получаете один смайлик и делаете вид, что этого хватило. Хотя так хотелось услышать его голос.",
+        "Для меня это большая победа. Давай отметим её вместе?",
+        "Вы любите хвалить близкого при других. Иногда с гордостью рассказываете о его успехах, о которых он сам бы промолчал.",
+        "Скажи, что у меня получилось. Мне важно услышать это от тебя.",
+        "Вам особенно обидно, когда близкий человек хвалит всех вокруг, а о вас молчит.",
     ),
     "Дева": _Sign(
         "в Деве",
-        "Доведу до ума ту маленькую штуку, до которой никак не доходят руки",
-        "Хочу, чтобы завтра утром всё нужное уже лежало на своих местах",
-        "взять на себя хлопоты, которые утомляют другого",
-        "Помоги разобрать хотя бы одну задачу из этого списка",
-        "Вы замечаете, как сделать привычное дело удобнее.",
-        "Навести порядок в одной мелочи иногда уже достаточно.",
+        "Вы легко замечаете, кому нужна помощь, и поздно замечаете, что устали сами.",
+        "Вас просят посмотреть одно письмо. Вы правите текст, проверяете ссылки и заодно переделываете таблицу. А на ужин снова остаётся десять минут.",
+        "Я могу проверить текст. Ссылки и таблицу оставлю тебе, мне уже пора домой.",
+        "Вы берёте на себя мелочь, которая выматывает близкого, и часто даже не говорите об этом.",
+        "Помоги мне с одним делом из списка. Я покажу, с каким.",
+        "Вы обижаетесь, когда вашу постоянную помощь начинают считать обязанностью.",
     ),
     "Весы": _Sign(
         "в Весах",
-        "Схожу с кем-нибудь на выставку, а потом мы выберем самое красивое кафе",
-        "Хочу спокойно поговорить с тем, с кем на этой неделе всё шло наперекосяк",
-        "спросить, как будет удобно обоим, и подстроить планы",
-        "Давай подумаем об этом вместе, мне нужен твой взгляд",
-        "Чужая точка зрения помогает вам уточнить свою.",
-        "После ссоры дайте и себе время прийти в себя.",
+        "Вам бывает проще согласиться сразу, чем огорчить другого отказом.",
+        "Все предлагают пойти в шумный бар. Вы говорите «мне всё равно», хотя весь день мечтали спокойно поговорить вдвоём.",
+        "А я сегодня за тихое место. Давайте покажу одно?",
+        "Вы стараетесь найти такой вариант, чтобы обоим было хорошо.",
+        "Мне нужен твой взгляд. Давай подумаем об этом вместе?",
+        "Вам больно, когда за вас решают даже то, о чём вы собирались договориться вместе.",
     ),
     "Скорпион": _Sign(
         "в Скорпионе",
-        "Выключу уведомления и с головой уйду в тему, которая не даёт покоя",
-        "Хочу один честный разговор с человеком, которому доверяю",
-        "остаться рядом и выслушать даже самую неудобную часть истории",
-        "Скажи мне честно, как всё было, я хочу понять",
-        "Вам интересно понять, что осталось за словами.",
-        "О сложном бывает легче говорить с глазу на глаз.",
+        "Вы можете скрыть обиду так хорошо, что близкий решит, будто всё в порядке.",
+        "В компании прозвучала шутка в ваш адрес. Вы смеётесь вместе со всеми, а по пути домой всё ещё слышите эту фразу.",
+        "Мне было неприятно. Пожалуйста, давай больше так не шутить.",
+        "Вы остаётесь рядом, даже когда близкий решается рассказать о том, чего стыдится.",
+        "Расскажи мне честно, как всё было. Я хочу понять.",
+        "Вас особенно ранит, когда о важном вы узнаёте от посторонних.",
     ),
     "Стрелец": _Sign(
         "в Стрельце",
-        "Сяду на первую электричку в незнакомый город",
-        "Хочу выбраться туда, где видно горизонт",
-        "позвать в маленькое путешествие и поделиться любимым местом",
-        "Пойдём прогуляемся и подумаем, что ещё можно сделать",
-        "Скучные детали даются легче, когда понятна большая цель.",
-        "Даже маленькая поездка в планах может вас подбодрить.",
+        "Когда вам тесно в привычных планах, хочется отменить всё сразу.",
+        "Каждые выходные расписаны заранее. И даже любимая поездка начинает тяготить, потому что ни одного утра нельзя решить на ходу, чем заняться.",
+        "Давайте оставим воскресенье свободным. Я хочу решить утром.",
+        "Вы умеете вытащить близкого на прогулку, когда ему уже надоело сидеть дома и волноваться.",
+        "Выйдем ненадолго? Мне легче разговаривать на ходу.",
+        "Вам обидно, когда над вашей мечтой смеются раньше, чем вы успели договорить.",
     ),
     "Козерог": _Sign(
         "в Козероге",
-        "Сделаю наконец большой кусок своего проекта, без звонков и совещаний",
-        "Хочу разобраться с понедельником и с чистой совестью закрыть ежедневник",
-        "взять на себя одно важное дело и точно выполнить обещание",
-        "Скажи, на что я точно могу рассчитывать",
-        "Ваш прогресс лучше виден, если оглянуться на полгода назад.",
-        "Когда всё улажено, оставьте время на собственный отдых.",
+        "О том, что вам тяжело, близкие могут узнать последними.",
+        "Вы говорите «всё под контролем». И правда всё успеваете. Только ради этого уже вторую неделю ложитесь далеко за полночь.",
+        "Я не успеваю всё сразу. Что из этого можно перенести?",
+        "Вы берёте одно важное дело на себя, и близкий знает, что о нём можно больше не беспокоиться.",
+        "Скажи, с чем ты точно сможешь помочь на этой неделе.",
+        "Вам трудно верить тёплым словам, когда человек раз за разом нарушает обещания.",
     ),
     "Водолей": _Sign(
         "в Водолее",
-        "Соберу друзей попробовать одну довольно странную идею",
-        "Хочу несколько часов, когда никто не ждёт от меня ответа",
-        "оставить человеку свободный вечер и взять заботы на себя",
-        "Дай мне немного времени, потом я приду поговорить",
-        "Вам важно попробовать свой способ, даже если есть готовый.",
-        "Тишина после общения помогает услышать свои мысли.",
+        "Вы можете отдалиться раньше, чем успеете объяснить, зачем вам пауза.",
+        "После насыщенной недели даже дружеское «ты где?» звучит как ещё одно требование. Вы откладываете ответ, а человек успевает решить, что вы поссорились.",
+        "Я сегодня хочу побыть в тишине. Давай завтра созвонимся?",
+        "Вы умеете дать близкому время на себя и спокойно дождаться, пока он захочет поговорить.",
+        "Дай мне час наедине с собой. Потом я приду поговорить.",
+        "Вас задевает, когда от вас требуют отчёта за каждый час порознь.",
     ),
     "Рыбы": _Sign(
         "в Рыбах",
-        "Достану краски или сяду за инструмент, посмотрим, что из этого выйдет",
-        "Хочу надеть наушники и побродить без цели",
-        "подобрать песню, которая передаёт всё, что трудно сказать",
-        "Побудь рядом, пока я пойму, что со мной происходит",
-        "В чужих историях вы можете узнавать собственные желания.",
-        "После насыщенного дня оставьте немного места для тишины.",
+        "Вы легко чувствуете чужую боль и порой берёте её с собой домой.",
+        "Разговор давно закончился. Друг пошёл спать, а вы всё ещё перебираете в голове, как ему помочь и какие слова стоило подобрать.",
+        "Я рядом. Давай продолжим завтра, когда мы оба отдохнём.",
+        "Вы можете найти песню, которая точнее любых советов передаёт то, что близкий сейчас чувствует.",
+        "Побудь со мной, пока я пойму, что со мной происходит.",
+        "Вам больно, когда в ответ на откровенность вы слышите «да ладно, пустяки».",
     ),
 }
 
@@ -170,32 +169,19 @@ _FIRST_IMPRESSIONS = {
     "Рыбы": "Вы подхватываете чужую шутку или тихо остаётесь рядом с тем, кому сейчас не до веселья. Иногда собеседнику кажется, что вы давно знакомы.",
 }
 
-_ROLES = {
-    "sun": "Здесь речь о том, что хочется выбрать самому, когда никто ничего от вас не ждёт.",
-    "moon": "По Луне смотрят, в какой обстановке вы наконец можете выдохнуть.",
-    "mercury": "По Меркурию можно поразмышлять о том, как вы разбираетесь в новом и объясняете свои мысли другим.",
-    "venus": "Венера рассказывает о вкусе и симпатии. Её легче заметить по тому, на что вы сами обращаете внимание.",
-    "mars": "Здесь интересно, как вы начинаете дело и как отстаиваете своё, когда встречаете сопротивление.",
-    "saturn": "Сатурн напоминает о пределах ваших сил и о том, что вы считаете своей обязанностью.",
-    "jupiter": "Юпитер подсказывает, где любопытство может перерасти в дело, которому вы охотно посвятите время.",
-    "uranus": "Уран заметнее всего в тот момент, когда старое правило перестаёт вас устраивать.",
-    "neptune": "Нептун связывают с воображением и с тем, что мы дорисовываем, когда чего-то не знаем.",
-    "pluto": "Плутон в этой истории про желание сохранить контроль, особенно когда затронуто что-то дорогое.",
-}
-
 _HOUSE_CONTEXT = {
-    1: "когда вы в новой компании и ещё только знакомитесь",
-    2: "когда вы решаете, на что потратить свои деньги и время",
-    3: "в повседневных разговорах и переписке",
-    4: "дома, среди людей, которые давно вас знают",
-    5: "в творчестве и занятиях для удовольствия",
-    6: "в обычных делах, которые повторяются изо дня в день",
-    7: "когда вам нужно вдвоём договориться о чём-то важном",
-    8: "когда вы с кем-то делите расходы или ответственность",
-    9: "в путешествиях и в учёбе, когда привычные взгляды вдруг меняются",
-    10: "в работе, особенно когда ваш результат видят другие",
-    11: "среди друзей, с которыми вы затеяли общее дело",
-    12: "в те часы, которые вы проводите наедине с собой",
+    1: "первое впечатление",
+    2: "деньги и личные вещи",
+    3: "разговоры и переписка",
+    4: "дом и семья",
+    5: "творчество и увлечения",
+    6: "повседневные дела",
+    7: "отношения в паре",
+    8: "общие деньги и обязательства",
+    9: "учёба и путешествия",
+    10: "работа и репутация",
+    11: "дружба и общие планы",
+    12: "время наедине с собой",
 }
 
 
@@ -209,108 +195,82 @@ def reading_digest(chart: ChartData, sections: list[ReportSection]) -> list[tupl
     by_id = {section.id: section for section in sections}
     entries: dict[str, tuple[str, str]] = {}
 
-    def add(key: str, topic: str, insight: str) -> None:
-        if key in by_id and insight:
+    def add(key: str, topic: str, fallback: str = "") -> None:
+        section = by_id.get(key)
+        if not section:
+            return
+        text = plain_reading_text(strip_user_facing_blocked_notes(section.body_markdown))
+        match = re.match(r"\*\*([^*<>\n\[\]#]{24,112}[.!])\*\*", text)
+        insight = match[1] if match and len(match[1].split()) >= 5 else fallback
+        if insight:
             entries[key] = (topic, insight)
 
-    def lead(key: str, fallback: str) -> str:
-        section = by_id.get(key)
-        if section:
-            text = plain_reading_text(strip_user_facing_blocked_notes(section.body_markdown))
-            match = re.match(r"\*\*([^*<>\n\[\]#]{27,102}[.!?])\*\*", text)
-            if match and len(match[1].split()) >= 6:
-                return match[1]
-        return fallback
-
     planets = {p.key: p for p in chart.planets}
-    sun = _sign(chart, planets.get("sun"))
-    moon = _sign(chart, planets.get("moon"))
-    if sun:
-        add("section-identity", "Ваш характер", lead("section-identity", sun.choice))
-    elif "sun" in chart.input_quality.possible_signs and "sun" in planets:
-        signs = sign_label(chart, planets["sun"])
-        add(
-            "section-identity",
-            "Как вы делаете выбор",
-            f"{signs}? Знак Солнца зависит от времени рождения. Сравните оба примера.",
-        )
-    if moon:
-        add("section-emotions", "Что помогает выдохнуть", lead("section-emotions", moon.relief))
-    elif "moon" in chart.input_quality.possible_signs and "moon" in planets:
-        signs = sign_label(chart, planets["moon"])
-        add(
-            "section-emotions",
-            "Что помогает выдохнуть",
-            f"У Луны два возможных знака — {signs}. Какой способ отдохнуть вам ближе?",
-        )
-    connections = by_id.get("section-aspects")
-    for aspect in sorted(chart.aspects, key=lambda a: a.orb):
-        pair = (aspect.point_a, aspect.point_b)
-        if not all(key in planets for key in pair) or (chart.input_quality.moon_uncertainty and "moon" in pair):
+    for key, section, title in (
+        ("sun", "section-identity", "Что вас отличает"),
+        ("moon", "section-emotions", "Что вас успокаивает"),
+    ):
+        point = planets.get(key)
+        if not point:
             continue
-        takeaway = aspect_takeaway(aspect)
-        label = " и ".join(planets[key].label for key in pair)
-        if takeaway and connections and label in connections.body_markdown:
-            add("section-aspects", label, takeaway + ".")
-            break
-    if chart.destiny_matrix:
-        by_key = {p.key: p for p in chart.destiny_matrix.positions}
-        for key, section, topic in (
-            ("center", "matrix", "В центре матрицы"),
-            ("female_talent", "relationships", "Близость"),
-            ("money_channel", "money", "Работа"),
-        ):
-            point = by_key.get(key)
-            if not point:
+        if key in chart.input_quality.possible_signs and section in by_id:
+            entries[section] = (title, f"{point.label} — {sign_label(chart, point)}. Время рождения меняет ответ.")
+        else:
+            headline, _, example = planet_reading(chart, point).partition(". ")
+            add(section, title, headline + "." if example else "")
+    venus = _sign(chart, planets.get("venus"))
+    love = by_id.get("section-love")
+    if love and venus and venus.hurt in love.body_markdown:
+        entries[love.id] = ("Что вас задевает", venus.hurt)
+    else:
+        add("section-love", "Что для вас любовь")
+    connections = by_id.get("section-aspects")
+    if connections and ("section-love" not in entries or not chart.destiny_matrix):
+        for aspect in sorted(chart.aspects, key=lambda a: a.orb):
+            pair = (aspect.point_a, aspect.point_b)
+            if not all(key in planets for key in pair) or (chart.input_quality.moon_uncertainty and "moon" in pair):
                 continue
-            meaning = ARCANA.get(point.arcana)
-            if meaning and meaning.label == point.arcana_label:
-                tips = {
-                    "center": meaning.practice,
-                    "female_talent": meaning.love_tip,
-                    "money_channel": meaning.work_tip,
-                }
-                add("section-destiny-" + section, topic, tips[key])
+            takeaway = aspect_takeaway(aspect)
+            label = " и ".join(planets[key].label for key in pair)
+            if takeaway and label in connections.body_markdown:
+                entries["section-aspects"] = (label, takeaway + ".")
+                break
+    if (
+        "sun" in planets
+        and "sun" not in chart.input_quality.possible_signs
+        and (not chart.destiny_matrix or "section-love" not in entries)
+    ):
+        add("section-summary", "Что даётся труднее")
+    if chart.destiny_matrix:
+        add("section-destiny-matrix", "Что ценят в вас")
+        add("section-destiny-relationships", "В отношениях")
+        add("section-destiny-money", "На работе")
+        if not planets:
+            add("section-destiny-comfort", "Как вы отдыхаете")
+            add("section-destiny-energy", "Что отнимает силы")
+    else:
+        add("section-work-money", "На работе")
     return [(key, *entries[key]) for key in by_id if key in entries] if len(entries) >= 2 else []
 
 
 def _summary(chart: ChartData, planets: dict[str, PlanetPosition]) -> str:
     sun = _sign(chart, planets.get("sun"))
     moon = _sign(chart, planets.get("moon"))
-    paragraphs = [
-        "Представьте, что завтра у вас вдруг освободился целый день. Вы просыпаетесь без будильника. На что потратите этот день?"
-    ]
     if sun:
-        paragraphs.append(f"«{sun.plan}». Так могло бы ответить **Солнце {sun.where}**.")
-    if moon:
-        paragraphs.append(f"«{moon.rest}». А так — **Луна {moon.where}**.")
-    if sun and moon:
-        if sun == moon:
-            paragraphs.append(
-                "Солнце и Луна здесь в одном знаке. То, чем вы хотите заняться по собственной воле, может заодно вас и успокоить. Когда в последний раз так совпало?"
-            )
-        else:
-            paragraphs.append(
-                "Солнце подсказывает, на что хочется потратить время, Луна — что поможет отдохнуть. Получится уместить оба желания в один день?"
-            )
-    elif chart.input_quality.possible_signs:
-        for key in ("sun", "moon"):
-            if key in chart.input_quality.possible_signs and key in planets:
-                point = planets[key]
-                paragraphs.append(
-                    f"**{point.label} — {sign_label(chart, point)}.** Время рождения здесь меняет ответ. Ниже можно сравнить оба варианта."
-                )
-    elif not sun and not moon:
+        paragraphs = [f"**{sun.pressure}**", sun.moment, f"**Как сказать об этом**\n«{sun.words}»"]
+    elif moon:
         paragraphs = [
-            "Начните с недавнего разговора, который никак не выходит из головы. Что вам хотелось тогда сказать? Сравните своё воспоминание с примерами из карты."
+            f"**{moon.request}**",
+            "Иногда такой простой просьбы хватает, чтобы близкий понял, как вас поддержать.",
         ]
-    quality = chart.input_quality
-    if quality.time_precision == TimePrecision.UNKNOWN:
-        paragraphs.append("Без точного времени берём местный полдень. В течение дня положения могут меняться.")
-    elif quality.time_precision in {TimePrecision.RANGE, TimePrecision.APPROXIMATE}:
-        paragraphs.append(
-            "Время указано приблизительно, поэтому при его уточнении планеты могут оказаться в других домах."
+    else:
+        paragraphs = (
+            ["Если в течение дня знак менялся, в разборе есть примеры для обоих вариантов."]
+            if chart.input_quality.possible_signs
+            else ["Выберите тему, которая сейчас вам ближе."]
         )
+    if chart.input_quality.time_precision == TimePrecision.UNKNOWN:
+        paragraphs.append("*Без точного времени карта составлена на местный полдень. Дома и Асцендент скрыты.*")
     return "\n\n".join(paragraphs)
 
 
@@ -326,10 +286,14 @@ def _placement(chart: ChartData, planet: PlanetPosition) -> str:
         return "\n\n".join(paragraphs)
     sign = _sign(chart, planet)
     placement = f"{planet.label} {sign.where}" if sign else f"{planet.label} — {planet.sign}"
-    intro = f"**{placement}.** {_ROLES[planet.key]}"
     story = planet_reading(chart, planet)
+    lead, _, example = story.partition(". ")
+    if not example:
+        return f"**{placement}.** {story}".strip()
+    paragraphs = [f"**{lead}.**", example]
+    if planet.key == "venus" and sign:
+        paragraphs.append(f"**Что задевает**\n{sign.hurt}")
     quality = chart.input_quality
-    paragraphs = [intro, story] if story else [intro]
     if (
         quality.time_precision == TimePrecision.EXACT
         and quality.houses_available
@@ -337,81 +301,64 @@ def _placement(chart: ChartData, planet: PlanetPosition) -> str:
         and planet.house in _HOUSE_CONTEXT
     ):
         context = _HOUSE_CONTEXT[planet.house]
-        separator = ", " if context.startswith("когда") else " "
-        paragraphs.append(f"Понаблюдайте за собой{separator}{context}.")
+        placement += f" · {context}"
+    paragraphs.append(f"*{placement}*")
     return "\n\n".join(paragraphs)
 
 
 def _relationships(chart: ChartData, planets: dict[str, PlanetPosition]) -> str:
     venus = _sign(chart, planets.get("venus"))
     moon = _sign(chart, planets.get("moon"))
-    paragraphs = [
-        "Представьте, что близкий человек вернулся домой после трудного дня. Как вы дадите ему понять, что он может на вас рассчитывать?"
-    ]
+    paragraphs = []
+    placements = []
     if venus:
-        paragraphs.append(
-            f"**Венера {venus.where}** подсказывает, как вы сами можете проявлять заботу. Например, {venus.care}."
-        )
+        paragraphs.append(f"**Как вы проявляете любовь**\n{venus.care}")
+        placements.append(f"Венера {venus.where}")
     if moon:
-        paragraphs.append(
-            f"А если тяжёлый день выдался у вас? «{moon.request}». Так могла бы прозвучать **Луна {moon.where}**."
-        )
-    if not moon and not venus:
-        paragraphs.append(
-            "Иногда мы предлагаем ровно ту помощь, о которой мечтаем сами. Например, берёмся решать задачу, когда человеку хотелось немного сочувствия."
-        )
-    paragraphs.append(
-        "Спросите друг друга, какой знак внимания запомнился за последнее время. Ответ может оказаться неожиданно простым."
-    )
+        paragraphs.append(f"**Как попросить поддержки**\n«{moon.request}»")
+        placements.append(f"Луна {moon.where}")
+    if not placements:
+        return "Время рождения меняет этот разбор. Примеры для каждого возможного знака есть в главах о любви и об эмоциях."
+    paragraphs.append("*" + " · ".join(placements) + ".*")
     return "\n\n".join(paragraphs)
 
 
 def _chapter(chart: ChartData, section_id: str, primary: PlanetPosition, planets: dict[str, PlanetPosition]) -> str:
     if section_id == "section-relationships":
         return _relationships(chart, planets)
-    body = _placement(chart, primary)
-    if section_id == "section-work-money":
-        example = "«Тут дел на пять минут, поможешь?» За этими минутами иногда стоят годы учёбы и целый вечер правок. Что вы обычно учитываете, когда называете цену за свою работу?"
-        if primary.key == "saturn":
-            return body + "\n\n" + example
+    if section_id == "section-work-money" and primary.key != "saturn":
         return (
-            example
-            + "\n\n"
-            + _ROLES[primary.key]
-            + " Вспомните, в какой момент в последний раз хотелось пересмотреть условия."
+            "**Вы можете недооценивать работу, которая даётся вам легко.**\n\n"
+            "Например, вы правите письмо за пять минут. А замечать такие ошибки учились несколько лет. "
+            "Когда называете цену, вспомните и об этом опыте."
         )
-    if section_id == "section-shadow-patterns":
-        practice = "Попробуйте восстановить минуту перед привычной реакцией. Что вы услышали, чего испугались, что захотелось защитить? Там часто и прячется возможность ответить иначе."
-        if primary.key in {"uranus", "neptune", "pluto"}:
-            return body + "\n\n" + practice
+    if section_id == "section-shadow-patterns" and primary.key in {"moon", "sun"}:
         return (
-            "У сильной привычки есть теневая сторона. Например, стараясь предусмотреть всё для близких, можно незаметно начать решать за них.\n\n"
-            + practice
+            "**Внимание к близким иногда мешает услышать их собственный выбор.**\n\n"
+            "Вы уже придумали, как помочь. Попробуйте сначала спросить «хочешь, я предложу вариант или просто побуду рядом?»"
         )
-    if section_id == "section-growth":
-        practice = "Выберите маленькую пробу. Например, до записи на длинный курс проведите вечер за тем занятием, которому там учат. Захочется ли завтра продолжить?"
-        if primary.key == "jupiter":
-            return body + "\n\n" + practice
-        return _ROLES[primary.key] + "\n\n" + practice
-    return body
+    if section_id == "section-growth" and primary.key != "jupiter":
+        return (
+            "**Интерес к новому легче проверить на практике.**\n\n"
+            "Прежде чем записываться на курс фотографии, проведите вечер с камерой. Захочется ли завтра продолжить?"
+        )
+    return _placement(chart, primary)
 
 
 def _aspects_text(chart: ChartData) -> str:
     labels = {planet.key: planet.label for planet in chart.planets}
     aspects = sorted(chart.aspects, key=lambda item: item.orb)
-    paragraphs = [
-        "У каждой планеты в этой истории своя роль. Линия между ними показывает, в чём два желания помогают друг другу или спорят."
-    ]
-    explained = set()
+    paragraphs = []
     for aspect in aspects[:3]:
         pair, name, _ = aspect_description(aspect, labels)
-        meaning = aspect_meaning(aspect) if aspect.aspect not in explained else ""
-        explained.add(aspect.aspect)
-        topic = f"{meaning}. " if meaning else ""
         caution = ""
         if chart.input_quality.moon_uncertainty and "moon" in {aspect.point_a, aspect.point_b}:
             caution = " При другом времени рождения эта связь может измениться."
-        paragraphs.append(f"**{pair} — {name}.** {topic}{aspect_reading(aspect)}{caution}".strip())
+        takeaway = aspect_takeaway(aspect)
+        heading = f"**{pair} — {name}.**"
+        if takeaway:
+            heading += f" *{takeaway}.*"
+        paragraphs.append(f"{heading}\n\n{aspect_reading(aspect)}{caution}".strip())
     return "\n\n".join(paragraphs)
 
 
@@ -432,10 +379,9 @@ def _first_impression(chart: ChartData) -> ReportSection | None:
         id="section-ascendant",
         title="Какими вас видят в первые пять минут",
         body_markdown=(
-            f"**Асцендент {_SIGNS[sign].where}.** Так называют знак, который восходил в момент рождения. "
-            "С ним связывают первое впечатление. Представьте вечер в незнакомой компании.\n\n"
             f"{_FIRST_IMPRESSIONS[sign]}\n\n"
-            "Спросите у давнего друга, что он подумал о вас при знакомстве. В чём он тогда ошибся?"
+            "Что близкий друг подумал о вас в день знакомства? Спросите при случае.\n\n"
+            f"*Асцендент {_SIGNS[sign].where}. В карте этот знак связывают с первым впечатлением.*"
         ),
         chart_refs=["ascendant"],
     )
@@ -462,7 +408,7 @@ def complete_chart_reading(chart: ChartData, sections: list[ReportSection]) -> l
         if not pairs or not _matches_pairs(chart, pairs):
             pairs = ReportSection(
                 id="section-aspects",
-                title="Какие желания уживаются, а какие спорят",
+                title="Как вы поступаете в разных ситуациях",
                 body_markdown=_aspects_text(chart),
             )
         result.append(pairs)
@@ -474,9 +420,9 @@ def build_local_sections(chart: ChartData) -> list[ReportSection]:
     sections = [
         ReportSection(
             id="section-summary",
-            title="Один день без планов",
+            title="Что бывает трудно сказать вслух" if _sign(chart, planets.get("sun")) else "С чего начать",
             body_markdown=_summary(chart, planets),
-            chart_refs=[key for key in ("sun", "moon") if key in planets],
+            chart_refs=[key for key in ("sun", "moon") if _sign(chart, planets.get(key))][:1],
         )
     ]
     for topic in TOPICS:

@@ -437,8 +437,8 @@ def test_fallback_sections_use_user_facing_planet_titles():
 
     assert "section-sun" not in ids
     assert "section-moon" not in ids
-    assert "Когда вы чувствуете себя собой" in titles
-    assert "Как вы приходите в себя после трудного дня" in titles
+    assert "Что заметно в ваших поступках" in titles
+    assert "Что помогает в трудный день" in titles
 
 
 def test_fallback_sections_include_practical_topics_with_examples_and_shadow_language():
@@ -489,7 +489,7 @@ def test_fallback_sections_include_practical_topics_with_examples_and_shadow_lan
     assert "section-shadow-patterns" in ids
     assert "section-relationships" in ids
     assert "например" in text
-    assert "тен" in text
+    assert "как сказать об этом" in text and "как попросить поддержки" in text
     assert "без точного времени" in text
 
 
@@ -534,6 +534,38 @@ async def test_generate_interpretation_falls_back_when_llm_contradicts_calculate
     assert "Скорпион" in bodies
 
 
+def _readable_response(
+    identity="**Вы умеете находить свой способ.**\n\nНа работе вы предложили заменить три встречи одним письмом.",
+) -> str:
+    return (
+        "## section-summary | Где вы устаёте\n"
+        "**Вы можете долго тянуть всё на себе.**\n\nЗа ужином вы всё ещё отвечаете на рабочие сообщения.\n\n"
+        f"## section-identity | Характер\n{identity}\n\n"
+        "## section-emotions | Как отдохнуть\n**Вам нужен тихий вечер.**\n\nВыключите звук в чате до утра.\n\n"
+        "## section-thinking | Как вы объясняете\n**Вы умеете объяснять на примерах.**\n\n"
+        "Одной фотографии бывает достаточно, чтобы вас поняли.\n\n"
+        "## section-love | Нежность\n**Вы любите делиться музыкой.**\n\nУ вас есть песня на двоих.\n\n"
+        "## section-action | Начало\n**Вам легче попробовать.**\n\nНачните с черновика письма.\n\n"
+        "## section-work-money | Работа\n**Вы умеете ценить время.**\n\nЗаранее обсудите срок сдачи.\n\n"
+        "## section-shadow-patterns | Привычки\n**Вам трудно принять помощь.**\n\nКогда её предлагают, вы уже всё сделали.\n\n"
+        "## section-relationships | Поддержка\n**Вам важно, чтобы вас выслушали.**\n\nМожно сказать «побудь со мной».\n\n"
+        "## section-growth | Учёба\n**Вы учитесь у коллег.**\n\nИногда один честный разговор полезнее идеального плана."
+    )
+
+
+def test_natal_repair_targets_word_salad_without_demanding_filler_from_clear_chapters():
+    from app.natal.llm import _parse_sections, _sections_need_quality_repair
+
+    assert not _sections_need_quality_repair(_parse_sections(_readable_response()))
+    repeated = _parse_sections(_readable_response())
+    for section in repeated:
+        lead, _, _ = section.body_markdown.partition("\n\n")
+        section.body_markdown = lead + "\n\nВспомните, как это проявляется в вашей жизни."
+    assert _sections_need_quality_repair(repeated)
+    for problem in ("Что? Где? Когда?", "Предложение. " * 30, "Теневая сторона. " * 4, "Раскрыть ваш потенциал."):
+        assert _sections_need_quality_repair(_parse_sections(_readable_response(problem)))
+
+
 @pytest.mark.asyncio
 async def test_generate_interpretation_accepts_compact_correct_planet_summary(monkeypatch):
     chart = ChartData(
@@ -575,30 +607,9 @@ async def test_generate_interpretation_accepts_compact_correct_planet_summary(mo
         aspects=[],
     )
 
-    response = (
-        "## section-summary | Краткое резюме\n"
-        "Солнце в Скорпионе, Луна в Рыбах, Меркурий в Стрельце и Марс в Стрельце создают "
-        "насыщенный, но расчетно корректный рисунок. Например, глубина сочетается с гибкой "
-        "эмоциональностью. Теневая сторона — реагировать слишком резко.\n\n"
-        "## section-identity | Ядро личности и способ проявляться\n"
-        "Солнце в Скорпионе дает глубину. Например, вы легче включаетесь, когда есть настоящая ставка. "
-        "Теневая сторона — проверять людей на прочность.\n\n"
-        "## section-emotions | Эмоциональные потребности и восстановление\n"
-        "Луна в Рыбах нуждается в мягкости. Например, помогает тишина. Теневая сторона — растворяться в чужих эмоциях.\n\n"
-        "## section-thinking | Мышление, речь и решения\n"
-        "Меркурий в Стрельце мыслит широко. Например, важна большая картина. Теневая сторона — перескакивать детали.\n\n"
-        "## section-love | Любовь, симпатия и личные ценности\n"
-        "Например, ценности проявляются через честность. Теневая сторона — идеализировать.\n\n"
-        "## section-action | Действие, конфликт и энергия\n"
-        "Марс в Стрельце действует прямо. Например, нужна цель. Теневая сторона — горячность.\n\n"
-        "## section-work-money | Работа, деньги и реализация\n"
-        "Например, реализация держится на смысле. Теневая сторона — распыление.\n\n"
-        "## section-shadow-patterns | Тени и повторяющиеся сценарии\n"
-        "Например, защита может выглядеть как контроль. Теневая сторона видна в повторе.\n\n"
-        "## section-relationships | Отношения и близость\n"
-        "Например, близость требует честного разговора. Теневая сторона — молчаливые проверки.\n\n"
-        "## section-growth | Вектор роста и практичные шаги\n"
-        "Например, помогает один конкретный шаг. Теневая сторона — ждать идеального момента."
+    response = _readable_response(
+        "Солнце в Скорпионе, Луна в Рыбах, Меркурий в Стрельце и Марс в Стрельце.\n\n"
+        "Вы вслушиваетесь в интонацию друга, даже когда он шутит."
     )
 
     class FakeRouter:
@@ -662,31 +673,9 @@ async def test_generate_interpretation_repairs_technical_and_overly_abstract_lan
         "## section-growth | Вектор роста и практичные шаги\n"
         "Например, помогает один ясный шаг. Теневая сторона — ждать идеала."
     )
-    warm_response = (
-        "## section-summary | Краткое резюме\n"
-        "В этой карте много внутренней силы: вам важно не жить на поверхности, а понимать, зачем вы "
-        "что-то выбираете. Например, в работе или отношениях вы быстрее включитесь там, где есть честность. "
-        "Теневая сторона — слишком долго проверять людей и ситуации.\n\n"
-        "## section-identity | Ядро личности и способ проявляться\n"
-        "Солнце в Скорпионе похоже на внутренний фонарь: вы замечаете скрытые мотивы и редко верите красивым "
-        "словам без поступков. Например, если проект выглядит перспективным, но внутри есть фальшь, вы быстро "
-        "это чувствуете. Теневая сторона — держать оборону даже там, где уже можно расслабиться.\n\n"
-        "## section-emotions | Эмоциональные потребности и восстановление\n"
-        "Например, вам помогает тишина и ощущение, что рядом можно быть настоящим. Теневая сторона — уходить в молчание.\n\n"
-        "## section-thinking | Мышление, речь и решения\n"
-        "Например, хороший вопрос для вас сильнее длинной лекции. Теневая сторона — подозревать лишнее.\n\n"
-        "## section-love | Любовь, симпатия и личные ценности\n"
-        "Например, важна верность в мелочах. Теневая сторона — проверять чувства.\n\n"
-        "## section-action | Действие, конфликт и энергия\n"
-        "Например, вы действуете глубоко, когда цель важна. Теневая сторона — давить.\n\n"
-        "## section-work-money | Работа, деньги и реализация\n"
-        "Например, работа требует смысла и честных правил. Теневая сторона — перегружаться.\n\n"
-        "## section-shadow-patterns | Тени и повторяющиеся сценарии\n"
-        "Например, защита становится контролем. Теневая сторона видна в повторе.\n\n"
-        "## section-relationships | Отношения и близость\n"
-        "Например, близость крепче через честный разговор. Теневая сторона — молчаливые проверки.\n\n"
-        "## section-growth | Вектор роста и практичные шаги\n"
-        "Например, помогает один ясный шаг. Теневая сторона — ждать идеала."
+    warm_response = _readable_response(
+        "**Вы замечаете, когда слова расходятся с поступками.**\n\n"
+        "Например, друг обещал позвонить, а вы третью неделю пишете первыми."
     )
 
     generate = AsyncMock(side_effect=[(dry_response, 0), (warm_response, 0)])
@@ -705,7 +694,7 @@ async def test_generate_interpretation_repairs_technical_and_overly_abstract_lan
     assert "ephem-local" not in bodies
     assert "астрологическая сетка" not in bodies
     assert "проецируется" not in bodies
-    assert "внутренний фонарь" in bodies
+    assert "слова расходятся с поступками" in bodies
 
 
 @pytest.mark.asyncio
@@ -750,10 +739,7 @@ async def test_generate_interpretation_repairs_abstract_language_without_technic
         "## section-growth | Вектор роста и практичные шаги\n"
         "Например, помогает один ясный шаг. Теневая сторона — ждать идеала."
     )
-    repaired_response = abstract_response.replace(
-        "Астрологическая сетка указывает, что это ядро проецируется на сферу ваших личных ресурсов и ценностей.",
-        "Вы быстро чувствуете, где стоит вкладываться, а где лучше не отдавать силы просто из привычки.",
-    )
+    repaired_response = _readable_response("Вы быстро чувствуете, где стоит вкладываться, а где лучше отдохнуть.")
 
     generate = AsyncMock(side_effect=[(abstract_response, 0), (repaired_response, 0)])
     router = SimpleNamespace(get_response=generate)
@@ -792,29 +778,7 @@ async def test_generate_interpretation_repairs_incomplete_practical_structure(mo
         aspects=[],
     )
 
-    complete_response = (
-        "## section-summary | Краткое резюме\n"
-        "Есть общий вектор и живой пример.\n\n"
-        "## section-identity | Ядро личности и способ проявляться\n"
-        "Солнце в Водолее проявляется через независимость. Например, человек легче включается в проект, "
-        "когда понимает его смысл. Теневая сторона — спорить с правилами только ради свободы.\n\n"
-        "## section-emotions | Эмоциональные потребности и восстановление\n"
-        "Например, восстановление требует честного ритма. Теневая сторона — игнорировать усталость.\n\n"
-        "## section-thinking | Мышление, речь и решения\n"
-        "Например, мысль быстрее собирается через систему. Теневая сторона — спорить вместо уточнения.\n\n"
-        "## section-love | Любовь, симпатия и личные ценности\n"
-        "Например, симпатия растет через уважение свободы. Теневая сторона — холодность.\n\n"
-        "## section-action | Действие, конфликт и энергия\n"
-        "Например, энергия включается через ясную цель. Теневая сторона — резкость.\n\n"
-        "## section-work-money | Работа, деньги и реализация\n"
-        "Например, деньги держатся там, где есть роль и критерий результата. Теневая сторона — распыление.\n\n"
-        "## section-shadow-patterns | Тени и повторяющиеся сценарии\n"
-        "Например, защита может выглядеть как независимость любой ценой. Теневая сторона становится видимой.\n\n"
-        "## section-relationships | Отношения и близость\n"
-        "Например, близость крепче, когда потребности названы словами. Теневая сторона — проверять молчанием.\n\n"
-        "## section-growth | Вектор роста и практичные шаги\n"
-        "Например, один честный разговор полезнее идеального плана. Теневая сторона — откладывать."
-    )
+    complete_response = _readable_response()
 
     incomplete_response = (
         "## section-summary | Краткое резюме\n"
@@ -863,28 +827,7 @@ async def test_generate_interpretation_does_not_repair_complete_practical_struct
         ],
         aspects=[],
     )
-    response = (
-        "## section-summary | Краткое резюме\n"
-        "Например, карта показывает живой вектор. Теневая сторона тоже названа.\n\n"
-        "## section-identity | Ядро личности и способ проявляться\n"
-        "Солнце в Водолее. Например, человек ищет смысл. Теневая сторона — спор ради свободы.\n\n"
-        "## section-emotions | Эмоциональные потребности и восстановление\n"
-        "Например, нужен ритм. Теневая сторона — игнорировать усталость.\n\n"
-        "## section-thinking | Мышление, речь и решения\n"
-        "Например, помогает структура. Теневая сторона — застревать в спорах.\n\n"
-        "## section-love | Любовь, симпатия и личные ценности\n"
-        "Например, важна честность. Теневая сторона — холодность.\n\n"
-        "## section-action | Действие, конфликт и энергия\n"
-        "Например, нужна цель. Теневая сторона — резкость.\n\n"
-        "## section-work-money | Работа, деньги и реализация\n"
-        "Например, результат держится на роли. Теневая сторона — распыление.\n\n"
-        "## section-shadow-patterns | Тени и повторяющиеся сценарии\n"
-        "Например, защита может стать привычкой. Теневая сторона видна в повторе.\n\n"
-        "## section-relationships | Отношения и близость\n"
-        "Например, важен прямой разговор. Теневая сторона — молчаливые проверки.\n\n"
-        "## section-growth | Вектор роста и практичные шаги\n"
-        "Например, помогает один шаг. Теневая сторона — ждать идеала."
-    )
+    response = _readable_response()
 
     class FakeRouter:
         def __init__(self):
@@ -911,14 +854,16 @@ async def test_generate_interpretation_does_not_repair_complete_practical_struct
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "repair",
+    "repair,reason",
     [
-        "",
-        "## section-summary | Продолжение\nАстрологическая сетка проецируется на сферу ваших интересов.",
-        "## section-summary | Продолжение\nВсе разделы здесь не поместились.",
+        ("", "empty"),
+        ("Ответ без заголовков.", "format"),
+        ("## section-summary | Продолжение\nАстрологическая сетка проецируется на сферу ваших интересов.", "quality"),
+        ("## section-summary | Продолжение\nВсе разделы здесь не поместились.", "quality"),
+        ("## section-summary | Продолжение\nСолнце в Деве.", "contradiction"),
     ],
 )
-async def test_invalid_repair_uses_complete_local_reading(monkeypatch, repair):
+async def test_invalid_repair_uses_complete_local_reading(monkeypatch, repair, reason, caplog):
     chart = ChartData(
         input_quality=InputQuality(
             time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
@@ -930,6 +875,8 @@ async def test_invalid_repair_uses_complete_local_reading(monkeypatch, repair):
     monkeypatch.setattr("app.providers.get_provider_router", lambda: SimpleNamespace(get_response=generate))
     sections = await generate_interpretation(chart, user_id=123, chat_id=456)
     assert generate.await_count == 2
+    assert f"stage=repair plan=gemini reason={reason}" in caplog.text
+    assert "Очередной сухой ответ" not in caplog.text
     assert sections == _fallback_sections(chart)
     assert "section-identity" in {s.id for s in sections}
 
@@ -950,9 +897,9 @@ def test_local_reading_connects_the_positions_and_varies_its_story():
         aspects=[Aspect(point_a="saturn", point_b="uranus", aspect="square", orb=0.2)],
     )
     sections = {section.id: section.body_markdown for section in _fallback_sections(chart)}
-    assert "Солнце в Тельце" in sections["section-summary"]
-    assert "Луна в Близнецах" in sections["section-summary"]
-    assert "«" in sections["section-summary"] and "?" in sections["section-summary"]
+    assert "Солнце в Тельце" in sections["section-identity"]
+    assert "Луна в Близнецах" in sections["section-emotions"]
+    assert "«" in sections["section-summary"] and "Как сказать об этом" in sections["section-summary"]
     assert "правил" in sections["section-aspects"]
     assert "Сопоставьте две темы" not in sections["section-aspects"]
     assert "Венера" in sections["section-relationships"] and "Луна" in sections["section-relationships"]
