@@ -91,8 +91,9 @@ The [changelog](CHANGELOG.md) records history, not a current runtime specificati
   restores the saved question and score; repeated submissions do not add points.
 - Scheduled briefings, reminders, tarot and horoscopes. Horoscope settings
   provide on-demand today/tomorrow readings.
-- Feature-gated natal reports with local city lookup, PyEphem planet calculations,
-  local equal-house/angle math and optional LLM interpretation.
+- Feature-gated interactive natal charts, 22-arcana matrices and combined reports.
+  Natal charts use local city lookup, PyEphem, equal houses and optional LLM
+  interpretation. The matrix uses local calculations and written interpretations.
 - Admin dashboard and daily-content controls, metrics, dependency validation and
   exact-SHA VPS deployment automation.
 
@@ -842,6 +843,16 @@ a live web connection alone does not mean Telegram processing is ready.
   Case, surrounding whitespace and final `?!.` are accepted. These exact menu
   words also switch out of an active input form; ordinary phrases retain normal
   chat routing.
+- With natal reports enabled, open `/natal` in private chat and choose the
+  Mini App or the step-by-step conversation. Both offer a natal chart, a
+  matrix or both. The matrix needs only a date. For a chart, confirm the
+  city and supply an exact time, an approximate time, a same-day interval
+  or an unknown time. Review and edit individual answers before submission.
+  In the report, use **Главное** to skim linked takeaways, **Разбор** for
+  the chapters and **Расчёты** for technical details. Select a planet,
+  pair, number, line or decade to explore it.
+  [Calculation rules and limits](docs/natal-chart-product-readiness.md#reading-a-report)
+  explain how the chart treats uncertain times and how matrix numbers are derived.
 - Standard chat combines selected model, history and consent-gated memory.
 - An idle Tarot session offers a choice to continue Tarot or send the text as
   an ordinary request, including the first message after state restoration.

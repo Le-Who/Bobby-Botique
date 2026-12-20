@@ -73,6 +73,70 @@ def natal_miniapp_settings(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_disabled_natal_miniapp_never_collects_or_schedules_input(monkeypatch, natal_miniapp_settings):
+    natal_miniapp_settings.NATAL_REPORTS_ENABLED = False
+    monkeypatch.setattr("app.web_miniapp.get_bot", lambda: pytest.fail("disabled report reached the bot"))
+    client = quart_app.test_client()
+    response = await client.get("/webapp/natal-form")
+    assert response.status_code == 503
+    assert "<form" not in await response.get_data(as_text=True)
+    for action in ("places", "submit"):
+        response = await client.post(f"/webapp/api/natal/{action}", headers=_auth_headers(), json={})
+        assert response.status_code == 503
+        assert (await response.get_json())["error"] == "natal_disabled"
+
+
+@pytest.mark.asyncio
+async def test_place_search_requires_bot_access_and_returns_disambiguated_local_choices(monkeypatch):
+    client = quart_app.test_client()
+    path = "/webapp/api/natal/places"
+    query = {"query": "Reading", "country_code": "US"}
+    assert (await client.post(path, json=query)).status_code == 401
+    countries = await client.post(path, headers=_auth_headers(), json={"query": "США"})
+    assert (await countries.get_json())["items"][0]["id"] == "US"
+    response = await client.post(path, headers=_auth_headers(), json=query)
+    assert response.status_code == 200
+    items = (await response.get_json())["items"]
+    assert 2 <= len(items) <= 8
+    assert all(set(item) == {"id", "label"} for item in items)
+    assert len({item["id"] for item in items}) == len(items)
+    for region in ("Massachusetts", "Pennsylvania"):
+        assert any(region in item["label"] for item in items)
+    assert "no-store" in response.headers["Cache-Control"]
+    for invalid in ([], {"query": "a" * 140}, {"query": "Reading", "country_code": "USA"}):
+        assert (await client.post(path, headers=_auth_headers(), json=invalid)).status_code == 400
+    monkeypatch.setattr("app.repos.users.is_authorized", AsyncMock(return_value=False))
+    assert (await client.post(path, headers=_auth_headers(), json=query)).status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("day", "clock"), [("2024-03-10", "02:30"), ("2024-11-03", "01:30")], ids=["gap", "fold"])
+async def test_submit_rejects_clock_changes_before_accepting_the_form(monkeypatch, day, clock):
+    monkeypatch.setattr("app.web_miniapp.get_bot", lambda: object())
+
+    def reject_queue(coro):
+        coro.close()
+        pytest.fail("invalid time was queued")
+
+    monkeypatch.setattr("app.web_miniapp.submit_task", reject_queue)
+    response = await quart_app.test_client().post(
+        "/webapp/api/natal/submit",
+        headers=_auth_headers(),
+        json={
+            "birth_date": day,
+            "time_precision": "exact",
+            "birth_time": clock,
+            "country_code": "US",
+            "city_geoname_id": "5128581",
+        },
+    )
+    assert response.status_code == 400
+    result = await response.get_json()
+    assert result["error"] == "invalid_birth_input" and "время" in result["detail"]
+    assert day not in result["detail"]
+
+
+@pytest.mark.asyncio
 async def test_natal_form_page_returns_miniapp_shell():
     client = quart_app.test_client()
 
@@ -86,26 +150,24 @@ async def test_natal_form_page_returns_miniapp_shell():
     assert "Дата рождения" in body
     assert 'data-group="report_type"' in body
     assert "Натальная карта и матрица" in body
-    options = json.loads(body.split("const OPTIONS = ", 1)[1].split(";", 1)[0])
-    report_types = {item["id"]: item for item in options["report_types"]}
-    assert report_types["destiny_matrix"]["label"] == "Матрица судьбы"
-    assert report_types["combined"]["badge"] == "Рекомендуем"
-    assert report_types["combined"]["summary"] == "Два разбора в одном отчёте"
+    assert 'data-places="/webapp/api/natal/places"' in body
+    assert 'data-value="destiny_matrix"' in body and "Матрица судьбы" in body
+    assert 'data-value="combined"' in body and "Два разбора в одном отчёте" in body
+    assert 'data-value="natal"' in body
+    assert 'id="country-results"' in body and 'id="city-results"' in body
+    assert 'id="focus-chips"' in body and body.index('id="focus-chips"') > body.index('id="review-slide"')
     assert 'id="report-type-panel"' in body
     assert 'id="cancel-button"' in body
-    assert 'id="progress-meter"' in body
-    assert 'id="progress-text"' in body
+    assert 'data-rail-step="report" aria-current="step"' in body
     assert "Шаг 1 из 5" in body
     assert "Ваш разбор" in body
-    assert "Осталось заполнить" in body
+    assert 'id="progress-text" aria-live="polite"' in body
     assert "Что хотите узнать?" in body
     assert "Готовим ваш разбор" in body
     assert "Можете закрыть окно." in body
     assert "Пришлём результат в чат с ботом." in body
-    assert ".layout[hidden]" in body
-    assert "scrollIntoView" in body
-    assert "advanceToNextItem" in body
-    assert 'class="slide-track"' in body
+    assert '<link rel="stylesheet" href="/static/css/natal-form.css">' in body
+    assert '<script src="/static/js/natal-form.js" defer></script>' in body
     assert 'class="form-slide"' in body
     assert 'data-slide="date"' in body
     assert 'data-slide="time"' in body
@@ -114,10 +176,6 @@ async def test_natal_form_page_returns_miniapp_shell():
     assert 'data-slide="review"' in body
     assert 'id="next-button"' in body
     assert ">Далее<" in body
-    assert "function goToSlide" in body
-    assert "currentSlideIndex" in body
-    assert "translateX(calc(var(--slide-index) * -100%))" in body
-    assert "nextButton.disabled = !isCurrentSlideComplete()" in body
     assert "Создать разбор" in body
     assert 'class="step-card"' in body
     assert 'class="sticky-summary"' in body
@@ -126,13 +184,12 @@ async def test_natal_form_page_returns_miniapp_shell():
     assert 'data-step="review"' in body
     assert "Дата рождения" in body
     assert "Место рождения" in body
-    assert "Проверьте дату, время и место рождения" in body
-    assert "Начните с типа разбора" in body
+    assert "Нажмите на строку" in body
     assert body.index("Дата рождения") < body.index("Страна рождения")
     assert body.index("Формат разбора") < body.index("Дата рождения")
     assert body.index("Что хотите узнать?") < body.index("Формат разбора")
     assert body.index("Формат разбора") < body.index('data-group="report_type"')
-    assert body.index("const response = await fetch") < body.index("showAcceptedState();")
+    assert 'id="done-box" role="status"' in body
 
 
 @pytest.mark.asyncio
@@ -153,8 +210,8 @@ async def test_natal_form_uses_slide_order_without_single_long_questionnaire():
     assert [body.index(marker) for marker in slide_order] == sorted(body.index(marker) for marker in slide_order)
     assert body.count('class="form-slide"') == 5
     assert "Проверьте данные" in body
-    assert "submitButton.hidden = currentSlide.id !== 'review-slide'" in body
-    assert "nextButton.hidden = currentSlide.id === 'review-slide'" in body
+    assert 'id="submit-button" type="submit" hidden' in body
+    assert 'id="next-button" type="button" disabled' in body
 
 
 @pytest.mark.asyncio
@@ -165,7 +222,7 @@ async def test_natal_form_loads_shared_theme_and_labels_precision_choices():
     body = await response.get_data(as_text=True)
     assert '<link rel="stylesheet" href="/static/css/natal-theme.css">' in body
     assert '<script src="/static/js/natal-theme.js"></script>' in body
-    assert body.index("natal-theme.js") < body.index("<style>")
+    assert body.index("natal-theme.js") < body.index("natal-form.css")
     assert 'id="step-rail"' in body
     for step in ("report", "date", "time", "place", "review"):
         assert f'data-rail-step="{step}"' in body
@@ -190,7 +247,7 @@ async def test_natal_form_keeps_questionnaire_lightweight():
     body = await response.get_data(as_text=True)
     assert "Что будет в отчёте" not in body
     assert "Расчёт строится локально" not in body
-    assert "Выберите формат и дату рождения" in body
+    assert "Для карты понадобится место рождения" in body
     assert "Для матрицы достаточно даты" in body
     assert body.index("Формат разбора") < body.index("Дата рождения")
 
@@ -211,10 +268,8 @@ async def test_natal_form_uses_explicit_birth_date_selects_to_avoid_native_today
     assert "День" in body
     assert "Месяц" in body
     assert "Год" in body
-    assert "function buildBirthDate" in body
-    assert "birth_date: buildBirthDate()" in body
-    assert "advanceFromBirthDateIfComplete" in body
-    assert "birthDateParts.forEach" in body
+    assert 'aria-describedby="birth-date-hint birth-date-error" required' in body
+    assert 'id="birth-date-error" role="status"' in body
 
 
 @pytest.mark.asyncio

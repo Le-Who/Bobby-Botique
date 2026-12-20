@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic as _monotonic
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -124,6 +124,14 @@ async def resolve_birth_data(
     )
 
 
+def local_day_utc(day: date, timezone_name: str) -> tuple[datetime, datetime]:
+    """Use each midnight's own UTC offset, including 23- and 25-hour local days."""
+    zone = ZoneInfo(timezone_name)
+    start = datetime.combine(day, time(), tzinfo=zone)
+    end = start + timedelta(days=1)
+    return start.astimezone(UTC), end.astimezone(UTC) - timedelta(microseconds=1)
+
+
 def resolve_local_birth_datetime(birth: BirthInput, timezone_name: str) -> datetime:
     """Resolve a local clock value, rejecting timezone gaps and ambiguous folds.
 
@@ -180,30 +188,35 @@ def _local_city_queries(place: str) -> list[str]:
     return queries
 
 
+def range_utc(birth: BirthInput, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    if not birth.birth_time_range_start or not birth.birth_time_range_end:
+        raise GeocodingError("Диапазон времени должен содержать начало и конец.")
+    day = date.fromisoformat(birth.birth_date)
+    start_time = _parse_time(birth.birth_time_range_start)
+    end_time = _parse_time(birth.birth_time_range_end)
+    if end_time <= start_time:
+        raise GeocodingError("Диапазон времени должен быть в пределах одного дня.")
+    start = _resolve_clock(datetime.combine(day, start_time), zone).astimezone(UTC)
+    end = _resolve_clock(datetime.combine(day, end_time), zone).astimezone(UTC)
+    return start, end
+
+
 def _build_local_datetime(birth: BirthInput, local_zone: ZoneInfo) -> datetime:
-    birth_date = datetime.strptime(birth.birth_date, "%Y-%m-%d").date()
+    if birth.time_precision == TimePrecision.RANGE:
+        start, end = range_utc(birth, local_zone)
+        return (start + (end - start) / 2).astimezone(local_zone)
     if birth.time_precision == TimePrecision.UNKNOWN:
         birth_time = time(12, 0)
-    elif birth.time_precision == TimePrecision.RANGE:
-        if not birth.birth_time_range_start or not birth.birth_time_range_end:
-            raise GeocodingError("Диапазон времени должен содержать начало и конец.")
-        start = _parse_time(birth.birth_time_range_start)
-        end = _parse_time(birth.birth_time_range_end)
-        start_minutes = start.hour * 60 + start.minute
-        end_minutes = end.hour * 60 + end.minute
-        if end_minutes <= start_minutes:
-            raise GeocodingError("Диапазон времени должен быть в пределах одного дня.")
-        midpoint_minutes = (start_minutes + end_minutes) // 2
-        birth_time = time(midpoint_minutes // 60, midpoint_minutes % 60)
     elif birth.birth_time:
         birth_time = _parse_time(birth.birth_time)
     elif birth.time_precision == TimePrecision.EXACT:
         raise GeocodingError("Укажите точное время рождения.")
-    elif birth.time_precision == TimePrecision.APPROXIMATE:
-        raise GeocodingError("Укажите примерное время рождения.")
     else:
-        birth_time = time(12, 0)  # type: ignore[unreachable]
-    local_naive = datetime.combine(birth_date, birth_time)
+        raise GeocodingError("Укажите примерное время рождения.")
+    return _resolve_clock(datetime.combine(date.fromisoformat(birth.birth_date), birth_time), local_zone)
+
+
+def _resolve_clock(local_naive: datetime, local_zone: ZoneInfo) -> datetime:
     valid_candidates: list[datetime] = []
     for fold in (0, 1):
         candidate = local_naive.replace(tzinfo=local_zone, fold=fold)
@@ -223,8 +236,10 @@ def _build_local_datetime(birth: BirthInput, local_zone: ZoneInfo) -> datetime:
 
 
 def _parse_time(value: str) -> time:
-    parsed = datetime.strptime(value, "%H:%M")
-    return time(parsed.hour, parsed.minute)
+    try:
+        return datetime.strptime(value, "%H:%M").time()
+    except ValueError as exc:
+        raise GeocodingError("Укажите время в формате ЧЧ:ММ.") from exc
 
 
 def _validate_coordinates(latitude: float, longitude: float) -> None:

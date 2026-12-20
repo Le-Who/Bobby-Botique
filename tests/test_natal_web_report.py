@@ -10,6 +10,11 @@ import pytest
 from app.natal.models import ChartData, InputQuality, NatalReport, PlanetPosition, ReportSection, TimePrecision
 
 
+@pytest.fixture(autouse=True)
+def enable_natal_reports(monkeypatch):
+    monkeypatch.setattr("app.web_miniapp.settings.NATAL_REPORTS_ENABLED", True)
+
+
 def _run_browser_regression(payload: dict, scenario: str) -> None:
     browser_root = Path(__file__).resolve().parent / "browser"
     required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
@@ -34,6 +39,8 @@ def _run_browser_regression(payload: dict, scenario: str) -> None:
         f"/static/{path.relative_to(static_root).as_posix()}": path.read_text(encoding="utf-8")
         for path in [
             static_root / "js/natal-theme.js",
+            static_root / "js/natal-form.js",
+            static_root / "css/natal-form.css",
             static_root / "js/natal-report.js",
             static_root / "css/natal-theme.css",
             static_root / "css/natal-report.css",
@@ -93,6 +100,164 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
         timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.browser
+def test_chart_follows_one_pair_at_a_time_even_when_their_longitudes_coincide():
+    from app.natal.models import Aspect
+    from app.natal.report_builder import build_hosted_report_html
+    from app.natal.svg_renderer import render_chart_svg
+
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[
+            PlanetPosition(key=key, label=label, longitude=degree, sign=sign, degree_in_sign=degree % 30)
+            for key, label, degree, sign in (
+                ("sun", "Солнце", 359.95, "Рыбы"),
+                ("moon", "Луна", 359.95, "Рыбы"),
+                ("venus", "Венера", 0.1, "Овен"),
+                ("uranus", "Уран", 90, "Рак"),
+                ("mars", "Марс", 300.05, "Водолей"),
+                ("saturn", "Сатурн", 60, "Близнецы"),
+                ("mercury", "Меркурий", 120, "Лев"),
+                ("jupiter", "Юпитер", 235, "Скорпион"),
+            )
+        ],
+        aspects=[
+            Aspect(point_a=a, point_b=b, aspect=kind, orb=orb)
+            for a, b, kind, orb in (
+                ("sun", "moon", "conjunction", 0),
+                ("sun", "uranus", "square", 0.05),
+                ("venus", "uranus", "square", 0.1),
+                ("mercury", "mars", "opposition", 0.05),
+                ("venus", "saturn", "sextile", 0.1),
+                ("moon", "mercury", "trine", 0.05),
+            )
+        ],
+    )
+    report = NatalReport(
+        report_id="parallel-aspects",
+        user_id=1,
+        chart=chart,
+        svg=render_chart_svg(chart),
+        sections=[
+            ReportSection(
+                id="section-aspects", title="Аспекты", body_markdown="**Венера и Уран — квадрат.** Связи планет."
+            )
+        ],
+    )
+    _run_browser_regression(
+        {"html": build_hosted_report_html(report)},
+        r"""
+    await page.goto('http://natal.test/report');
+    const stage = page.locator('#chart-stage');
+    const picker = stage.locator('.point-picker');
+    const active = stage.locator('[data-aspect].is-active');
+    const lineCount = () => stage.locator('[data-aspect]').evaluateAll(nodes => nodes.filter(node => getComputedStyle(node).display !== 'none').length);
+    const labels = stage.locator('.chart-caption .caption-name');
+    assert.equal(await picker.locator('option').count(), 6);
+    assert.equal(await active.getAttribute('data-points'), 'sun uranus');
+    const stories = new Set();
+    for(let i = 0; i < 6; i++){
+      assert.equal(await lineCount(), 1);
+      const points = (await active.getAttribute('data-points')).split(' ').sort();
+      assert.deepEqual(await stage.locator('[data-planet][aria-current]').evaluateAll(nodes => nodes.map(n => n.dataset.planet).sort()), points);
+      assert.deepEqual(await stage.locator('[data-marker]:visible').evaluateAll(nodes => nodes.map(n => n.dataset.marker).sort()), points);
+      const names = (await picker.locator('option:checked').textContent()).split(' и ');
+      assert.deepEqual(await labels.allTextContents(), names);
+      const math=stage.locator('.point-math');
+      assert.equal(await math.evaluate(el=>el.open),false);
+      assert.doesNotMatch(await stage.locator('.point-content').innerText(), /°|орб/i);
+      await math.locator('summary').click();
+      assert.match(await stage.locator('.point-content').innerText(), /°/);
+      const text = await stage.locator('.point-reading').textContent();
+      assert.ok(text.length > 50);
+      stories.add(text);
+      const story = '#story-' + await picker.inputValue();
+      assert.equal(await stage.locator('.point-link').getAttribute('href'), story);
+      await stage.locator('.point-link').click();
+      assert.equal(await page.locator('#section-aspects').evaluate(el => el.open), true);
+      const destination = page.locator(story);
+      assert.ok(await destination.isVisible());
+      assert.ok((await destination.innerText()).includes(names.join(' и ')));
+      assert.doesNotMatch(await destination.innerText(), /°|орб/i);
+      assert.ok(await destination.evaluate(el => el.contains(document.activeElement)));
+      await destination.locator('.show-on-chart').click();
+      assert.equal(await picker.inputValue(), story.slice('#story-'.length));
+      assert.equal(await lineCount(), 1);
+      assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+      await stage.locator('.point-next').click();
+    }
+    assert.equal(stories.size, 6);
+    const collisions = await stage.evaluate(root => {
+      const select = root.querySelector('.point-picker');
+      const bad = [];
+      const saved = select.value;
+      const line = root.querySelector('[data-aspect="opposition"]');
+      const original = ['x1','x2','y1','y2'].map(name => [name, line.getAttribute(name)]);
+      const card = document.querySelector('#positions-aspects [data-kind="opposition"]');
+      select.value = card.id;
+      for (let angle=0; angle<360; angle+=5) {
+        const a = angle*Math.PI/180, b = (angle+188)*Math.PI/180;
+        const [x1,y1,x2,y2] = [400+144*Math.cos(a),400+144*Math.sin(a),400+144*Math.cos(b),400+144*Math.sin(b)];
+        Object.entries({x1,y1,x2,y2}).forEach(([key,value]) => line.setAttribute(key, value));
+        select.dispatchEvent(new Event('change'));
+        for (const label of root.querySelectorAll('.chart-caption tspan')) {
+          const {x,y,width,height} = label.getBBox();
+          const corners = [[x,y],[x+width,y],[x,y+height],[x+width,y+height]];
+          const distances = corners.map(([u,v]) => ((x2-x1)*(v-y1)-(y2-y1)*(u-x1))/Math.hypot(x2-x1,y2-y1));
+          if ((Math.min(...distances) < 3 && Math.max(...distances) > -3) ||
+              corners.some(([u,v]) => Math.hypot(u-400,v-400)>143)) bad.push(angle);
+        }
+      }
+      original.forEach(([name,value]) => line.setAttribute(name, value));
+      select.value = saved;
+      select.dispatchEvent(new Event('change'));
+      return bad;
+    });
+    assert.deepEqual(collisions, []);
+    await stage.locator('.all-aspects').click();
+    assert.equal(await lineCount(), 6);
+    assert.equal(await active.count(), 1);
+    await stage.locator('[data-planet="moon"]').click();
+    assert.equal(await picker.inputValue(), 'planet-moon');
+    assert.equal(await lineCount(), 0);
+    assert.equal(await stage.locator('[data-planet][aria-current]').count(), 1);
+    assert.equal(await stage.locator('.related-aspects button').count(), 2);
+    await stage.locator('.related-aspects button').filter({hasText:'Солнце'}).click();
+    assert.equal(await lineCount(), 1);
+    assert.equal(await active.getAttribute('data-aspect'), 'conjunction');
+    assert.ok(await stage.locator('.joined-position').isVisible());
+    assert.equal(await stage.locator('.point-connection').isVisible(),false);
+    await stage.locator('.point-math summary').click();
+    assert.ok((await stage.locator('.point-connection').innerText()).includes('0°'));
+    await stage.locator('[data-chart-mode="planet"]').click();
+    await picker.selectOption('planet-jupiter');
+    assert.equal(await stage.locator('.related-aspects button').count(), 0);
+    await stage.locator('[data-chart-mode="aspect"]').click();
+    assert.equal(await lineCount(), 1);
+    await page.setViewportSize({width:1200,height:850});
+    await stage.locator('.visual-zoom-toggle').click();
+    await stage.locator('.point-prev').click();
+    assert.equal(await lineCount(), 1);
+    await stage.locator('.point-link').click();
+    assert.equal(await page.locator('#section-aspects').evaluate(el => el.open), true);
+    const onChart = page.locator('#section-aspects .show-on-chart');
+    assert.equal(await onChart.count(), 6);
+    assert.equal(await page.locator('#section-aspects .pair-story').count(), 5);
+    await page.getByRole('link',{name:'Показать на карте · Венера и Уран',exact:true}).first().click();
+    assert.equal(await active.getAttribute('data-points'), 'venus uranus');
+    assert.equal(await lineCount(), 1);
+    assert.equal(await stage.locator('.is-zoomed').count(), 0);
+    await page.locator('.report-nav [href="#positions"]').click();
+    await page.locator('#positions-aspects > summary').click();
+    await page.locator('#positions-aspects [data-kind="trine"] .show-on-chart').click();
+    assert.equal(await active.getAttribute('data-points'), 'moon mercury');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'chart-stage');
+    """,
+    )
 
 
 @pytest.mark.asyncio
@@ -231,14 +396,61 @@ async def test_report_links_reveal_closed_sections_and_aliases_in_browser(monkey
         },
         r"""
     await page.goto('http://natal.test/report');
+    assert.equal(await page.locator('#matrix-stage').isVisible(), false);
+    await page.getByRole('button', {name: 'Матрица судьбы', exact: true}).click();
+    assert.equal(await page.locator('#chart-stage').isVisible(), false);
+    assert.ok((await page.locator('#matrix-stage .point-value').innerText()).includes('Справедливость'));
+    await page.locator('#matrix-stage [data-position="portrait"]').click();
+    assert.ok((await page.locator('#matrix-stage .point-value').innerText()).includes('Отшельник'));
+    assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-matrix');
+    await page.locator('#matrix-stage .point-prev').click();
+    await page.locator('#matrix-stage .point-picker').selectOption('matrix-axis_left_mid');
+    assert.equal(await page.locator('[data-position="axis_left_mid"]').getAttribute('aria-current'), 'true');
+    assert.equal(await page.locator('#matrix-stage .point-calculation').isVisible(),false);
+    await page.locator('#matrix-stage .point-math summary').click();
+    assert.ok((await page.locator('#matrix-stage .point-calculation').innerText()).includes(' + '));
+    for (const [ray, topic] of [['left', 'matrix'],['right', 'socialization'],['bottom', 'comfort'],['top','spiritual']]) {
+      await page.locator('#matrix-stage .point-picker').selectOption('matrix-axis_' + ray + '_mid');
+      assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-' + topic);
+    }
+    for (const key of ['male_line','female_line','love_line','karmic_tail','money_line']) {
+      await page.locator('[data-matrix-line="' + key + '"]').click();
+      const card = page.locator('#matrix-stage .point-content');
+      assert.doesNotMatch(await card.innerText(), /→/);
+      const heading = await card.locator('h2').innerText();
+      assert.ok(heading.length > 10 && !/\d/.test(heading));
+      assert.equal(await card.locator('.point-math').evaluate(el=>el.open), false);
+      await card.locator('.point-math summary').click();
+      assert.match(await card.locator('.point-calculation').innerText(), /→.*→/);
+    }
+    assert.equal(await page.locator('#matrix-stage [data-position][aria-current="true"]').count(), 3);
+    assert.ok((await page.locator('#matrix-stage .point-reading').innerText()).length > 25);
+    assert.equal(await page.locator('#matrix-stage .point-link').getAttribute('href'), '#section-destiny-money');
+    await page.locator('#matrix-stage a[href="#period-30"]').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#period-30').evaluate(element => element.open), true);
+    assert.equal(await page.evaluate(() => document.activeElement.parentElement.id), 'period-30');
+    await page.locator('#section-destiny-periods > summary').click();
+    await page.getByRole('button', {name: 'Натальная карта', exact: true}).click();
+    await page.locator('.chart-stage svg a').click();
+    assert.equal(await page.locator('#chart-stage .point-link').getAttribute('href'), '#section-thinking');
+    await page.locator('#chart-stage .point-link').click();
+    assert.equal(await page.evaluate(() => document.activeElement.parentElement.id), 'section-thinking');
+    await page.locator('#section-thinking > summary').click();
     assert.equal(await page.locator('#section-destiny-periods').evaluate(element => element.open), false);
     await page.locator('.reading-path a[href="#section-destiny-periods"]').focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#section-destiny-periods').evaluate(element => element.open), true);
     assert.equal(await page.evaluate(() => document.activeElement.parentElement.id), 'section-destiny-periods');
     await page.locator('#positions > summary').click();
+    assert.equal(await page.locator('#positions .position-group[open]').count(), 0);
+    await page.locator('#positions-planets > summary').click();
     await page.locator('.position-card[href="#section-thinking"]').click();
     assert.equal(await page.locator('#section-thinking').evaluate(element => element.open), true);
+    await page.goto('http://natal.test/report#matrix-axis_left_mid');
+    await page.locator('#matrix-axis_left_mid').waitFor();
+    assert.ok(await page.locator('#positions-rays').evaluate(element => element.open));
+    assert.equal(await page.locator('#positions-rays .position-card').count(),12);
     await page.goto('http://natal.test/report#section-mercury');
     assert.equal(await page.locator('#section-thinking').evaluate(element => element.open), true);
     assert.equal(await page.evaluate(() => document.activeElement.parentElement.id), 'section-thinking');
@@ -517,6 +729,79 @@ async def test_form_blocks_duplicate_pending_submission_and_recovers_after_error
 
 @pytest.mark.asyncio
 @pytest.mark.browser
+async def test_form_matches_places_by_region_and_edits_single_steps_in_browser():
+    from app.web import quart_app
+
+    response = await quart_app.test_client().get("/webapp/natal-form")
+    _run_browser_regression(
+        {"html": await response.get_data(as_text=True)},
+        r"""
+    const queries = [];
+    await page.route('**/webapp/api/natal/places', async route => {
+      const request = route.request();
+      const body = request.postDataJSON();
+      queries.push(body);
+      assert.equal(request.method(), 'POST');
+      assert.equal(new URL(request.url()).search, '');
+      const items = !body.country_code
+        ? [{ id: 'US', label: 'США' }]
+        : [{ id: '123', label: 'Reading, Massachusetts' }, { id: '456', label: 'Reading, Pennsylvania' }];
+      await route.fulfill({ json: {items} });
+    });
+    await page.goto('http://natal.test/form');
+    for (const width of [320, 390, 900]) {
+      await page.setViewportSize({ width, height: 640 });
+      const lastCard = await page.locator('.option-card').last().boundingBox();
+      assert.ok(lastCard.y + lastCard.height <= (await page.locator('#action-bar').boundingBox()).y);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    await page.locator('.option-card[data-value="combined"]').click();
+    await page.locator('#next-button').click();
+    await page.locator('#birth-day').selectOption('29');
+    await page.locator('#birth-month').selectOption('02');
+    await page.locator('#birth-year').selectOption('1997');
+    assert.equal(await page.locator('#next-button').isDisabled(), true);
+    assert.ok(await page.locator('#birth-date-error').isVisible());
+    await page.locator('#birth-day').selectOption('28');
+    await page.locator('#next-button').click();
+    await page.locator('[data-group="time_precision"] [data-value="range"]').click();
+    await page.locator('#birth-time-start').fill('11:00');
+    await page.locator('#birth-time-end').fill('13:00');
+    await page.locator('#next-button').click();
+    await page.locator('#country-chips [data-value="manual"]').click();
+    await page.locator('#manual-country').fill('United');
+    await page.locator('#country-results button').first().click();
+    await page.locator('#manual-city').fill('Reading');
+    await page.locator('#city-results button').last().waitFor();
+    assert.equal(await page.locator('#next-button').isDisabled(), true);
+    await page.locator('#manual-city').press('Enter');
+    assert.equal(submitted, undefined);
+    await page.locator('#city-results button').last().click();
+    assert.deepEqual(queries.at(-1), { query: 'Reading', country_code: 'US' });
+    await page.locator('#next-button').click();
+    assert.match(await page.locator('#summary').innerText(), /Reading, Pennsylvania/);
+    assert.match(await page.locator('#summary').innerText(), /11:00.*13:00/);
+    await page.locator('#focus-chips [data-value="relationships"]').click();
+    await page.locator('[data-edit-step="date"]').click();
+    await page.locator('#birth-day').selectOption('27');
+    await page.locator('#next-button').click();
+    assert.equal(await page.locator('#review-slide').isVisible(), true);
+    assert.match(await page.locator('#summary').innerText(), /27 февраля/);
+    await page.locator('#submit-button').click();
+    await page.waitForFunction(() => document.getElementById('submit-button').textContent === 'Закрыть');
+    assert.deepEqual(submitted, {
+      birth_date: '1997-02-27', report_type: 'combined', focus: 'relationships',
+      time_precision: 'range', birth_time_range_start: '11:00', birth_time_range_end: '13:00',
+      country_code: 'US', city_geoname_id: '456'
+    });
+    assert.equal(await page.locator('#step-rail').isVisible(), false);
+    assert.equal(await page.locator('#form-layout').isVisible(), false);
+""",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.browser
 async def test_form_clears_manual_city_when_country_changes_and_focuses_next_in_browser():
     from app.web import quart_app
 
@@ -536,7 +821,10 @@ async def test_form_clears_manual_city_when_country_changes_and_focuses_next_in_
     assert.equal(await page.locator('#range-time-block').isVisible(), false);
     await page.locator('#next-button').click();
     await page.locator('#city-chips .chip[data-value="manual"]').click();
+    await page.route('**/webapp/api/natal/places', route => route.fulfill({ json: {items: [{id:'77', label:'Тестовый город'}]} }));
     await page.locator('#manual-city').fill('Тестовый город');
+    assert.equal(await page.locator('#next-button').isEnabled(), false);
+    await page.locator('#city-results button').click();
     assert.equal(await page.locator('#next-button').isEnabled(), true);
     await page.locator('#country-chips .chip:not([data-value="manual"])').nth(1).click();
     assert.equal(await page.locator('#manual-city').inputValue(), '');
@@ -606,24 +894,74 @@ async def test_report_theme_keeps_real_diagrams_and_precision_limits_in_browser(
     assert.equal(await page.locator('[data-point="ascendant"]').count(), payload.known_time ? 1 : 0);
     assert.equal(await page.locator('.quick-position').count(), payload.known_time ? 3 : 2);
     assert.equal(await page.locator('.calculation-note').count(), payload.known_time ? 0 : 1);
+    if (!payload.known_time) {
+      const note = await page.locator('.calculation-note').boundingBox();
+      assert.ok(note.y + note.height < 600);
+      assert.ok((await page.locator('.calculation-note').innerText()).includes('полдень'));
+    }
+    if (payload.javascript) {
+      const tick = page.locator('.is-active .degree-tick');
+      assert.equal(await tick.count(), 1);
+      assert.equal(await tick.evaluate(line => getComputedStyle(line).opacity), '1');
+      await page.locator('#chart-stage .point-next').click();
+      assert.equal(await page.locator('[data-marker="moon"].is-active .degree-tick').count(), 1);
+    }
+    const assertContrast = async () => {
+      const ratios = await page.locator('.chart-stage').evaluate(stage => {
+        const styles = getComputedStyle(stage);
+        const luminance = name => {
+          const hex = styles.getPropertyValue('--' + name).trim();
+          const [r, g, b] = hex.match(/[a-f\d]{2}/gi).map(v => parseInt(v, 16) / 255)
+            .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+          return .2126 * r + .7152 * g + .0722 * b;
+        };
+        const pairs = ['natal-ink', 'body-ink', 'natal-muted', 'natal-link', 'amber']
+          .flatMap(a => ['natal-bg', 'natal-surface', 'natal-surface-2'].map(b => [a, b]));
+        pairs.push(['reflection-ink', 'reflection-bg'], ['natal-link', 'reflection-bg'],
+          ['natal-accent-ink', 'natal-accent'], ['chart-glyph', 'chart-glow-edge'],
+          ['chart-planet', 'chart-surface'], ['matrix-ink', 'matrix-center'], ['matrix-ink', 'matrix-node']);
+        return pairs.map(([a, b]) => {
+          const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+          return [a, b, (light + .05) / (dark + .05)];
+        });
+      });
+      for (const [a, b, ratio] of ratios) assert.ok(ratio >= 4.5, a + ' on ' + b + ' = ' + ratio);
+    };
+    await assertContrast();
     const chartStop = page.locator('.chart-stage stop').first();
     const matrixStop = page.locator('.matrix-stage stop').first();
-    assert.equal(await chartStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(16, 54, 61)');
-    assert.equal(await matrixStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(16, 54, 61)');
+    assert.equal(await chartStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(35, 37, 58)');
+    assert.equal(await matrixStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(35, 37, 58)');
     await page.locator('#positions > summary').click();
     assert.equal(await page.locator('#positions').evaluate(element => element.open), true);
     if (payload.javascript) {
       await page.locator('.report-nav a[href="#full-reading"]').click();
       await page.waitForFunction(() => document.querySelector('.report-nav a[href="#full-reading"]').getAttribute('aria-current') === 'location');
       assert.equal(await page.locator('.report-nav a[href="#full-reading"]').getAttribute('aria-current'), 'location');
+      assert.deepEqual(await page.locator('.report-nav a').allTextContents(), ['Обзор','Главное','Разбор','Расчёты']);
+      await page.locator('.report-nav a[href="#chapters"]').click();
+      assert.equal(await page.locator('.report-nav [aria-current]').textContent(), 'Разбор');
+      assert.ok(await page.locator('#chapters').evaluate(el => el.getBoundingClientRect().top >= document.querySelector('.report-nav').getBoundingClientRect().bottom));
+      await page.locator('.report-nav a[href="#full-reading"]').click();
+      const digest = page.locator('.digest-items a');
+      assert.equal(await digest.count(), 5);
+      assert.doesNotMatch(await page.locator('.reading-digest').innerText(), /°|орб|orb/i);
+      for (const link of await digest.all()) {
+        const target = page.locator(await link.getAttribute('href'));
+        await link.click();
+        assert.ok(await target.evaluate(el => el.open));
+        await page.locator('.report-nav a[href="#full-reading"]').click();
+      }
       await page.emulateMedia({ colorScheme: 'light' });
       await page.waitForFunction(() => document.documentElement.dataset.natalTheme === 'light');
       assert.equal(await page.locator('#positions').evaluate(element => element.open), true);
-      assert.equal(await chartStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(247, 253, 255)');
-      assert.equal(await matrixStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(247, 253, 255)');
+      assert.equal(await chartStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(255, 252, 247)');
+      assert.equal(await matrixStop.evaluate(element => getComputedStyle(element).stopColor), 'rgb(255, 252, 247)');
     } else {
       assert.equal(await page.locator('.visual-zoom-toggle').first().isVisible(), false);
+      await page.emulateMedia({ colorScheme: 'light' });
     }
+    await assertContrast();
     await page.emulateMedia({ forcedColors: 'active' });
     const disclosure = page.locator('#positions .disclosure-icon');
     assert.equal(await disclosure.isVisible(), true);

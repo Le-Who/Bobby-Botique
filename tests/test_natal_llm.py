@@ -12,7 +12,7 @@ from app.natal.llm import (
     build_interpretation_prompt,
     generate_interpretation,
 )
-from app.natal.models import ChartData, InputQuality, PlanetPosition, TimePrecision
+from app.natal.models import Aspect, ChartData, InputQuality, PlanetPosition, TimePrecision
 
 
 def test_prompt_contains_confidence_rules_and_no_raw_birth_place():
@@ -437,8 +437,8 @@ def test_fallback_sections_use_user_facing_planet_titles():
 
     assert "section-sun" not in ids
     assert "section-moon" not in ids
-    assert "Ядро личности и способ проявляться" in titles
-    assert "Эмоциональные потребности и восстановление" in titles
+    assert "Когда вы чувствуете себя собой" in titles
+    assert "Как вы приходите в себя после трудного дня" in titles
 
 
 def test_fallback_sections_include_practical_topics_with_examples_and_shadow_language():
@@ -907,3 +907,109 @@ async def test_generate_interpretation_does_not_repair_complete_practical_struct
         "section-shadow-patterns",
         "section-relationships",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "repair",
+    [
+        "",
+        "## section-summary | Продолжение\nАстрологическая сетка проецируется на сферу ваших интересов.",
+        "## section-summary | Продолжение\nВсе разделы здесь не поместились.",
+    ],
+)
+async def test_invalid_repair_uses_complete_local_reading(monkeypatch, repair):
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[PlanetPosition(key="sun", label="Солнце", sign="Телец", longitude=45, degree_in_sign=15)],
+        aspects=[],
+    )
+    generate = AsyncMock(side_effect=[("## section-summary | Одна фраза\nОчередной сухой ответ.", 0), (repair, 0)])
+    monkeypatch.setattr("app.providers.get_provider_router", lambda: SimpleNamespace(get_response=generate))
+    sections = await generate_interpretation(chart, user_id=123, chat_id=456)
+    assert generate.await_count == 2
+    assert sections == _fallback_sections(chart)
+    assert "section-identity" in {s.id for s in sections}
+
+
+def test_local_reading_connects_the_positions_and_varies_its_story():
+    chart = ChartData(
+        input_quality=InputQuality(time_precision=TimePrecision.EXACT, houses_available=True, angles_available=True),
+        planets=[
+            PlanetPosition(key=key, label=label, sign=sign, longitude=lon, degree_in_sign=lon % 30, house=9)
+            for key, label, sign, lon in (
+                ("sun", "Солнце", "Телец", 46),
+                ("moon", "Луна", "Близнецы", 64),
+                ("venus", "Венера", "Телец", 35),
+                ("saturn", "Сатурн", "Телец", 51),
+                ("uranus", "Уран", "Водолей", 321),
+            )
+        ],
+        aspects=[Aspect(point_a="saturn", point_b="uranus", aspect="square", orb=0.2)],
+    )
+    sections = {section.id: section.body_markdown for section in _fallback_sections(chart)}
+    assert "Солнце в Тельце" in sections["section-summary"]
+    assert "Луна в Близнецах" in sections["section-summary"]
+    assert "«" in sections["section-summary"] and "?" in sections["section-summary"]
+    assert "правил" in sections["section-aspects"]
+    assert "Сопоставьте две темы" not in sections["section-aspects"]
+    assert "Венера" in sections["section-relationships"] and "Луна" in sections["section-relationships"]
+    assert "-й дом" not in sections["section-identity"] and "учёб" in sections["section-identity"]
+    assert not set(sections["section-love"].split("\n\n")) & set(sections["section-relationships"].split("\n\n"))
+    chart.input_quality.possible_signs = {"moon": ["Телец", "Близнецы"]}
+    second = {section.id: section.body_markdown for section in _fallback_sections(chart)}
+    assert "Луна в Близнецах" not in second["section-summary"]
+    assert "Телец или Близнецы" in second["section-emotions"]
+    assert "Если" in second["section-emotions"]
+    assert "Луна в Близнецах" not in second["section-relationships"]
+
+
+def test_writing_and_repair_ask_for_concrete_stories_and_explain_the_pair():
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[],
+        aspects=[],
+    )
+    for prompt in (
+        build_interpretation_prompt(chart, "ru", "general"),
+        _build_interpretation_repair_prompt(chart, "ru", "general", ""),
+    ):
+        assert "бытов" in prompt
+        assert "обе планеты" in prompt
+        assert "реплик" in prompt
+        assert "Вы" in prompt or "вы" in prompt
+        assert "possible_signs" in prompt
+        assert "section-destiny-" in prompt
+        assert "одинаков" in prompt
+        assert "орбы" in prompt and "градусы" in prompt and "короткого вывода" in prompt
+
+
+def test_local_reading_uses_actual_signs_and_orbs_without_technical_placeholders():
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN,
+            houses_available=False,
+            angles_available=False,
+            moon_uncertainty=True,
+            possible_signs={"moon": ["Рыбы", "Овен"]},
+        ),
+        planets=[
+            PlanetPosition(key="sun", label="Солнце", longitude=59.75, sign="Телец", degree_in_sign=29.75),
+            PlanetPosition(key="moon", label="Луна", longitude=0, sign="Овен", degree_in_sign=0),
+        ],
+        aspects=[Aspect(point_a="sun", point_b="moon", aspect="sextile", orb=0.25)],
+    )
+    by_id = {section.id: section.body_markdown for section in _fallback_sections(chart)}
+    text = "\n".join(by_id.values())
+    assert "Рыбы или Овен" in by_id["section-emotions"]
+    assert "свой темп" in by_id["section-identity"]
+    assert "Солнце и Луна" in by_id["section-aspects"]
+    assert "секстиль" in by_id["section-aspects"] and "0,25°" not in by_id["section-aspects"]
+    assert "орб" not in text.lower()
+    assert "полден" in text.lower() or "полуд" in text.lower()
+    assert "fallback" not in text and "LLM" not in text and "sextile" not in text
+    assert "section-thinking" not in by_id

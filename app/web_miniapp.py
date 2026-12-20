@@ -35,7 +35,9 @@ from app.errors import DatabaseConnectionError
 from app.games import crocodile_runtime as _croc_runtime
 from app.natal import city_catalog
 from app.natal.city_catalog import find_city_by_id, search_cities, search_countries
+from app.natal.geocoding import GeocodingError, resolve_local_birth_datetime
 from app.natal.models import BirthInput, ReportType, TimePrecision
+from app.natal.parser import normalize_birth_date
 from app.natal.service import NatalAccessRevoked, create_natal_report
 from app.observability.context import current_context, request_scope
 from app.observability.events import emit, record_exception
@@ -626,21 +628,18 @@ _NATAL_FORM_REPORT_TYPES: tuple[dict[str, Any], ...] = (
         "label": "Карта и матрица",
         "badge": "Рекомендуем",
         "summary": "Два разбора в одном отчёте",
-        "detail": "Натальная карта, матрица судьбы и общий итог.",
     },
     {
         "id": ReportType.NATAL.value,
         "label": "Натальная карта",
         "badge": "",
         "summary": "Личность, эмоции и отношения",
-        "detail": "Разбор по дате и месту рождения. Если известно время, добавим дома и Асцендент.",
     },
     {
         "id": ReportType.DESTINY_MATRIX.value,
         "label": "Матрица судьбы",
         "badge": "",
-        "summary": "Разбор по дате рождения",
-        "detail": "Для расчёта нужна только дата рождения.",
+        "summary": "Сильные стороны и периоды жизни",
     },
 )
 
@@ -648,10 +647,36 @@ _NATAL_FORM_REPORT_TYPES: tuple[dict[str, Any], ...] = (
 @miniapp_blueprint.route("/natal-form")
 async def natal_form_page():
     """Serve the natal questionnaire Mini App."""
-    return await render_template(
-        "natal_form.html",
-        natal_form_options=_natal_form_options(),
-    )
+    if not getattr(settings, "NATAL_REPORTS_ENABLED", False):
+        return await render_template("natal_form.html", natal_form_options=None), 503
+    return await render_template("natal_form.html", natal_form_options=await asyncio.to_thread(_natal_form_options))
+
+
+@miniapp_blueprint.route("/api/natal/places", methods=["POST"])
+@require_webapp_auth
+@require_authorized_webapp_user
+async def api_natal_places(user_id: int):
+    """Offer public catalog matches without putting the search text into URLs."""
+    if not getattr(settings, "NATAL_REPORTS_ENABLED", False):
+        return jsonify({"error": "natal_disabled"}), 503
+    payload = await request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "invalid_query"}), 400
+    query = payload.get("query")
+    code = payload.get("country_code")
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 100:
+        return jsonify({"error": "invalid_query"}), 400
+    if code is None:
+        countries = await asyncio.to_thread(search_countries, query.strip(), limit=8)
+        items = [{"id": country.code, "label": country.display_name} for country in countries]
+    elif isinstance(code, str) and re.fullmatch("[A-Z]{2}", code):
+        cities = await asyncio.to_thread(search_cities, query.strip(), limit=8, country_code=code)
+        items = [{"id": city.geoname_id, "label": city.display_name} for city in cities]
+    else:
+        return jsonify({"error": "invalid_query"}), 400
+    response = jsonify({"items": items})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @miniapp_blueprint.route("/api/natal/submit", methods=["POST"])
@@ -659,6 +684,8 @@ async def natal_form_page():
 @require_authorized_webapp_user
 async def api_natal_submit(user_id: int):
     """Build a natal report from Mini App form data and deliver it to the user chat."""
+    if not getattr(settings, "NATAL_REPORTS_ENABLED", False):
+        return jsonify({"error": "natal_disabled", "detail": "Создание разборов временно недоступно."}), 503
     bot = get_bot()
     if bot is None:
         return jsonify({"error": "bot_not_ready"}), 503
@@ -671,7 +698,7 @@ async def api_natal_submit(user_id: int):
 
     body = await request.get_json(silent=True) or {}
     try:
-        birth_input = _birth_input_from_natal_payload(body)
+        birth_input = await asyncio.to_thread(_birth_input_from_natal_payload, body)
     except ValueError as exc:
         return jsonify({"error": "invalid_birth_input", "detail": str(exc)}), 400
 
@@ -741,10 +768,7 @@ async def _build_and_send_natal_report_leased(
         try:
             await bot.send_message(
                 chat_id=user_id,
-                text=(
-                    "Не удалось построить натальную карту по отправленной анкете. "
-                    "Попробуйте открыть анкету и отправить данные ещё раз."
-                ),
+                text=("Не удалось подготовить разбор. Откройте /natal и попробуйте ещё раз."),
             )
         except TelegramError as notify_error:
             logger.warning(
@@ -782,8 +806,7 @@ def _birth_input_from_natal_payload(payload: dict[str, Any]) -> BirthInput:
     if not isinstance(payload, dict):
         raise ValueError("Некорректный формат формы.")
 
-    birth_date = _required_str(payload, "birth_date")
-    _validate_iso_date(birth_date)
+    birth_date = normalize_birth_date(_required_str(payload, "birth_date"), iso_only=True)
     report_type = _parse_report_type(str(payload.get("report_type") or ReportType.NATAL.value))
     focus = str(payload.get("focus") or "general").strip() or "general"
     if focus not in _NATAL_FORM_FOCUS_LABELS:
@@ -817,7 +840,7 @@ def _birth_input_from_natal_payload(payload: dict[str, Any]) -> BirthInput:
         time_kwargs["birth_time_range_start"] = start
         time_kwargs["birth_time_range_end"] = end
 
-    return BirthInput(
+    birth = BirthInput(
         birth_date=birth_date,
         time_precision=precision,
         birth_place=city.display_name,
@@ -832,6 +855,11 @@ def _birth_input_from_natal_payload(payload: dict[str, Any]) -> BirthInput:
         report_type=report_type,
         **time_kwargs,
     )
+    try:
+        resolve_local_birth_datetime(birth, city.timezone)
+    except GeocodingError as exc:
+        raise ValueError(str(exc)) from exc
+    return birth
 
 
 def _required_str(payload: dict[str, Any], key: str) -> str:
@@ -839,21 +867,6 @@ def _required_str(payload: dict[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Поле обязательно: {key}.")
     return value.strip()
-
-
-def _validate_iso_date(value: str) -> None:
-    from datetime import date
-
-    try:
-        birth_date = date.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError("Дата рождения должна быть в формате YYYY-MM-DD.") from exc
-    if birth_date.isoformat() != value:
-        raise ValueError("Дата рождения должна быть в формате YYYY-MM-DD.")
-    if birth_date < date(1900, 1, 1):
-        raise ValueError("Укажите дату рождения не раньше 1900 года.")
-    if birth_date > date.today():
-        raise ValueError("Дата рождения не может быть в будущем.")
 
 
 def _parse_time_precision(value: str) -> TimePrecision:

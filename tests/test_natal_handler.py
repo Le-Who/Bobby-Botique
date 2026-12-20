@@ -89,6 +89,7 @@ def test_mode_keyboard_uses_miniapp_form_when_https_base_is_configured(monkeypat
     webapp_button = next(button for button in buttons if button.text == "Заполнить в приложении")
 
     assert labels == ["Заполнить в приложении", "Заполнить пошагово", "Отмена"]
+    assert buttons[1].callback_data == "natal_mode:choose"
     assert webapp_button.web_app is not None
     assert webapp_button.web_app.url == "https://bot.example.com/webapp/natal-form"
     assert webapp_button.callback_data is None
@@ -215,7 +216,7 @@ async def test_natal_command_sends_mode_selection(monkeypatch):
 
     assert state == "NATAL_MODE"
     assert "Натальная карта и матрица судьбы" in update.message.replies[0][0]
-    assert "не приговор" in update.message.replies[0][0].lower()
+    assert "достаточно даты" in update.message.replies[0][0]
     assert "точное время рождения" in update.message.replies[0][0]
     assert "Натальная карта строится" not in update.message.replies[0][0]
     assert "natal_flow_message" in context.user_data
@@ -310,7 +311,7 @@ async def test_step_flow_deletes_raw_text_inputs_after_processing(monkeypatch):
     assert await on_date(date_update, context) == "NATAL_TIME_PRECISION"
 
     date_update.message.delete.assert_awaited_once()
-    assert context.user_data["natal_date"] == "14.02.1995"
+    assert context.user_data["natal_date"] == "1995-02-14"
     assert "14.02.1995" in date_update.message.replies[-1][0]
     assert "удаляю" in date_update.message.replies[-1][0]
 
@@ -518,6 +519,93 @@ async def test_table_mode_requires_birth_country():
 
 
 @pytest.mark.asyncio
+async def test_step_mode_offers_all_formats_and_allows_edits_before_generating():
+    context = make_context()
+    choose = make_callback_update("natal_mode:choose")
+    assert await on_mode(choose, context) == "NATAL_MODE"
+    keyboard = choose.callback_query.edit_message_text.await_args.kwargs["reply_markup"]
+    assert {b.callback_data for row in keyboard.inline_keyboard for b in row} == {
+        "natal_mode:step",
+        "natal_mode:combined",
+        "natal_mode:matrix",
+        "natal_mode:cancel",
+    }
+    assert await on_mode(make_callback_update("natal_mode:combined"), context) == NATAL_DATE
+    assert await on_date(make_update("09.11.1997"), context) == "NATAL_TIME_PRECISION"
+    assert await on_time_precision(make_update("диапазон"), context) == NATAL_TIME_VALUE
+    assert await on_time_value(make_update("09:15–10:30"), context) == NATAL_COUNTRY
+    country = make_callback_update("natal_country:UA")
+    assert await on_country_selected(country, context) == NATAL_PLACE
+    city = country.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert await on_place_selected(make_callback_update(city.callback_data), context) == NATAL_FOCUS
+    focus = make_callback_update("natal_focus:relationships")
+    assert await on_focus(focus, context) == NATAL_CONFIRM
+    assert context.user_data["natal_birth_input"].report_type == ReportType.COMBINED
+    message = focus.callback_query.edit_message_text.await_args
+    assert "09:15–10:30" in message.args[0] and "отношения" in message.args[0]
+    assert "Черновик" not in message.args[0]
+    assert "матрица" in message.args[0].lower()
+    buttons = [b.callback_data for row in message.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert "natal_confirm:date" in buttons and "natal_confirm:time" in buttons
+    assert await on_confirm(make_callback_update("natal_confirm:date"), context) == NATAL_DATE
+    assert "natal_birth_input" not in context.user_data
+    assert await on_date(make_update("08.11.1997"), context) == NATAL_CONFIRM
+    assert context.user_data["natal_birth_input"].birth_date == "1997-11-08"
+    assert await on_confirm(make_callback_update("natal_confirm:time"), context) == "NATAL_TIME_PRECISION"
+    assert await on_time_precision(make_update("не знаю"), context) == NATAL_CONFIRM
+    birth = context.user_data["natal_birth_input"]
+    assert birth.time_precision == TimePrecision.UNKNOWN
+    assert birth.birth_time_range_start is None and birth.birth_place_geoname_id
+    assert birth.focus == "relationships"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw", ["31.02.1997", "1899-01-01", "2999-01-01", "1997-W15-2"], ids=["invalid_day", "too_early", "future", "week"]
+)
+async def test_date_rejected_immediately_in_conversation(raw):
+    context = make_context()
+    update = make_update(raw)
+    assert await on_date(update, context) == NATAL_DATE
+    update.message.delete.assert_awaited_once()
+    assert "natal_date" not in context.user_data
+    assert update.message.replies[0][1]["reply_markup"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_time_is_correctable_before_place_and_dst_error_before_confirm():
+    context = make_context()
+    context.user_data["natal_time_precision"] = TimePrecision.RANGE
+    assert await on_time_value(make_update("23:30–02:00"), context) == NATAL_TIME_VALUE
+    assert "natal_time_value" not in context.user_data
+    context.user_data.update(
+        natal_date="2024-03-10",
+        natal_time_precision=TimePrecision.EXACT,
+        natal_time_value="02:30",
+        natal_place="New York",
+        natal_country_code="US",
+        natal_place_data={"timezone": "America/New_York"},
+    )
+    update = make_callback_update("natal_focus:career")
+    assert await on_focus(update, context) == "NATAL_TIME_PRECISION"
+    assert "natal_birth_input" not in context.user_data
+    assert "местное время" in update.callback_query.edit_message_text.await_args.args[0]
+    assert await on_time_precision(make_update("точное"), context) == NATAL_TIME_VALUE
+    assert await on_time_value(make_update("03:30"), context) == NATAL_CONFIRM
+
+
+@pytest.mark.asyncio
+async def test_natal_command_invites_group_to_private_without_starting_form():
+    update = make_update("/natal")
+    update.effective_chat.type = "supergroup"
+    context = make_context()
+    context.user_data.clear()
+    assert await natal_command(update, context) == ConversationHandler.END
+    assert "личн" in update.message.replies[0][0]
+    assert not context.user_data
+
+
+@pytest.mark.asyncio
 async def test_step_flow_exact_time_city_selection_generates_hosted_report(monkeypatch):
     captured = {}
 
@@ -581,8 +669,8 @@ async def test_step_flow_exact_time_city_selection_generates_hosted_report(monke
     sent = context.bot.send_photo.await_args.kwargs
     assert sent["photo"] == "natal-cover-file-id"
     assert "Натальная карта готова" in sent["caption"]
-    assert "ключевые акценты" in sent["caption"]
-    assert "бережная навигация" in sent["caption"]
+    assert "Солнце" in sent["caption"] and "Водолей" in sent["caption"]
+    assert "отношения" in sent["caption"]
     assert "1995-02-14" not in sent["caption"]
     assert "Odesa" not in sent["caption"]
     buttons = [button for row in sent["reply_markup"].inline_keyboard for button in row]

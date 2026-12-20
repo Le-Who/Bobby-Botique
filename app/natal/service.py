@@ -9,9 +9,9 @@ from app.natal.calculator import calculate_chart
 from app.natal.destiny_matrix import build_destiny_matrix_sections, calculate_destiny_matrix, render_destiny_matrix_svg
 from app.natal.geocoding import resolve_birth_data
 from app.natal.llm import generate_interpretation
-from app.natal.models import BirthInput, ChartData, InputQuality, NatalReport, ReportType, TimePrecision
+from app.natal.models import BirthInput, ChartData, InputQuality, NatalReport, ReportSection, ReportType, TimePrecision
 from app.natal.private_work import capture_natal_epoch
-from app.natal.report_builder import build_telegraph_markdown
+from app.natal.report_builder import build_telegraph_markdown, report_title
 from app.natal.storage import save_report
 from app.natal.svg_renderer import render_chart_svg
 from app.utils.telegraph import create_telegraph_page_from_markdown, is_safe_telegraph_url
@@ -104,7 +104,7 @@ async def _create_natal_report_current(
         user_id=user_id,
         chart=chart,
         svg=svg,
-        sections=sections,
+        sections=_focus_sections(sections, birth_input.focus),
         hosted_url=hosted_url,
     )
     await _check_access(access_guard)
@@ -117,6 +117,33 @@ async def _create_natal_report_current(
             await _check_access(access_guard)
             await save_report(report)
     return report
+
+
+def _focus_sections(sections: list[ReportSection], focus: str) -> list[ReportSection]:
+    if focus == "brief":
+        short_ids = {
+            "section-summary",
+            "section-identity",
+            "section-emotions",
+            "section-growth",
+            "section-destiny-matrix",
+            "section-destiny-relationships",
+            "section-destiny-money",
+            "section-destiny-periods",
+        }
+        short = []
+        for is_matrix in (False, True):
+            group = [item for item in sections if item.id.startswith("section-destiny-") == is_matrix]
+            short.extend([item for item in group if item.id in short_ids] or group[:4])
+        return short
+    first = {
+        "career": {"section-work-money", "section-destiny-money"},
+        "relationships": {"section-relationships", "section-destiny-relationships"},
+        "psychology": {"section-emotions", "section-destiny-self-search"},
+    }.get(focus)
+    if not first:
+        return sections
+    return sorted(sections, key=lambda item: (item.id.startswith("section-destiny-"), item.id not in first))
 
 
 def _requires_natal_chart(report_type: ReportType) -> bool:
@@ -177,7 +204,7 @@ async def _try_publish_telegraph(report: NatalReport) -> str | None:
                 len(markdown),
             )
             return None
-        return await create_telegraph_page_from_markdown("Натальная карта", markdown)
+        return await create_telegraph_page_from_markdown(report_title(report), markdown)
     except Exception as exc:
         logger.warning("Natal Telegraph mirror creation failed type=%s", type(exc).__name__)
         return None

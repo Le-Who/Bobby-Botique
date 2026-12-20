@@ -65,6 +65,7 @@ def patch_report_dependencies(monkeypatch, *, telegraph_url=None, saved_reports=
 
     async def fake_create_telegraph_page_from_markdown(title, markdown_content):
         captured["telegraph_calls"] += 1
+        captured["title"] = title
         return telegraph_url
 
     monkeypatch.setattr("app.natal.service.resolve_birth_data", fake_resolve_birth_data)
@@ -227,6 +228,14 @@ def test_natal_reports_enabled_fails_closed_when_setting_is_missing(monkeypatch)
     assert service._natal_reports_enabled() is False
 
 
+def test_brief_combined_preserves_a_short_natal_reading_with_unusual_ids():
+    from app.natal.service import _focus_sections
+
+    natal = ReportSection(id="section-sun", title="Личность", body_markdown="Ваш выбор")
+    matrix = ReportSection(id="section-destiny-matrix", title="Матрица", body_markdown="Портрет")
+    assert _focus_sections([natal, matrix], "brief") == [natal, matrix]
+
+
 @pytest.mark.asyncio
 async def test_create_natal_report_can_include_destiny_matrix_without_extra_storage(monkeypatch):
     birth = BirthInput(
@@ -249,3 +258,31 @@ async def test_create_natal_report_can_include_destiny_matrix_without_extra_stor
     assert report.chart.destiny_matrix.birth_date == "1997-11-09"
     assert any(section.id == "section-destiny-matrix" for section in report.sections)
     assert saved_reports[0].chart.destiny_matrix is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("focus", "first"),
+    [("relationships", "relationships"), ("career", "money"), ("psychology", "self-search"), ("brief", "matrix")],
+)
+async def test_matrix_honors_focus_locally_and_titles_its_optional_mirror(monkeypatch, focus, first):
+    captured = patch_report_dependencies(monkeypatch, telegraph_enabled=True)
+    provider = AsyncMock()
+    monkeypatch.setattr("app.natal.service.generate_interpretation", provider)
+    report = await create_natal_report(
+        birth_input=BirthInput(
+            birth_date="1997-11-09",
+            time_precision=TimePrecision.UNKNOWN,
+            report_type=ReportType.DESTINY_MATRIX,
+            focus=focus,
+        ),
+        user_id=123,
+        chat_id=456,
+        webhook_url="https://bot.example.com",
+    )
+    assert captured["provider"] is None
+    provider.assert_not_awaited()
+    assert captured["title"] == "Матрица судьбы"
+    assert report.sections[0].id == f"section-destiny-{first}"
+    assert len(report.sections) == (4 if focus == "brief" else 10)
+    assert any(section.id == "section-destiny-periods" for section in report.sections)

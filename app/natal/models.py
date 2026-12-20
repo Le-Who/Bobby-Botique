@@ -53,6 +53,9 @@ class InputQuality(BaseModel):
     calculation_engine: str = "ephem-local"
     reference_validated: bool = False
     moon_uncertainty: bool = False
+    possible_signs: dict[str, list[str]] = Field(default_factory=dict)
+    ascendant_changes_sign: bool = False
+    changing_houses: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

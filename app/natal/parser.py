@@ -11,6 +11,10 @@ class BirthInputParseError(ValueError):
     pass
 
 
+class BirthTimeParseError(BirthInputParseError):
+    pass
+
+
 _DATE_RE_DMY = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\s*$")
 _DATE_RE_ISO = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$")
 _TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
@@ -40,35 +44,20 @@ _FOCUS_MAP = {
 def parse_birth_table(text: str) -> BirthInput:
     fields = _parse_key_values(text)
 
-    birth_date = _normalize_date(_get_required(fields, "Дата рождения"))
+    birth_date = normalize_birth_date(_get_required(fields, "Дата рождения"))
     precision_raw = _get_required(fields, "Время рождения")
     time_precision = _normalize_time_precision(precision_raw)
     birth_place = _get_required(fields, "Место рождения")
     country_code = _normalize_country_code(_get_required(fields, "Страна рождения"))
-    focus = _normalize_focus(fields.get("фокус разбора", "general"))
+    focus = normalize_focus(fields.get("фокус разбора", "general"))
     language = fields.get("язык", "ru").strip() or "ru"
 
-    birth_time = None
-    range_start = None
-    range_end = None
-
-    if time_precision in (TimePrecision.EXACT, TimePrecision.APPROXIMATE):
-        birth_time = _extract_time(fields.get("если точное или примерное", ""))
-        if not birth_time:
-            birth_time = _extract_time(precision_raw)
-        if not birth_time and time_precision == TimePrecision.EXACT:
-            raise BirthInputParseError("Укажите точное время рождения.")
-        if not birth_time and time_precision == TimePrecision.APPROXIMATE:
-            raise BirthInputParseError("Укажите примерное время рождения.")
-    elif time_precision == TimePrecision.RANGE:
-        range_raw = fields.get("если диапазон", "")
-        times = _TIME_RE.findall(range_raw)
-        if len(times) < 2:
-            raise BirthInputParseError("Диапазон времени должен содержать начало и конец.")
-        range_start = f"{int(times[0][0]):02d}:{times[0][1]}"
-        range_end = f"{int(times[1][0]):02d}:{times[1][1]}"
-        if _time_to_minutes(range_end) <= _time_to_minutes(range_start):
-            raise BirthInputParseError("Диапазон времени должен быть в пределах одного дня.")
+    time_value = (
+        fields.get("если диапазон", "")
+        if time_precision == TimePrecision.RANGE
+        else fields.get("если точное или примерное", "")
+    )
+    birth_time, range_start, range_end = parse_birth_time(time_precision, time_value, fallback=precision_raw)
 
     return BirthInput(
         birth_date=birth_date,
@@ -102,7 +91,9 @@ def _get_required(fields: dict[str, str], label: str) -> str:
     return value
 
 
-def _normalize_date(raw: str) -> str:
+def normalize_birth_date(raw: str, *, iso_only: bool = False) -> str:
+    if iso_only and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        raise BirthInputParseError("Дата рождения должна быть в формате YYYY-MM-DD.")
     dmy = _DATE_RE_DMY.match(raw)
     if dmy:
         day, month, year = (int(part) for part in dmy.groups())
@@ -112,9 +103,34 @@ def _normalize_date(raw: str) -> str:
             raise BirthInputParseError("Дата рождения должна быть в формате ДД.ММ.ГГГГ или YYYY-MM-DD.")
         year, month, day = (int(part) for part in iso.groups())
     try:
-        return date(year, month, day).isoformat()
+        parsed = date(year, month, day)
     except ValueError as exc:
         raise BirthInputParseError("Дата рождения некорректна.") from exc
+    if parsed.year < 1900:
+        raise BirthInputParseError("Укажите дату рождения не раньше 1900 года.")
+    if parsed > date.today():
+        raise BirthInputParseError("Дата рождения не может быть в будущем.")
+    return parsed.isoformat()
+
+
+def parse_birth_time(
+    precision: TimePrecision, raw: str, *, fallback: str = ""
+) -> tuple[str | None, str | None, str | None]:
+    if precision == TimePrecision.UNKNOWN:
+        return None, None, None
+    if precision == TimePrecision.RANGE:
+        times = _TIME_RE.findall(raw)
+        if len(times) != 2:
+            raise BirthTimeParseError("Диапазон времени должен содержать начало и конец.")
+        start, end = (f"{int(hour):02d}:{minute}" for hour, minute in times)
+        if end <= start:
+            raise BirthTimeParseError("Диапазон времени должен быть в пределах одного дня.")
+        return None, start, end
+    value = _extract_time(raw) or _extract_time(fallback)
+    if not value:
+        label = "точное" if precision == TimePrecision.EXACT else "примерное"
+        raise BirthTimeParseError(f"Укажите {label} время рождения.")
+    return value, None, None
 
 
 def _normalize_time_precision(raw: str) -> TimePrecision:
@@ -133,12 +149,7 @@ def _extract_time(raw: str) -> str | None:
     return f"{int(hour):02d}:{minute}"
 
 
-def _time_to_minutes(value: str) -> int:
-    hour, minute = value.split(":", 1)
-    return int(hour) * 60 + int(minute)
-
-
-def _normalize_focus(raw: str) -> str:
+def normalize_focus(raw: str) -> str:
     value = raw.strip().lower()
     if not value:
         return "general"

@@ -5,12 +5,11 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from app.astro import ecliptic_longitude
 from app.natal.astronomy import angular_distance, normalize_longitude
-from app.natal.calculator import _ASPECTS, _PLANETS, _allowed_orb, calculate_chart
-from app.natal.geocoding import GeocodingError, resolve_birth_data
+from app.natal.calculator import _PLANETS, ASPECT_ANGLES, _allowed_orb, calculate_chart
+from app.natal.geocoding import GeocodingError, local_day_utc, resolve_birth_data
 from app.natal.models import BirthInput, ChartData, TimePrecision
 
 type LongitudeSamples = Mapping[str, Sequence[float]]
@@ -109,12 +108,7 @@ def possible_birth_interval(birth: BirthInput, *, timezone: str | None = None) -
     if timezone is None:
         return midnight - timedelta(hours=14), midnight + timedelta(hours=36)
 
-    zone = ZoneInfo(timezone)
-    local_start = datetime.combine(birth_date, time())
-    local_end = local_start + timedelta(days=1)
-    starts = [local_start.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)]
-    ends = [local_end.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)]
-    return min(starts), max(ends) - timedelta(microseconds=1)
+    return local_day_utc(birth_date, timezone)
 
 
 def _sample_planets(start: datetime, end: datetime) -> dict[str, tuple[float, ...]]:
@@ -169,7 +163,7 @@ def inter_chart_aspects(
     for point_a, interval_a in intervals_a.items():
         for point_b, interval_b in intervals_b.items():
             lower, upper = _distance_interval(interval_a, interval_b)
-            for aspect, angle in _ASPECTS:
+            for aspect, angle in ASPECT_ANGLES.items():
                 allowed = _allowed_orb(point_a, point_b, aspect)
                 if max(abs(lower - angle), abs(upper - angle)) <= allowed:
                     orb = None if uncertain else round(abs(lower - angle), 2)

@@ -20,6 +20,7 @@ def make_catalog(ident):
 
 
 async def test_two_clients_reuse_fixed_places_without_caching_personal_search_or_old_catalog(monkeypatch):
+    monkeypatch.setattr("app.web_miniapp.settings.NATAL_REPORTS_ENABLED", True)
     active = [make_catalog("city-A")]
     monkeypatch.setattr(city_catalog, "_catalog", lambda: active[0])
     original = CityCatalog.search
@@ -52,7 +53,8 @@ async def test_two_clients_reuse_fixed_places_without_caching_personal_search_or
     assert "city-A" not in refreshed_text and "city-B" in refreshed_text
 
 
-async def test_place_picker_and_rendered_page_agree_on_three_shipped_country_shortcuts():
+async def test_place_picker_and_rendered_page_agree_on_three_shipped_country_shortcuts(monkeypatch):
+    monkeypatch.setattr("app.web_miniapp.settings.NATAL_REPORTS_ENABLED", True)
     from app.web_miniapp import _natal_form_options
 
     response = await quart_app.test_client().get("/webapp/natal-form")

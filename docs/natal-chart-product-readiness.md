@@ -12,6 +12,59 @@ implementation uses PyEphem for planets and local angle/equal-house math; see th
 local tests do not establish the deployed VPS state. Historical benchmark, test
 and VPS results below do not approve a new rollout.
 
+## Reading a report
+
+The private Telegram conversation and Mini App offer the same three formats.
+The user can correct one answer from the review step. Dates run from 1900
+through today. The Mini App uses authenticated POST requests to
+`/webapp/api/natal/places` for local country and city suggestions. Confirming
+a city sends its catalog ID and country code. The search text stays out of
+URLs. Disabling `NATAL_REPORTS_ENABLED` closes the questionnaire, lookup and
+submission routes for new input.
+
+When at least two takeaways have matching chapters, **Главное** links each
+one to its full explanation. **Разбор** opens the chapter list directly.
+**Расчёты** holds the reference data. An individual point also has a
+collapsed **Детали расчёта** control when extra data is available.
+The plain-text mirror places its reference tables after the reading.
+
+- **Natal chart.** The Ascendant is on the left when houses are available.
+  The signs and houses run counterclockwise. Nearby planet symbols move apart
+  for legibility. Their connecting marks and aspect endpoints stay at the
+  calculated longitudes. Selecting a planet highlights its sign and degree.
+  With scripting enabled, the chart starts with one named pair when aspects
+  exist. Select a planet to see its connections, or turn on **Все линии**
+  to see them together. In a report with a connections chapter, each pair
+  links directly to its own story. The remaining stories open individually
+  under **Другие связи**. **Показать на карте** highlights that pair again.
+  The reference includes retrograde motion, the type of each aspect and
+  its orb. A report with an older standard wheel can use its stored
+  coordinates for this view without a database update.
+- **Matrix.** The local `destiny-matrix-22` convention uses Strength at 8 and
+  Justice at 11. Reduce numbers greater than 22 by repeatedly summing digits.
+  Use the day, month and digit sum of the year for the left, top and right
+  positions. Their reduced sum gives the bottom position. Reduce the sum of
+  all four for the center. Each corner comes from its neighboring pair. The
+  middle node of each ray combines its endpoint and the center. Each of the
+  two remaining nodes combines that middle node with its nearer endpoint.
+  The report shows the arithmetic using derived values. Selecting a line
+  highlights its three positions. **Какие числа связаны** reveals their
+  sequence. Line and decade readings are symbolic prompts for reflection.
+  Matrix-only requests skip city resolution and language-model generation.
+- **Combined report.** Both diagrams and their readings share a page.
+  The selected focus moves a relevant section to the front of each reading.
+  The brief option keeps a smaller set of sections and the full diagrams.
+  If the Sun or Moon changes signs across the sampled times, the digest
+  names both possibilities and links to the corresponding chapter.
+  With scripts disabled, both diagrams, links, native disclosures and the
+  positions list remain available.
+
+A missing or invalid model reading falls back to local scenes tied to the
+calculated signs. If a repair is requested, its response goes through the
+same checks for structure and signs. The aspect chapter uses local stories
+if its pair headings are absent or disagree with the chart. These are
+examples for reflection. The astronomical fixtures check positions only.
+
 ## Implemented paths and historical observations
 
 - Local city autocomplete is backed by `geonamescache`, a pure-Python GeoNames dataset package.
@@ -65,8 +118,18 @@ and VPS results below do not approve a new rollout.
 - Ascendant and MC no longer use the old latitude-independent placeholder formula. They are calculated from local sidereal time, mean obliquity, and ecliptic/horizon or ecliptic/meridian intersections.
 - The astronomy math lives in a focused clean-room module with tests for J2000 Julian Day, sidereal time, mean obliquity, and the Kyiv Ascendant/MC reference case.
 - Planet retrograde flags are calculated locally from signed ecliptic longitude movement around the chart time instead of being hard-coded to false.
-- For unknown birth time, Moon uncertainty is calculated from the local birth date: the report is marked uncertain only when the Moon's sign or Moon aspects can change between the start and end of that local day.
-- Release 1 requires birth-time ranges to contain both start and end times, and rejects overnight ranges such as `23:30-01:30` instead of silently calculating the wrong midpoint.
+- An unknown time uses local noon and omits houses, Ascendant and MC.
+  Both local midnights use their own IANA zone offsets. This accommodates
+  23-hour and 25-hour days.
+- Ranges require two ordered times on the same local date. The bot validates
+  each boundary for skipped or repeated local times and takes the midpoint
+  of the elapsed UTC interval. A range may span a clock change.
+- For an unknown time or a range, the calculator compares the two ends,
+  quarter points and reference instant (local noon or interval midpoint).
+  It records observed changes of planetary signs and lunar aspects. For a
+  range it also flags a changing Ascendant sign and planets that change
+  houses. This sampling can miss a brief change between checks. The diagram
+  shows the reference instant throughout.
 - Exact and approximate birth-time modes require an explicit `HH:MM` value; missing approximate time must use the unknown-time mode instead of falling back to noon with houses enabled.
 - Step-by-step time precision accepts only explicit exact/approximate/range/unknown values; unrecognized text no longer defaults to range mode.
 - Runtime birth-data resolution also rejects exact/approximate inputs without time values and invalid range inputs, so direct `BirthInput` callers cannot bypass parser validation and fall back to noon.
@@ -224,5 +287,5 @@ matrix-only reports need no birthplace lookup.
 - The current astrology calculator is deterministic and local, but it is not Swiss Ephemeris-grade.
 - Planet longitudes and retrograde flags are cross-checked against NASA/JPL Horizons. Ascendant, MC, and equal-house cusps have a committed Moira/JPL release fixture, but this is still not a Swiss Ephemeris parity claim.
 - Equal-house cusps are implemented locally; Placidus/Koch/etc. are not.
-- City autocomplete in normal Telegram chat is message-by-message, not true live keystroke autocomplete. The step flow reduces noise by asking for country first and filtering city suggestions locally. True per-character updates would require a Telegram Mini App or inline mode.
+- Telegram chat offers city suggestions after a message. The Mini App updates suggestions while the user types. Both filter cities by the selected country.
 - The fallback Nominatim geocoder is network-dependent for coordinates and opt-in only via `NATAL_GEOCODER_PROVIDER=nominatim`; timezone resolution remains local.

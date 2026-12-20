@@ -1,1062 +1,212 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" class="natal-page">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Ваш разбор</title>
+<title>Натальная карта и матрица судьбы</title>
 <link rel="icon" href="data:,">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="stylesheet" href="/static/css/natal-theme.css">
 <script src="/static/js/natal-theme.js"></script>
-<style>
-* { box-sizing: border-box; }
-html, body { min-height: 100%; margin: 0; background: var(--natal-bg); color: var(--natal-ink); }
-body { font-family: var(--natal-font); font-size: 16px; line-height: 1.4; background-image: var(--natal-page-background); background-attachment: fixed; }
-button, input, select { font: inherit; }
-button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-button:disabled { cursor: default; }
-[hidden] { display: none !important; }
-.page {
-  --danger: color-mix(in srgb, #d25454 80%, var(--natal-ink));
-  width: min(640px, 100%);
-  margin: 0 auto;
-  padding: calc(16px + env(safe-area-inset-top)) 20px calc(114px + env(safe-area-inset-bottom));
-}
-.topbar { display: flex; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
-.brand-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border: 1px solid var(--accent); border-radius: 50%; color: var(--accent); }
-.brand-mark svg { width: 22px; height: 22px; }
-h1 { margin: 0; font-size: 17px; line-height: 1.2; font-weight: 700; }
-.eyebrow { margin: 0 0 3px; color: var(--muted); font-size: 10px; letter-spacing: .09em; text-transform: uppercase; }
-.intro-lead { margin: 18px 0 0; color: var(--muted); font-size: 14px; }
-.status-pill { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
-.cancel { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; flex: none; border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--muted); }
-.cancel svg { display: block; width: 20px; height: 20px; }
-.progress-shell { display: grid; gap: 22px; margin: 22px 0 8px; }
-.step-rail { display: grid; grid-template-columns: repeat(var(--rail-count, 5), minmax(0, 1fr)); margin: 0 -6px; padding: 0; list-style: none; }
-.rail-step { position: relative; display: grid; justify-items: center; gap: 7px; min-width: 0; color: var(--muted); font-size: 10px; text-align: center; }
-.rail-step::before { content: ''; position: absolute; z-index: 0; top: 15px; right: 50%; width: 100%; height: 1px; background: var(--line); }
-.rail-step:first-child::before { display: none; }
-.rail-marker { z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 50%; background: var(--bg); font-size: 13px; line-height: 1; }
-.rail-marker svg { display: block; width: 16px; height: 16px; }
-.rail-step[data-complete='true']::before, .rail-step[aria-current='step']::before { background: var(--accent); }
-.rail-step[data-complete='true'] .rail-marker, .rail-step[aria-current='step'] .rail-marker { border-color: var(--accent); background: var(--accent); color: var(--accent-text); box-shadow: var(--natal-control-shadow); }
-.rail-step[aria-current='step'] { color: var(--text); font-weight: 700; }
-.progress-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 13px; }
-.progress-copy strong { font-weight: 400; font-size: 11px; text-align: right; }
-.progress-track { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.progress-meter { display: block; width: 18%; height: 100%; background: var(--accent); transition: width .18s ease; }
-.layout { overflow: hidden; }
-.slide-track { --slide-index: 0; display: flex; align-items: flex-start; width: 100%; transform: translateX(calc(var(--slide-index) * -100%)); transition: transform .28s ease; }
-.form-slide { flex: 0 0 100%; min-width: 100%; padding: 4px; }
-.form-slide[aria-hidden='true'] { visibility: hidden; height: 0; overflow: hidden; }
-.step-card { min-width: 0; }
-.panel-head { margin-bottom: 20px; }
-.panel-title { margin: 0; font-family: var(--natal-display-font); font-size: clamp(29px, 8.3vw, 40px); line-height: 1.12; letter-spacing: -.035em; font-weight: 720; text-wrap: balance; }
-.panel-head .panel-note { display: none; }
-.fields { display: grid; gap: 22px; }
-.field { display: grid; gap: 9px; min-width: 0; }
-label, .field-label { margin: 0; color: var(--text); font-size: 14px; font-weight: 600; }
-.hint { margin: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
-input, select { width: 100%; min-width: 0; min-height: 54px; padding: 12px; border: 1px solid var(--line); border-radius: var(--natal-radius); background: var(--surface); color: var(--text); outline: none; }
-input:focus, select:focus { border-color: var(--natal-link); }
-input[type='time'] { min-height: 64px; font-size: 23px; letter-spacing: .04em; color-scheme: inherit; }
-input[type='time']::-webkit-calendar-picker-indicator { width: 22px; height: 22px; cursor: pointer; }
-.date-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.4fr) minmax(0, .9fr); gap: 8px; }
-.date-part { display: grid; gap: 7px; min-width: 0; }
-.date-part label { color: var(--muted); font-size: 12px; }
-.date-part select { padding-inline: 8px; font-size: 16px; }
-.grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.chip { min-height: 44px; padding: 9px 13px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); font-size: 14px; }
-.chip[aria-pressed='true'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
-.option-grid { display: grid; gap: 10px; }
-.option-card { width: 100%; min-height: 88px; display: grid; gap: 7px; padding: 16px; border: 1px solid var(--line); border-radius: var(--natal-radius); background: var(--surface); color: var(--text); text-align: left; }
-.option-card[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); box-shadow: inset 0 0 0 1px var(--accent), var(--natal-control-shadow); }
-.option-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.option-label { font-size: 17px; font-weight: 700; }
-.option-badge { padding: 3px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 10px; font-weight: 700; }
-.option-summary { color: var(--muted); font-size: 13px; }
-.precision-grid { display: grid; gap: 10px; }
-.precision-choice { display: flex; align-items: center; gap: 14px; width: 100%; min-width: 0; padding: 14px; border-radius: var(--natal-radius); background: var(--surface); text-align: left; }
-.precision-copy { display: grid; gap: 4px; }
-.precision-label { color: var(--text); font-size: 17px; font-weight: 700; }
-.precision-detail { color: var(--muted); font-size: 12px; line-height: 1.3; }
-.precision-icon { flex: none; display: grid; place-items: center; width: 34px; height: 34px; color: var(--muted); }
-.precision-icon svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.precision-choice[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--text); }
-.precision-choice[aria-pressed='true'] .precision-icon { color: var(--accent); }
-html[data-natal-theme='dark'] .precision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-html[data-natal-theme='dark'] .precision-choice { min-height: 120px; flex-direction: column; justify-content: center; gap: 10px; padding: 17px 8px; border-radius: 10px; background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 75%, transparent), color-mix(in srgb, var(--bg) 65%, var(--surface))); text-align: center; }
-html[data-natal-theme='dark'] .precision-choice[aria-pressed='true'] { background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 13%, var(--surface)), var(--surface)); box-shadow: inset 0 0 0 1px var(--accent), var(--natal-control-shadow); }
-html[data-natal-theme='dark'] .precision-detail { display: none; }
-html[data-natal-theme='light'] .precision-grid { gap: 3px; padding: 8px; border: 1px solid color-mix(in srgb, var(--surface) 90%, var(--line)); border-radius: calc(var(--natal-radius) + 7px); background: color-mix(in srgb, var(--surface) 72%, transparent); box-shadow: var(--natal-shadow); }
-html[data-natal-theme='light'] .precision-choice { min-height: 74px; border: 1px solid transparent; background: transparent; box-shadow: none; }
-html[data-natal-theme='light'] .precision-choice[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
-html[data-natal-theme='light'] .precision-icon { width: 26px; height: 26px; border: 1.5px solid var(--muted); border-radius: 50%; }
-html[data-natal-theme='light'] .precision-icon svg { display: none; }
-html[data-natal-theme='light'] .precision-choice[aria-pressed='true'] .precision-icon { border-color: var(--natal-link); background: var(--natal-link); box-shadow: inset 0 0 0 4px var(--surface); }
-.time-block[hidden], .manual-block[hidden], .layout[hidden], .done[hidden], .error[hidden], .natal-only[hidden] { display: none; }
-.time-input-shell { position: relative; }
-.time-input-shell > svg { position: absolute; z-index: 1; left: 17px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; fill: none; stroke: var(--muted); stroke-width: 1.5; pointer-events: none; }
-.time-input-shell input { padding-left: 55px; }
-.sticky-summary { display: grid; gap: 15px; padding: 20px; border: 1px solid var(--line); border-radius: var(--natal-radius); background: var(--surface); margin-top: 18px; }
-.summary-head { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
-.summary-title { margin: 0; font-size: 18px; font-weight: 700; }
-.summary-status { color: var(--muted); font-size: 12px; }
-.summary-row { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 12px; font-size: 14px; }
-.summary-row span:first-child { color: var(--muted); }
-.summary-row strong { font-weight: 600; overflow-wrap: anywhere; }
-.error { margin-top: 16px; padding: 12px; border: 1px solid var(--danger); border-radius: var(--natal-radius); color: var(--danger); background: var(--surface); }
-.done { margin-top: 24px; display: grid; justify-items: center; gap: 16px; padding: 26px 20px; border: 1px solid var(--line); border-radius: var(--natal-radius); background: var(--surface); text-align: center; }
-.done-mark { width: 38px; height: 38px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
-.done-title { margin: 0; font-size: 23px; line-height: 1.2; font-weight: 700; }
-.done-text { display: grid; gap: 6px; margin: 0; color: var(--muted); font-size: 14px; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.action-bar { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; width: min(640px, 100%); margin: 0 auto; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 12px; padding: 12px 24px calc(16px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 16%); }
-.submit, .back, .next { min-width: 0; min-height: 56px; padding: 12px; border-radius: var(--natal-radius); font-size: 16px; font-weight: 700; }
-.submit, .next { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); box-shadow: var(--natal-control-shadow); }
-.back { border: 1px solid var(--line); background: var(--surface); color: var(--text); }
-html[data-natal-theme='light'] .submit, html[data-natal-theme='light'] .next { background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 65%, var(--surface)), var(--accent)); box-shadow: inset 0 1px 3px color-mix(in srgb, var(--surface) 65%, transparent), var(--natal-control-shadow); }
-.submit:disabled, .next:disabled, .back:disabled { opacity: .5; box-shadow: none; }
-button:focus-visible, input:focus-visible, select:focus-visible, .panel-title:focus-visible { outline: 3px solid var(--natal-link); outline-offset: 3px; }
-.field-error { color: var(--danger); }
-.field-error[hidden] { display: none; }
-@media (prefers-reduced-motion: reduce) { .slide-track, .progress-meter { transition: none; } .done-mark { animation: none; } }
-@media (min-width: 720px) { .page { padding-inline: 32px; } .action-bar { padding-inline: 36px; } }
-@media (max-width: 360px) { .page { padding-inline: 12px; } .action-bar { padding-inline: 16px; gap: 8px; } .status-pill { display: none; } .cancel { margin-left: auto; } .progress-copy strong { max-width: 48%; } .rail-step { font-size: 9px; } .precision-label { font-size: 16px; } .precision-choice { padding: 12px 10px; gap: 10px; } .date-grid { gap: 5px; } .date-part select { font-size: 14px; padding-inline: 5px; } }
-</style>
+<link rel="stylesheet" href="/static/css/natal-form.css">
+{% if natal_form_options %}
+<script src="/static/js/natal-form.js" defer></script>
+{% endif %}
 </head>
 <body>
 <main class="page">
-  <div class="topbar">
-    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="12" cy="12" r="5"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 4l3 3m10 10 3 3M4 20l3-3M17 7l3-3"/></svg></span>
-    <div>
-      <p class="eyebrow">Натальная карта и матрица</p>
-      <h1>Ваш разбор</h1>
+{% if not natal_form_options %}
+  <section class="done">
+    <h1>Разборы временно недоступны</h1>
+    <p>Вернитесь в чат и попробуйте открыть /natal позже.</p>
+  </section>
+{% else %}
+  <header class="topbar">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="16" cy="16" r="8"/><circle cx="16" cy="16" r="2" fill="currentColor"/><path d="M16 1v4m0 22v4M1 16h4m22 0h4M5 5l3 3m16 16 3 3M5 27l3-3M24 8l3-3"/></svg></span>
+    <h1>Ваш разбор</h1>
+    <span id="progress-text" aria-live="polite">Шаг 1 из 5</span>
+    <button class="cancel" id="cancel-button" type="button" aria-label="Закрыть анкету"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  </header>
+
+  <form id="natal-form" data-api="/webapp/api/natal/submit" data-places="/webapp/api/natal/places" novalidate>
+    <ol class="step-rail" id="step-rail" aria-label="Шаги анкеты">
+      {% for key, label in [('report', 'Формат'), ('date', 'Дата'), ('time', 'Время'), ('place', 'Место'), ('review', 'Проверка')] %}
+      <li data-rail-step="{{ key }}"{% if loop.first %} aria-current="step"{% endif %}>{{ label }}</li>
+      {% endfor %}
+    </ol>
+
+    <div id="form-layout">
+      <section class="form-slide" id="report-slide" data-slide="report">
+        <div class="step-card" id="report-type-panel" data-step="report">
+          <h2 tabindex="-1">Что хотите узнать?</h2>
+          <p class="hint" id="intro-lead">Для карты понадобится место рождения.<br>Для матрицы достаточно даты.</p>
+          <div class="option-grid" id="report-type-chips" role="group" aria-label="Формат разбора" data-group="report_type">
+            {% for item in natal_form_options.report_types %}
+            <button type="button" class="option-card" data-value="{{ item.id }}" aria-pressed="false">
+              <svg class="format-art" viewBox="0 0 64 64" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+                {% if item.id != 'destiny_matrix' %}
+                <g{% if item.id == 'combined' %} transform="translate(-4 -3) scale(.82)"{% endif %}>
+                  <circle cx="32" cy="32" r="29"/>
+                  <circle cx="32" cy="32" r="22"/>
+                  <circle cx="32" cy="32" r="25.5" stroke-width="5" stroke-dasharray="1.1 12.25"/>
+                  <path d="M16 18 53 35 21 51 16 18" class="art-accent"/>
+                  <path d="M12 42 40 12 46 47 12 42" opacity=".65"/>
+                  <circle cx="16" cy="18" r="3" fill="currentColor"/>
+                  <circle cx="53" cy="35" r="3" fill="currentColor"/>
+                  <circle cx="21" cy="51" r="3" fill="currentColor"/>
+                </g>
+                {% endif %}
+                {% if item.id != 'natal' %}
+                <g{% if item.id == 'combined' %} transform="translate(19 20) scale(.7)"{% endif %}>
+                  <path d="M32 4 52 12 60 32 52 52 32 60 12 52 4 32 12 12Z" class="art-paper"/>
+                  <path d="M32 4V60M4 32H60M12 12 52 52M52 12 12 52M12 12H52V52H12Z" opacity=".75"/>
+                  <path d="M32 4 60 32 32 60 4 32Z" class="art-accent"/>
+                  {% for x,y in [(32,4),(60,32),(32,60),(4,32),(12,12),(52,12),(52,52),(12,52)] %}
+                  <circle cx="{{ x }}" cy="{{ y }}" r="3" class="art-paper"/>
+                  {% endfor %}
+                  <circle cx="32" cy="32" r="6.5" fill="currentColor"/>
+                </g>
+                {% endif %}
+              </svg>
+              <span class="option-copy">
+                {% if item.badge %}<span class="badge">{{ item.badge }}</span>{% endif %}
+                <span class="option-title">{{ item.label }}</span>
+                <span class="option-summary">{{ item.summary }}</span>
+              </span>
+              <span class="radio" aria-hidden="true"></span>
+            </button>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+
+      <section class="form-slide" id="date-slide" data-slide="date" aria-hidden="true" inert>
+        <div class="step-card" data-step="date">
+          <h2 tabindex="-1" id="birth-date-label">Дата рождения</h2>
+          <p class="hint" id="birth-date-hint">Выберите день, месяц и год по местному календарю.</p>
+          <p class="hint" id="birth-date-hint">Выберите день, месяц и год рождения.</p>
+          <div class="date-grid" id="birth-date-parts" role="group" aria-labelledby="birth-date-label" aria-describedby="birth-date-hint">
+            <div class="date-part">
+              <label for="birth-day">День</label>
+              <select id="birth-day" name="birth_day" aria-describedby="birth-date-hint birth-date-error" required></select>
+            </div>
+            <div class="date-part date-part-month">
+              <label for="birth-month">Месяц</label>
+              <select id="birth-month" name="birth_month" aria-describedby="birth-date-hint birth-date-error" required></select>
+            </div>
+            <div class="date-part">
+              <label for="birth-year">Год</label>
+              <select id="birth-year" name="birth_year" aria-describedby="birth-date-hint birth-date-error" required></select>
+            </div>
+          </div>
+          <p class="hint field-error" id="birth-date-error" role="status" hidden></p>
+        </div>
+      </section>
+
+      <section class="form-slide" id="time-slide" data-slide="time" aria-hidden="true" inert>
+        <div class="step-card" data-step="time">
+          <h2 tabindex="-1">Время рождения</h2>
+          <p class="hint" id="time-precision-label">Насколько точно вы знаете местное время?</p>
+          <div class="precision-grid" data-group="time_precision" role="group" aria-labelledby="time-precision-label">
+            <button class="precision-choice" type="button" data-value="exact" data-label="Точное" aria-pressed="false">
+              <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="9"/><circle cx="16" cy="16" r="1.5" fill="currentColor"/><path d="M16 2v5m0 18v5M2 16h5m18 0h5"/></svg></span>
+              <span class="precision-copy"><span class="precision-label">Точное</span><span class="precision-detail">Знаю часы и минуты</span></span>
+            </button>
+            <button class="precision-choice" type="button" data-value="approximate" data-label="Примерное" aria-pressed="false">
+              <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M4 9c8-7 16 7 24 0M4 16c8-7 16 7 24 0M4 23c8-7 16 7 24 0"/></svg></span>
+              <span class="precision-copy"><span class="precision-label">Примерное</span><span class="precision-detail">Помню примерно</span></span>
+            </button>
+            <button class="precision-choice" type="button" data-value="range" data-label="Диапазон" aria-pressed="false">
+              <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M4 16h24M4 11v10m24-10v10"/></svg></span>
+              <span class="precision-copy"><span class="precision-label">Диапазон</span><span class="precision-detail">Укажу начало и конец</span></span>
+            </button>
+            <button class="precision-choice" type="button" data-value="unknown" data-label="Не знаю" aria-pressed="false">
+              <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12"/><path d="M12 12a4 4 0 1 1 6 3.5c-1.5.8-2 1.5-2 3M16 23h.01"/></svg></span>
+              <span class="precision-copy"><span class="precision-label">Не знаю</span><span class="precision-detail">Без домов и Асцендента</span></span>
+            </button>
+          </div>
+          <div class="time-block" id="single-time-block" data-time-block="single" hidden>
+            <div class="field">
+              <label for="birth-time">Время рождения</label>
+              <div class="time-input-shell">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6h5"/></svg>
+                <input id="birth-time" name="birth_time" type="time" aria-describedby="birth-time-hint">
+              </div>
+              <p class="hint" id="birth-time-hint">Укажите время по местным часам.</p>
+            </div>
+          </div>
+          <div class="time-block" id="range-time-block" data-time-block="range" hidden>
+            <div class="grid-2">
+              <div class="field">
+                <label for="birth-time-start">С</label>
+                <input id="birth-time-start" name="birth_time_range_start" type="time" aria-describedby="birth-time-error">
+              </div>
+              <div class="field">
+                <label for="birth-time-end">До</label>
+                <input id="birth-time-end" name="birth_time_range_end" type="time" aria-describedby="birth-time-error">
+              </div>
+            </div>
+            <p class="hint">Расчёт по середине интервала. Положение домов и Асцендента будет примерным.</p>
+            <p class="hint field-error" id="birth-time-error" role="status" aria-live="polite" hidden></p>
+          </div>
+          <p class="hint" id="unknown-time-hint" hidden>Возьмём местный полдень и отметим, какие положения могли измениться в течение дня.</p>
+        </div>
+      </section>
+
+      <section class="form-slide" id="place-slide" data-slide="place" aria-hidden="true" inert>
+        <div class="step-card" data-step="place">
+          <h2 tabindex="-1">Место рождения</h2>
+          <p class="hint">По городу определим координаты и часовой пояс на дату рождения.</p>
+          {% for key, label, prompt in [('country', 'Страна рождения', 'Другая страна'), ('city', 'Город рождения', 'Другой город')] %}
+          <div id="{{ key }}-field" class="place-field">
+            <p class="field-label" id="{{ key }}-label">{{ label }}</p>
+            <div class="chips" id="{{ key }}-chips" role="group" aria-labelledby="{{ key }}-label">
+              {% if key == 'country' %}
+              {% for country in natal_form_options.countries %}
+              <button type="button" class="chip" data-value="{{ country.code }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ country.label }}</button>
+              {% endfor %}
+              {% endif %}
+              <button type="button" class="chip" data-value="manual" aria-pressed="false">{{ prompt }}</button>
+            </div>
+            <div class="manual-block" id="manual-{{ key }}-block" hidden>
+              <label class="sr-only" for="manual-{{ key }}">{{ prompt }}</label>
+              <input id="manual-{{ key }}" type="search" enterkeyhint="search" autocomplete="off" maxlength="100" placeholder="Начните вводить название" aria-describedby="{{ key }}-status" aria-controls="{{ key }}-results">
+              <p class="hint" id="{{ key }}-status" role="status"></p>
+              <div class="results" id="{{ key }}-results"></div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="form-slide" id="review-slide" data-slide="review" aria-hidden="true" inert>
+        <div class="step-card" data-step="review">
+          <h2 tabindex="-1">Проверьте данные</h2>
+          <p class="hint">Нажмите на строку, чтобы её изменить.</p>
+          <div class="sticky-summary" id="summary"></div>
+          <p class="field-label" id="focus-label">Что выделить в разборе?</p>
+          <div class="chips" id="focus-chips" role="group" aria-labelledby="focus-label">
+            {% for focus in natal_form_options.focuses %}
+            <button type="button" class="chip" data-value="{{ focus.id }}" aria-pressed="{{ 'true' if focus.id == 'general' else 'false' }}">{{ focus.label }}</button>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
     </div>
-    <div class="status-pill" id="status-pill">Анкета</div>
-    <button class="cancel" id="cancel-button" type="button" aria-label="Отменить анкету"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-  </div>
-  <p class="intro-lead" id="intro-lead">Выберите формат и дату рождения. Для матрицы достаточно даты.</p>
-
-  <form id="natal-form" data-api="/webapp/api/natal/submit" novalidate>
-    <div class="progress-shell" aria-label="Прогресс заполнения">
-      <ol class="step-rail" id="step-rail" aria-label="Шаги анкеты">
-        <li class="rail-step" data-rail-step="report" aria-current="step"><span class="rail-marker" aria-hidden="true">1</span><span>Формат</span></li>
-        <li class="rail-step" data-rail-step="date"><span class="rail-marker" aria-hidden="true">2</span><span>Дата</span></li>
-        <li class="rail-step" data-rail-step="time"><span class="rail-marker" aria-hidden="true">3</span><span>Время</span></li>
-        <li class="rail-step" data-rail-step="place"><span class="rail-marker" aria-hidden="true">4</span><span>Место</span></li>
-        <li class="rail-step" data-rail-step="review"><span class="rail-marker" aria-hidden="true">5</span><span>Проверка</span></li>
-      </ol>
-      <div class="progress-copy">
-        <span id="progress-text">Шаг 1 из 5</span>
-        <strong id="progress-status">Начните с типа разбора</strong>
-      </div>
-      <div class="progress-track" aria-hidden="true">
-        <span class="progress-meter" id="progress-meter"></span>
-      </div>
+    <p class="error" id="error-box" role="alert" tabindex="-1" hidden></p>
+    <div class="done" id="done-box" role="status" tabindex="-1" hidden>
+      <svg aria-hidden="true" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="32" cy="32" r="28"/><path d="m19 32 9 9 18-19"/></svg>
+      <h2>Готовим ваш разбор</h2>
+      <p>Пришлём результат в чат с ботом.<br>Можете закрыть окно.</p>
     </div>
-
-    <div class="layout slide-viewport" id="form-layout">
-      <div class="slide-track" id="slide-track">
-        <section class="form-slide" id="report-slide" data-slide="report">
-          <div class="step-card" id="report-type-panel" data-step="report">
-            <div class="panel-head">
-              <h2 class="panel-title">Выберите разбор</h2>
-              <span class="panel-note" id="report-type-step-note">1 из 5</span>
-            </div>
-            <div class="fields">
-              <div class="field">
-                <label>Что хотите узнать?</label>
-                <p class="hint">Выберите тему, которая сейчас важнее всего.</p>
-                <div class="chips" id="focus-chips"></div>
-              </div>
-              <div class="field">
-                <p class="field-label">Формат разбора</p>
-                <div class="option-grid" id="report-type-chips" data-group="report_type"></div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="form-slide" id="date-slide" data-slide="date">
-          <div class="step-card" id="datetime-panel" data-step="date">
-            <div class="panel-head">
-              <h2 class="panel-title" id="datetime-panel-title">Дата рождения</h2>
-              <span class="panel-note" id="datetime-step-note">2 из 5</span>
-            </div>
-            <div class="fields">
-              <div class="field">
-                <p class="field-label" id="birth-date-label">Дата рождения</p>
-                <p class="hint" id="birth-date-hint">Выберите день, месяц и год рождения.</p>
-                <div class="date-grid" id="birth-date-parts" role="group" aria-labelledby="birth-date-label" aria-describedby="birth-date-hint">
-                  <div class="date-part">
-                    <label for="birth-day">День</label>
-                    <select id="birth-day" name="birth_day" aria-describedby="birth-date-hint birth-date-error" required></select>
-                  </div>
-                  <div class="date-part date-part-month">
-                    <label for="birth-month">Месяц</label>
-                    <select id="birth-month" name="birth_month" aria-describedby="birth-date-hint birth-date-error" required></select>
-                  </div>
-                  <div class="date-part">
-                    <label for="birth-year">Год</label>
-                    <select id="birth-year" name="birth_year" aria-describedby="birth-date-hint birth-date-error" required></select>
-                  </div>
-                </div>
-                <p class="hint field-error" id="birth-date-error" role="status" aria-live="polite" hidden></p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="form-slide" id="time-slide" data-slide="time">
-          <div class="step-card" id="time-panel" data-step="time">
-            <div class="panel-head">
-              <h2 class="panel-title">Время рождения</h2>
-              <span class="panel-note" id="time-step-note">3 из 5</span>
-            </div>
-            <div class="fields">
-              <div class="field natal-only">
-                <p class="field-label" id="time-precision-label">Насколько точно вы знаете время?</p>
-                <div class="precision-grid" data-group="time_precision" role="group" aria-labelledby="time-precision-label">
-                  <button class="chip precision-choice" type="button" data-value="exact" data-label="Точное" aria-pressed="false">
-                    <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="9"/><circle cx="16" cy="16" r="1.5" fill="currentColor"/><path d="M16 2v5m0 18v5M2 16h5m18 0h5"/></svg></span>
-                    <span class="precision-copy"><span class="precision-label">Точное</span><span class="precision-detail">Знаю часы и минуты</span></span>
-                  </button>
-                  <button class="chip precision-choice" type="button" data-value="approximate" data-label="Примерное" aria-pressed="false">
-                    <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M4 9c8-7 16 7 24 0M4 16c8-7 16 7 24 0M4 23c8-7 16 7 24 0"/></svg></span>
-                    <span class="precision-copy"><span class="precision-label">Примерное</span><span class="precision-detail">Знаю приблизительное время</span></span>
-                  </button>
-                  <button class="chip precision-choice" type="button" data-value="range" data-label="Диапазон" aria-pressed="false">
-                    <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M4 16h24M4 11v10m24-10v10"/></svg></span>
-                    <span class="precision-copy"><span class="precision-label">Диапазон</span><span class="precision-detail">Укажу начало и конец</span></span>
-                  </button>
-                  <button class="chip precision-choice" type="button" data-value="unknown" data-label="Не знаю" aria-pressed="false">
-                    <span class="precision-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12"/><path d="M12 12a4 4 0 1 1 6 3.5c-1.5.8-2 1.5-2 3M16 23h.01"/></svg></span>
-                    <span class="precision-copy"><span class="precision-label">Не знаю</span><span class="precision-detail">Время рождения неизвестно</span></span>
-                  </button>
-                </div>
-                <p class="hint">Если не знаете время, выберите «Не знаю».</p>
-              </div>
-              <div class="time-block natal-only" id="single-time-block" data-time-block="single" hidden>
-                <div class="field">
-                  <label for="birth-time">Время рождения</label>
-                  <div class="time-input-shell">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6h5"/></svg>
-                    <input id="birth-time" name="birth_time" type="time" aria-describedby="birth-time-hint">
-                  </div>
-                  <p class="hint" id="birth-time-hint">Укажите время из документа или со слов близких.</p>
-                </div>
-              </div>
-              <div class="time-block natal-only" id="range-time-block" data-time-block="range" hidden>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="birth-time-start">С</label>
-                    <input id="birth-time-start" name="birth_time_range_start" type="time" aria-describedby="birth-time-error">
-                  </div>
-                  <div class="field">
-                    <label for="birth-time-end">До</label>
-                    <input id="birth-time-end" name="birth_time_range_end" type="time" aria-describedby="birth-time-error">
-                  </div>
-                </div>
-                <p class="hint field-error" id="birth-time-error" role="status" aria-live="polite" hidden></p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="form-slide" id="place-slide" data-slide="place">
-          <div class="step-card natal-only" id="place-panel" data-step="place">
-            <div class="panel-head">
-              <h2 class="panel-title">Место рождения</h2>
-              <span class="panel-note" id="place-step-note">4 из 5</span>
-            </div>
-            <div class="fields">
-              <div class="field">
-                <label>Страна рождения</label>
-                <p class="hint">По месту рождения определим координаты и часовой пояс.</p>
-                <div class="chips" id="country-chips"></div>
-              </div>
-              <div class="field manual-block" id="manual-country-block" hidden>
-                <label for="manual-country">Другая страна</label>
-                <input id="manual-country" name="manual_country" type="text" inputmode="text" autocomplete="country-name">
-              </div>
-              <div class="field">
-                <label>Город рождения</label>
-                <div class="chips" id="city-chips"></div>
-              </div>
-              <div class="field manual-block" id="manual-city-block" hidden>
-                <label for="manual-city">Другой город</label>
-                <input id="manual-city" name="manual_city" type="text" inputmode="text" autocomplete="address-level2">
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="form-slide" id="review-slide" data-slide="review">
-          <div class="step-card" id="review-panel" data-step="review">
-            <div class="panel-head">
-              <h2 class="panel-title">Проверьте данные</h2>
-              <span class="panel-note" id="review-step-note">5 из 5</span>
-            </div>
-            <div class="fields">
-              <p class="hint" id="review-hint">Проверьте дату, время и место рождения, а также выбранный формат разбора.</p>
-            </div>
-            <div class="sticky-summary" id="summary">
-              <div class="summary-head">
-                <p class="summary-title">Ваш разбор</p>
-                <span class="summary-status">Осталось заполнить: дату рождения</span>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
-
-    <div class="error" id="error-box" role="alert" hidden></div>
-    <div class="done" id="done-box" data-state="processing" hidden>
-      <div class="done-mark" aria-hidden="true"></div>
-      <p class="done-title" id="done-title">Готовим ваш разбор</p>
-      <p class="done-text" id="done-text">
-        <span>Можете закрыть окно.</span>
-        <span>Пришлём результат в чат с ботом.</span>
-      </p>
-    </div>
-
     <div class="action-bar" id="action-bar">
-      <button class="back" id="back-button" type="button">Назад</button>
+      <button class="back" id="back-button" type="button" hidden>Назад</button>
       <button class="next" id="next-button" type="button" disabled>Далее</button>
       <button class="submit" id="submit-button" type="submit" hidden>Создать разбор</button>
     </div>
   </form>
+  <script type="application/json" id="city-options">{{ natal_form_options.cities|tojson }}</script>
+{% endif %}
 </main>
-
-<script>
-const tg = window.Telegram?.WebApp;
-const OPTIONS = {{ natal_form_options|tojson }};
-const state = {
-  report_type: '',
-  time_precision: '',
-  country_code: OPTIONS.countries[0]?.code || '',
-  country_label: OPTIONS.countries[0]?.label || '',
-  city_geoname_id: '',
-  city_label: '',
-  focus: 'general',
-};
-
-const form = document.getElementById('natal-form');
-const formLayout = document.getElementById('form-layout');
-const errorBox = document.getElementById('error-box');
-const doneBox = document.getElementById('done-box');
-const doneTitle = document.getElementById('done-title');
-const doneText = document.getElementById('done-text');
-const submitButton = document.getElementById('submit-button');
-const nextButton = document.getElementById('next-button');
-const backButton = document.getElementById('back-button');
-const statusPill = document.getElementById('status-pill');
-const progressText = document.getElementById('progress-text');
-const progressStatus = document.getElementById('progress-status');
-const progressMeter = document.getElementById('progress-meter');
-const slideTrack = document.getElementById('slide-track');
-const slides = Array.from(document.querySelectorAll('.form-slide'));
-const datetimeStepNote = document.getElementById('datetime-step-note');
-const timeStepNote = document.getElementById('time-step-note');
-const placeStepNote = document.getElementById('place-step-note');
-const reportTypeStepNote = document.getElementById('report-type-step-note');
-const reviewStepNote = document.getElementById('review-step-note');
-const birthDay = document.getElementById('birth-day');
-const birthMonth = document.getElementById('birth-month');
-const birthYear = document.getElementById('birth-year');
-const birthDateParts = [birthDay, birthMonth, birthYear];
-const MONTHS = [
-  ['01', 'Январь', 'января'],
-  ['02', 'Февраль', 'февраля'],
-  ['03', 'Март', 'марта'],
-  ['04', 'Апрель', 'апреля'],
-  ['05', 'Май', 'мая'],
-  ['06', 'Июнь', 'июня'],
-  ['07', 'Июль', 'июля'],
-  ['08', 'Август', 'августа'],
-  ['09', 'Сентябрь', 'сентября'],
-  ['10', 'Октябрь', 'октября'],
-  ['11', 'Ноябрь', 'ноября'],
-  ['12', 'Декабрь', 'декабря'],
-];
-let closeOnSubmit = false;
-let isSubmitting = false;
-let currentSlideIndex = 0;
-
-function setDoneMessage(title, lines) {
-  doneTitle.textContent = title;
-  doneText.textContent = '';
-  lines.forEach((line) => {
-    const row = document.createElement('span');
-    row.textContent = line;
-    doneText.appendChild(row);
-  });
-}
-
-function showSubmittingState() {
-  isSubmitting = true;
-  updateSlideControls();
-  submitButton.textContent = 'Отправляю...';
-  statusPill.textContent = 'Отправка';
-}
-
-function showAcceptedState() {
-  isSubmitting = false;
-  formLayout.hidden = true;
-  doneBox.dataset.state = 'processing';
-  setDoneMessage('Готовим ваш разбор', [
-    'Можете закрыть окно.',
-    'Пришлём результат в чат с ботом.',
-  ]);
-  doneBox.hidden = false;
-  statusPill.textContent = 'Создаём';
-  nextButton.hidden = true;
-  backButton.hidden = true;
-  submitButton.disabled = false;
-  submitButton.hidden = false;
-  submitButton.textContent = 'Закрыть';
-  closeOnSubmit = true;
-}
-
-function restoreFormState(message) {
-  isSubmitting = false;
-  closeOnSubmit = false;
-  formLayout.hidden = false;
-  doneBox.hidden = true;
-  errorBox.textContent = message;
-  errorBox.hidden = false;
-  submitButton.disabled = false;
-  submitButton.textContent = 'Создать разбор';
-  statusPill.textContent = 'Анкета';
-  updateSlideControls();
-}
-
-function advanceToNextItem(target) {
-  const element = typeof target === 'string' ? document.getElementById(target) : target;
-  if (!element) return;
-  window.setTimeout(() => {
-    const slide = element.closest('.form-slide');
-    if (slide && slide !== currentSlide()) return;
-    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-    element.scrollIntoView({ behavior, block: 'center' });
-    if (element.matches('input, button')) {
-      element.focus({ preventScroll: true });
-      return;
-    }
-    const focusable = element.querySelector('input:not([hidden]), button:not([hidden])');
-    focusable?.focus({ preventScroll: true });
-  }, 140);
-}
-
-function activeSlides() {
-  return slides.filter((slide) => !isMatrixOnly() || !['time-slide', 'place-slide'].includes(slide.id));
-}
-
-function currentSlide() {
-  return activeSlides()[currentSlideIndex] || slides[0];
-}
-
-function goToSlide(index, focusHeading = false) {
-  const visibleSlides = activeSlides();
-  currentSlideIndex = Math.max(0, Math.min(index, visibleSlides.length - 1));
-  const selectedSlide = currentSlide();
-  slides.forEach((slide) => {
-    slide.hidden = !visibleSlides.includes(slide);
-    slide.inert = slide !== selectedSlide;
-    slide.setAttribute('aria-hidden', String(slide !== selectedSlide));
-  });
-  slideTrack.style.setProperty('--slide-index', String(currentSlideIndex));
-  formLayout.scrollLeft = 0;
-  document.getElementById('intro-lead').hidden = currentSlideIndex !== 0;
-  renderSummary();
-  if (focusHeading) {
-    const heading = selectedSlide.querySelector('.panel-title');
-    heading.setAttribute('tabindex', '-1');
-    heading.focus({ preventScroll: true });
-    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-    window.scrollTo({ top: formLayout.getBoundingClientRect().top + window.scrollY - 12, behavior });
-  }
-}
-
-function isCurrentSlideComplete() {
-  const slide = currentSlide();
-  if (!slide) return false;
-  if (slide.id === 'date-slide') return isDateComplete();
-  if (slide.id === 'time-slide') return isTimeComplete();
-  if (slide.id === 'place-slide') return isPlaceComplete();
-  if (slide.id === 'report-slide') return Boolean(state.focus && state.report_type);
-  if (slide.id === 'review-slide') return !validateBeforeSubmit(buildPayload());
-  return false;
-}
-
-function updateSlideControls() {
-  const currentSlide = activeSlides()[currentSlideIndex] || slides[0];
-  backButton.disabled = isSubmitting || currentSlideIndex === 0;
-  backButton.hidden = false;
-  nextButton.hidden = currentSlide.id === 'review-slide';
-  submitButton.hidden = currentSlide.id !== 'review-slide';
-  nextButton.disabled = !isCurrentSlideComplete();
-  submitButton.disabled = currentSlide.id === 'review-slide' ? Boolean(validateBeforeSubmit(buildPayload())) : false;
-  if (isSubmitting) {
-    nextButton.disabled = true;
-    submitButton.disabled = true;
-  }
-}
-
-function setGroup(container, value) {
-  container.querySelectorAll('.chip').forEach((button) => {
-    button.setAttribute('aria-pressed', button.dataset.value === value ? 'true' : 'false');
-  });
-}
-
-function chip(label, value, pressed, onClick) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'chip';
-  button.textContent = label;
-  button.dataset.value = value;
-  button.dataset.label = label;
-  button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-  button.addEventListener('click', onClick);
-  return button;
-}
-
-function reportTypeCard(reportType, onClick) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'option-card';
-  button.dataset.value = reportType.id;
-  button.dataset.label = reportType.label;
-  button.setAttribute('aria-pressed', state.report_type === reportType.id ? 'true' : 'false');
-
-  const top = document.createElement('div');
-  top.className = 'option-top';
-  const label = document.createElement('span');
-  label.className = 'option-label';
-  label.textContent = reportType.label;
-  top.appendChild(label);
-  if (reportType.badge) {
-    const badge = document.createElement('span');
-    badge.className = 'option-badge';
-    badge.textContent = reportType.badge;
-    top.appendChild(badge);
-  }
-
-  const summary = document.createElement('span');
-  summary.className = 'option-summary';
-  summary.textContent = reportType.summary;
-
-  button.append(top, summary);
-  button.addEventListener('click', onClick);
-  return button;
-}
-
-function renderCountries() {
-  const container = document.getElementById('country-chips');
-  const manualBlock = document.getElementById('manual-country-block');
-  container.textContent = '';
-  OPTIONS.countries.forEach((country) => {
-    container.appendChild(chip(country.label, country.code, state.country_code === country.code, () => {
-      state.country_code = country.code;
-      state.country_label = country.label;
-      state.city_geoname_id = '';
-      state.city_label = '';
-      document.getElementById('manual-country').value = '';
-      document.getElementById('manual-city').value = '';
-      renderCountries();
-      renderCities();
-      renderSummary();
-      advanceToNextItem('city-chips');
-    }));
-  });
-  container.appendChild(chip('Другая страна', 'manual', !state.country_code, () => {
-    state.country_code = '';
-    state.country_label = '';
-    state.city_geoname_id = '';
-    state.city_label = '';
-    document.getElementById('manual-city').value = '';
-    manualBlock.hidden = false;
-    renderCountries();
-    renderCities();
-    renderSummary();
-    document.getElementById('manual-country').focus();
-  }));
-  manualBlock.hidden = Boolean(state.country_code);
-}
-
-function renderReportTypes() {
-  const container = document.getElementById('report-type-chips');
-  container.textContent = '';
-  OPTIONS.report_types.forEach((reportType) => {
-    container.appendChild(reportTypeCard(reportType, () => {
-      state.report_type = reportType.id;
-      renderReportTypes();
-      updateProductVisibility();
-      renderSummary();
-      advanceToNextItem('next-button');
-    }));
-  });
-}
-
-function renderCities() {
-  const container = document.getElementById('city-chips');
-  const manualBlock = document.getElementById('manual-city-block');
-  container.textContent = '';
-  (OPTIONS.cities[state.country_code] || []).forEach((city) => {
-    container.appendChild(chip(city.label, city.id, state.city_geoname_id === city.id, () => {
-      state.city_geoname_id = city.id;
-      state.city_label = city.display;
-      document.getElementById('manual-city').value = '';
-      renderCities();
-      renderSummary();
-      advanceToNextItem('next-button');
-    }));
-  });
-  container.appendChild(chip('Другой город', 'manual', !state.city_geoname_id, () => {
-    state.city_geoname_id = '';
-    state.city_label = '';
-    manualBlock.hidden = false;
-    renderCities();
-    renderSummary();
-    document.getElementById('manual-city').focus();
-  }));
-  manualBlock.hidden = Boolean(state.city_geoname_id);
-}
-
-function renderFocuses() {
-  const container = document.getElementById('focus-chips');
-  container.textContent = '';
-  OPTIONS.focuses.forEach((focus) => {
-    container.appendChild(chip(focus.label, focus.id, state.focus === focus.id, () => {
-      state.focus = focus.id;
-      renderFocuses();
-      renderSummary();
-      advanceToNextItem('report-type-panel');
-    }));
-  });
-}
-
-function selectedText(selector) {
-  const selected = document.querySelector(`${selector} [aria-pressed="true"]`);
-  return selected ? selected.dataset.label || selected.textContent : '—';
-}
-
-function selectOption(value, label) {
-  const option = document.createElement('option');
-  option.value = value;
-  option.textContent = label;
-  return option;
-}
-
-function renderBirthDateSelectors() {
-  birthMonth.textContent = '';
-  birthMonth.appendChild(selectOption('', 'Месяц'));
-  MONTHS.forEach(([value, label]) => birthMonth.appendChild(selectOption(value, label)));
-
-  birthYear.textContent = '';
-  birthYear.appendChild(selectOption('', 'Год'));
-  const currentYear = new Date().getFullYear();
-  for (let year = currentYear; year >= 1900; year -= 1) {
-    birthYear.appendChild(selectOption(String(year), String(year)));
-  }
-
-  renderBirthDayOptions();
-}
-
-function daysInBirthMonth() {
-  const month = Number(birthMonth.value || 1);
-  const year = Number(birthYear.value || 2000);
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
-}
-
-function renderBirthDayOptions() {
-  const selectedDay = birthDay.value;
-  const maxDay = daysInBirthMonth();
-  birthDay.textContent = '';
-  birthDay.appendChild(selectOption('', 'День'));
-  for (let day = 1; day <= maxDay; day += 1) {
-    const value = String(day).padStart(2, '0');
-    birthDay.appendChild(selectOption(value, String(day)));
-  }
-  if (selectedDay && Number(selectedDay) <= maxDay) {
-    birthDay.value = selectedDay;
-  }
-}
-
-function buildBirthDate() {
-  if (!birthDay.value || !birthMonth.value || !birthYear.value) return '';
-  return `${birthYear.value}-${birthMonth.value}-${birthDay.value}`;
-}
-
-function formatBirthDateForSummary() {
-  if (!birthDay.value && !birthMonth.value && !birthYear.value) return '—';
-  const monthName = MONTHS.find(([value]) => value === birthMonth.value)?.[2];
-  if (birthDay.value && monthName && birthYear.value) {
-    return `${Number(birthDay.value)} ${monthName} ${birthYear.value}`;
-  }
-  return [birthDay.value && `${Number(birthDay.value)} число`, monthName, birthYear.value].filter(Boolean).join(', ');
-}
-
-function isMatrixOnly() {
-  return state.report_type === 'destiny_matrix';
-}
-
-function updateProductVisibility() {
-  document.getElementById('review-hint').textContent = isMatrixOnly()
-    ? 'Проверьте дату рождения и выбранную тему разбора. Для матрицы время и место не нужны.'
-    : 'Проверьте дату, время и место рождения, а также выбранный формат разбора.';
-  goToSlide(0);
-  updateStepNotes();
-  showTimeBlocks();
-}
-
-function updateStepNotes() {
-  const notes = {
-    'report-slide': reportTypeStepNote,
-    'date-slide': datetimeStepNote,
-    'time-slide': timeStepNote,
-    'place-slide': placeStepNote,
-    'review-slide': reviewStepNote,
-  };
-  const visibleSlides = activeSlides();
-  visibleSlides.forEach((slide, index) => {
-    notes[slide.id].textContent = `${index + 1} из ${visibleSlides.length}`;
-  });
-}
-
-function isDateComplete() {
-  return Boolean(buildBirthDate()) && !birthDateError();
-}
-
-function birthDateError() {
-  const birthDate = buildBirthDate();
-  if (!birthDate) return '';
-  if (birthDate < '1900-01-01') return 'Укажите дату рождения не раньше 1900 года.';
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return birthDate > today ? 'Дата рождения не может быть в будущем.' : '';
-}
-
-function birthTimeError() {
-  if (isMatrixOnly() || state.time_precision !== 'range') return '';
-  const start = document.getElementById('birth-time-start').value;
-  const end = document.getElementById('birth-time-end').value;
-  return start && end && end <= start ? 'Диапазон времени должен заканчиваться позже начала.' : '';
-}
-
-function renderFieldErrors() {
-  const errors = [
-    { id: 'birth-date-error', message: birthDateError(), fields: birthDateParts },
-    { id: 'birth-time-error', message: birthTimeError(), fields: [document.getElementById('birth-time-start'), document.getElementById('birth-time-end')] },
-  ];
-  errors.forEach(({ id, message, fields }) => {
-    const hint = document.getElementById(id);
-    hint.textContent = message;
-    hint.hidden = !message;
-    fields.forEach((field) => field.setAttribute('aria-invalid', String(Boolean(message))));
-  });
-}
-
-function isTimeComplete() {
-  if (!state.time_precision) return false;
-  if (state.time_precision === 'unknown') return true;
-  if (state.time_precision === 'range') {
-    return Boolean(document.getElementById('birth-time-start').value && document.getElementById('birth-time-end').value) && !birthTimeError();
-  }
-  return Boolean(document.getElementById('birth-time').value);
-}
-
-function isPlaceComplete() {
-  const manualCountry = document.getElementById('manual-country').value.trim();
-  const manualCity = document.getElementById('manual-city').value.trim();
-  return Boolean((state.country_code || manualCountry) && (state.city_geoname_id || manualCity));
-}
-
-function progressItems() {
-  const items = [
-    { label: 'формат разбора', done: Boolean(state.focus && state.report_type) },
-    { label: 'дату рождения', done: isDateComplete() },
-  ];
-  if (!isMatrixOnly()) {
-    items.push(
-      { label: 'время рождения', done: isTimeComplete() },
-      { label: 'место рождения', done: isPlaceComplete() },
-    );
-  }
-  items.push({ label: 'проверку данных', done: currentSlide().id === 'review-slide' && !validateBeforeSubmit(buildPayload()) });
-  return items;
-}
-
-function missingProgressLabel() {
-  const missing = progressItems().find((item) => !item.done);
-  return missing ? missing.label : '';
-}
-
-function updateProgress() {
-  const items = progressItems();
-  const firstMissingIndex = items.findIndex((item) => !item.done);
-  const total = items.length;
-  const current = currentSlideIndex + 1;
-  const completed = items.filter((item) => item.done).length;
-  const percent = Math.max(18, Math.round((completed / total) * 100));
-  progressText.textContent = firstMissingIndex === -1 ? 'Готово к отправке' : `Шаг ${current} из ${total}`;
-  progressStatus.textContent = firstMissingIndex === -1 ? 'Данные заполнены' : `Осталось заполнить: ${items[firstMissingIndex].label}`;
-  progressMeter.style.width = `${percent}%`;
-  const visibleSlides = activeSlides();
-  const rail = document.getElementById('step-rail');
-  rail.style.setProperty('--rail-count', String(total));
-  rail.querySelectorAll('[data-rail-step]').forEach((step) => {
-    const index = visibleSlides.findIndex((slide) => slide.dataset.slide === step.dataset.railStep);
-    step.hidden = index === -1;
-    if (index === -1) return;
-    const complete = index < currentSlideIndex && items[index].done;
-    step.dataset.complete = String(complete);
-    const marker = step.querySelector('.rail-marker');
-    if (complete) {
-      marker.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 3 3 7-6"/></svg>';
-    } else {
-      marker.textContent = String(index + 1);
-    }
-    if (index === currentSlideIndex) step.setAttribute('aria-current', 'step');
-    else step.removeAttribute('aria-current');
-    const label = step.querySelector('span:last-child').textContent;
-    step.setAttribute('aria-label', `${label}: ${complete ? 'заполнено' : index === currentSlideIndex ? 'текущий шаг' : 'впереди'}`);
-  });
-}
-
-function renderSummary() {
-  renderFieldErrors();
-  const date = formatBirthDateForSummary();
-  const reportType = selectedText('#report-type-chips');
-  const precision = selectedText('[data-group="time_precision"]');
-  const time = state.time_precision === 'unknown'
-    ? 'неизвестно'
-    : state.time_precision === 'range'
-      ? `${document.getElementById('birth-time-start').value || '—'}–${document.getElementById('birth-time-end').value || '—'}`
-      : document.getElementById('birth-time').value || '—';
-  const manualCountry = document.getElementById('manual-country').value.trim();
-  const country = state.country_label || manualCountry || '—';
-  const manualCity = document.getElementById('manual-city').value.trim();
-  const city = state.city_label || manualCity || '—';
-  const focus = selectedText('#focus-chips');
-  const summary = document.getElementById('summary');
-  summary.textContent = '';
-  const missing = missingProgressLabel();
-  const head = document.createElement('div');
-  head.className = 'summary-head';
-  const title = document.createElement('p');
-  title.className = 'summary-title';
-  title.textContent = 'Ваш разбор';
-  const status = document.createElement('span');
-  status.className = 'summary-status';
-  status.textContent = missing ? `Осталось заполнить: ${missing}` : 'Все данные готовы';
-  head.append(title, status);
-  summary.appendChild(head);
-  const rows = [
-    ['Тип', reportType],
-    ['Дата', date],
-  ];
-  if (!isMatrixOnly()) {
-    rows.push(
-      ['Время', `${precision}, ${time}`],
-      ['Страна', country],
-      ['Город', city],
-    );
-  }
-  rows.push(['Тема', focus]);
-  rows.forEach(([label, value]) => {
-    const row = document.createElement('div');
-    row.className = 'summary-row';
-    const labelEl = document.createElement('span');
-    labelEl.textContent = label;
-    const valueEl = document.createElement('strong');
-    valueEl.textContent = value;
-    row.append(labelEl, valueEl);
-    summary.appendChild(row);
-  });
-  updateProgress();
-  updateSlideControls();
-}
-
-function showTimeBlocks() {
-  const single = document.querySelector('[data-time-block="single"]');
-  const range = document.querySelector('[data-time-block="range"]');
-  single.hidden = isMatrixOnly() || !['exact', 'approximate'].includes(state.time_precision);
-  range.hidden = isMatrixOnly() || state.time_precision !== 'range';
-  document.getElementById('birth-time-hint').textContent = state.time_precision === 'approximate'
-    ? 'Введите наиболее вероятное время рождения.'
-    : 'Укажите время из документа или со слов близких.';
-  renderSummary();
-}
-
-document.querySelector('[data-group="time_precision"]').addEventListener('click', (event) => {
-  const button = event.target.closest('.chip');
-  if (!button) return;
-  state.time_precision = button.dataset.value;
-  setGroup(event.currentTarget, state.time_precision);
-  showTimeBlocks();
-  if (state.time_precision === 'range') {
-    advanceToNextItem('birth-time-start');
-  } else if (state.time_precision === 'unknown') {
-    advanceToNextItem('place-panel');
-  } else {
-    advanceToNextItem('birth-time');
-  }
-});
-
-let lastAdvancedBirthDate = '';
-
-function advanceFromBirthDateIfComplete() {
-  const normalized = buildBirthDate();
-  if (!normalized) {
-    lastAdvancedBirthDate = '';
-    updateSlideControls();
-    return;
-  }
-  if (normalized === lastAdvancedBirthDate) return;
-  lastAdvancedBirthDate = normalized;
-  updateSlideControls();
-}
-
-birthDateParts.forEach((element) => {
-  element.addEventListener('change', () => {
-    if (element === birthMonth || element === birthYear) {
-      renderBirthDayOptions();
-    }
-    renderSummary();
-    advanceFromBirthDateIfComplete();
-  });
-});
-
-document.getElementById('birth-time').addEventListener('change', () => {
-  renderSummary();
-});
-
-document.getElementById('birth-time-start').addEventListener('change', () => {
-  renderSummary();
-});
-
-document.getElementById('birth-time-end').addEventListener('change', () => {
-  renderSummary();
-});
-
-document.getElementById('manual-country').addEventListener('change', () => {
-  if (document.getElementById('manual-country').value.trim()) advanceToNextItem('manual-city');
-});
-
-document.getElementById('manual-city').addEventListener('change', () => {
-  if (document.getElementById('manual-city').value.trim()) advanceToNextItem('next-button');
-});
-
-['birth-time', 'birth-time-start', 'birth-time-end', 'manual-country', 'manual-city'].forEach((id) => {
-  document.getElementById(id).addEventListener('input', renderSummary);
-});
-
-function buildPayload() {
-  const payload = {
-    birth_date: buildBirthDate(),
-    report_type: state.report_type,
-    focus: state.focus,
-  };
-  if (isMatrixOnly()) return payload;
-  Object.assign(payload, {
-    time_precision: state.time_precision,
-    country_code: state.country_code,
-    country: document.getElementById('manual-country').value.trim(),
-    city_geoname_id: state.city_geoname_id,
-    birth_place: document.getElementById('manual-city').value.trim(),
-  });
-  if (state.time_precision === 'range') {
-    payload.birth_time_range_start = document.getElementById('birth-time-start').value;
-    payload.birth_time_range_end = document.getElementById('birth-time-end').value;
-  } else if (state.time_precision !== 'unknown') {
-    payload.birth_time = document.getElementById('birth-time').value;
-  }
-  return payload;
-}
-
-function validateBeforeSubmit(payload) {
-  if (!birthDateParts.some((element) => element.value)) return 'Укажите дату рождения.';
-  if (!payload.birth_date) return 'Выберите день, месяц и год рождения.';
-  if (birthDateError()) return birthDateError();
-  if (!payload.report_type) return 'Выберите, что построить.';
-  if (payload.report_type === 'destiny_matrix') return '';
-  if (!payload.time_precision) return 'Выберите точность времени рождения.';
-  if (birthTimeError()) return birthTimeError();
-  if (!payload.country_code && !payload.country) return 'Выберите или введите страну рождения.';
-  if (!payload.city_geoname_id && !payload.birth_place) return 'Выберите город или введите другой.';
-  if (payload.time_precision !== 'unknown' && payload.time_precision !== 'range' && !payload.birth_time) {
-    return 'Укажите время рождения.';
-  }
-  if (payload.time_precision === 'range' && (!payload.birth_time_range_start || !payload.birth_time_range_end)) {
-    return 'Укажите начало и конец диапазона.';
-  }
-  return '';
-}
-
-nextButton.addEventListener('click', () => {
-  if (!isCurrentSlideComplete()) return;
-  goToSlide(currentSlideIndex + 1, true);
-});
-
-backButton.addEventListener('click', () => {
-  goToSlide(currentSlideIndex - 1, true);
-});
-
-async function submitNatal(event) {
-  event.preventDefault();
-  if (isSubmitting) return;
-  if (closeOnSubmit) {
-    tg?.close();
-    return;
-  }
-  errorBox.hidden = true;
-  const payload = buildPayload();
-  const validationError = validateBeforeSubmit(payload);
-  if (validationError) {
-    errorBox.textContent = validationError;
-    errorBox.hidden = false;
-    return;
-  }
-  showSubmittingState();
-  try {
-    const response = await fetch(form.dataset.api, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `tma ${tg?.initData || ''}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.ok) {
-      if (response.status === 409 && result.error === 'account_unavailable') {
-        throw new Error('Анкета не отправлена. Проверьте аккаунт и нажмите «Создать разбор» ещё раз.');
-      }
-      throw new Error(result.detail || result.error || 'Не удалось отправить анкету.');
-    }
-    showAcceptedState();
-  } catch (error) {
-    restoreFormState(error.message);
-  }
-}
-
-form.addEventListener('submit', submitNatal);
-document.getElementById('cancel-button').addEventListener('click', () => {
-  tg?.close();
-});
-tg?.ready();
-tg?.expand();
-renderBirthDateSelectors();
-renderCountries();
-renderCities();
-renderReportTypes();
-renderFocuses();
-updateProductVisibility();
-renderSummary();
-</script>
 </body>
 </html>

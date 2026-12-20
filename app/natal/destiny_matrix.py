@@ -5,6 +5,7 @@ import math
 from datetime import date
 from itertools import pairwise
 
+from app.natal.arcana import ARCANA
 from app.natal.models import (
     DestinyMatrixData,
     DestinyMatrixLifePeriod,
@@ -13,202 +14,113 @@ from app.natal.models import (
     ReportSection,
 )
 
-_ARCANA_LABELS: dict[int, str] = {
-    1: "Маг",
-    2: "Верховная Жрица",
-    3: "Императрица",
-    4: "Император",
-    5: "Иерофант",
-    6: "Влюбленные",
-    7: "Колесница",
-    8: "Сила",
-    9: "Отшельник",
-    10: "Колесо Фортуны",
-    11: "Справедливость",
-    12: "Повешенный",
-    13: "Смерть",
-    14: "Умеренность",
-    15: "Дьявол",
-    16: "Башня",
-    17: "Звезда",
-    18: "Луна",
-    19: "Солнце",
-    20: "Суд",
-    21: "Мир",
-    22: "Шут",
-}
-
-_ARCANA_THEMES: dict[int, str] = {
-    1: "инициатива, слово, личное мастерство",
-    2: "интуиция, наблюдение, доверие внутреннему знанию",
-    3: "созидание, забота, телесность и ресурс",
-    4: "структура, опора, зрелые границы",
-    5: "традиция, обучение, смысловые правила",
-    6: "выбор, близость, честный диалог",
-    7: "движение, воля, управление импульсом",
-    8: "сила, мягкая власть, выдержка",
-    9: "самостоятельность, исследование, внутренняя глубина",
-    10: "циклы, гибкость, работа с переменами",
-    11: "баланс, справедливость, договоренности",
-    12: "пауза, смена взгляда, принятие ограничений",
-    13: "обновление, завершение лишнего, трансформация",
-    14: "умеренность, настройка ритма, исцеление через меру",
-    15: "желания, власть, честность с зависимостями",
-    16: "перестройка, освобождение от хрупких конструкций",
-    17: "вдохновение, надежда, дальний ориентир",
-    18: "чувствительность, сны, работа с тревогой",
-    19: "ясность, тепло, проявленность",
-    20: "призвание, родовая память, зрелый отклик",
-    21: "целостность, завершение, большой контекст",
-    22: "свобода, новый опыт, легкость старта",
-}
-
-_ARCANA_STRENGTHS: dict[int, str] = {
-    1: "быстро запускать процессы, говорить прямо и собирать внимание вокруг идеи",
-    2: "видеть скрытые мотивы, выдерживать паузу и считывать тонкие сигналы",
-    3: "создавать атмосферу изобилия, заботиться о форме и выращивать результат постепенно",
-    4: "выстраивать порядок, брать ответственность и превращать хаос в понятную систему",
-    5: "объяснять сложное, держать ценности и быть проводником для других",
-    6: "соединять людей, договариваться и выбирать через сердце без потери ясности",
-    7: "вести к цели, выдерживать темп и переводить желание в действие",
-    8: "влиять мягко, держать внутреннюю силу и не тратить ее на лишнюю борьбу",
-    9: "углубляться в тему, работать автономно и находить собственную правду",
-    10: "подхватывать удачные циклы, быстро перестраиваться и видеть окно возможностей",
-    11: "сверять решения с честностью, держать баланс и оформлять ясные договоренности",
-    12: "замечать новый ракурс, отпускать контроль и находить смысл в замедлении",
-    13: "закрывать отжившее, обновлять правила и не держаться за старую роль",
-    14: "настраивать ритм, примирять крайности и лечить систему через меру",
-    15: "работать с сильными желаниями, деньгами, влиянием и личной магнетичностью",
-    16: "быстро видеть слабые конструкции и строить заново после честной ревизии",
-    17: "вдохновлять, держать дальний образ и возвращать надежду там, где ее не хватает",
-    18: "работать с образами, эмоциями и неопределенностью без поспешных выводов",
-    19: "проявляться ярко, согревать людей и делать результат заметным",
-    20: "слышать зов большой задачи, работать с родовой темой и поднимать зрелые решения",
-    21: "собирать разрозненное в целое, завершать циклы и видеть международный контекст",
-    22: "начинать с чистого листа, пробовать новое и возвращать легкость в сложные процессы",
-}
-
-_ARCANA_GROWTH: dict[int, str] = {
-    1: "не продавить все одной волей, а дать идее форму и партнеров",
-    2: "не уходить в молчаливое ожидание, а проговаривать то, что уже понятно внутри",
-    3: "не растворяться в заботе, а сохранять собственные желания и телесный ресурс",
-    4: "не превращать порядок в жесткость, а оставлять место живому диалогу",
-    5: "не спорить из позиции единственно верной истины, а проверять, что людям понятно",
-    6: "не зависать в выборе, а формулировать честные критерии близости и сотрудничества",
-    7: "не срываться в рывки, а удерживать маршрут, команду и восстановление",
-    8: "не доказывать силу, а применять ее там, где она действительно меняет ситуацию",
-    9: "не прятаться в одиночество, а выносить найденную глубину в контакт с людьми",
-    10: "не ждать случайного поворота, а готовить систему к смене цикла",
-    11: "не искать идеальную справедливость, а договариваться о рабочих правилах",
-    12: "не зависать в жертвенности, а выбирать паузу как осознанный способ переоценки",
-    13: "не разрушать ради свободы, а завершать так, чтобы осталось место новому",
-    14: "не сглаживать все до беззубой середины, а беречь точную пропорцию",
-    15: "не путать силу желания с зависимостью, а переводить страсть в созидание",
-    16: "не рушить из раздражения, а разбирать конструкцию там, где она правда трещит",
-    17: "не жить только будущим образом, а связывать вдохновение с ежедневными шагами",
-    18: "не кормить тревогу фантазиями, а проверять чувства фактами и телом",
-    19: "не выгорать от постоянной яркости, а делиться светом дозированно",
-    20: "не тащить чужую родовую историю, а выбирать, какую часть опыта продолжать",
-    21: "не распыляться на слишком широкий контекст, а доводить выбранный цикл до формы",
-    22: "не бросать начатое при первом сопротивлении, а оставлять свободе опору",
-}
-
-_ARCANA_PERIOD_EVENTS: dict[int, str] = {
-    1: "первый самостоятельный запуск, новая учеба, первые деньги за навык, важный разговор или документ",
-    2: "периоды тишины и наблюдения, скрытые семейные темы, усиление интуиции, обучение через наставницу или близкую женщину",
-    3: "события вокруг семьи, тела, дома, творчества, заботы, рождения проекта или расширения ресурсов",
-    4: "переход к правилам и ответственности: должность, имущество, ремонт, структура работы, жесткие договоренности",
-    5: "экзамены, обучение, наставники, официальные решения, оформление отношений, выбор ценностей и правил семьи",
-    6: "яркий выбор в любви или партнерстве, примирение, расставание, союз, решение между двумя сценариями жизни",
-    7: "переезд, дорога, спорт, транспорт, рывок в карьере, конкуренция или необходимость взять управление на себя",
-    8: "проверка силы и влияния: деньги, власть, тело, самообладание, переговоры с сильными людьми",
-    9: "уход в учебу, одиночный поиск, смена круга общения, терапия, наставничество, глубокая специализация",
-    10: "поворот цикла: смена работы, места, статуса или расписания, внезапный шанс, повторная попытка",
-    11: "юридические вопросы, договоры, экзамены, честный разговор, оформление или пересмотр обязательств",
-    12: "пауза, ожидание, забота о близком, временное ограничение, смена взгляда на прежнюю роль",
-    13: "завершение старого этапа, расставание с лишним, переезд, ремонт, обновление тела или профессии",
-    14: "восстановление режима, лечение, примирение, спокойная настройка быта, поиск устойчивого темпа",
-    15: "сильные желания, деньги, сексуальность, зависимые связи, соблазн быстрых решений и проверка границ",
-    16: "резкая перестройка: слом старой конструкции, внезапная смена планов, переезд, конфликт с правилами",
-    17: "публичность, творчество, мечта, дальняя цель, медиа, помощь друзей и появление вдохновляющего ориентира",
-    18: "неясность, сны, тревоги, тайны, эмоциональные качели, работа с доверием и семейными страхами",
-    19: "проявленность, дети, признание, праздник, сцена, личный бренд, теплый период роста и видимости",
-    20: "родовые события, возвращение к семье, призвание, большой выбор, завершение давнего сценария",
-    21: "путешествие, переезд, иностранная тема, большой проект, завершение цикла и выход на более широкий уровень",
-    22: "новый старт с нуля, эксперимент, свобода, нестандартная поездка, смена окружения или формата жизни",
-}
-
-_POSITION_LAYOUT: tuple[tuple[str, str, str, float, float, str], ...] = (
-    ("higher_self", "Высшая суть", "вдохновение, связь с высшим, внутренний ориентир", 460, 130, "month"),
-    (
-        "female_talent",
-        "Таланты женского рода",
-        "поддержка, принятие, способы создавать отношения и среду",
-        693,
-        227,
-        "derived",
-    ),
-    ("soul_task", "Задача души", "социальная задача, зрелый выбор и направление усилий", 790, 460, "year"),
-    ("money_channel", "Денежный канал", "вход в материальный результат, обмен и ценность", 693, 693, "derived"),
-    (
-        "comfort",
-        "Характер, зона комфорта и земная опора",
-        "личная сила, привычный стиль восстановления и опоры",
-        460,
-        790,
-        "derived",
-    ),
-    ("karmic_tail", "Кармический хвост", "главный урок, повторяющийся сценарий и слабая зона", 227, 693, "derived"),
-    ("portrait", "Портрет и ресурс", "визитная карточка, как считывают люди и мир", 130, 460, "day"),
-    ("male_talent", "Таланты мужского рода", "воля, действие, стратегия и родовая линия отца", 227, 227, "derived"),
-    ("center", "Центр личности", "главная сборка матрицы и зона личной силы", 460, 460, "derived"),
+_POSITION_LAYOUT: tuple[tuple[str, str, str, float, float], ...] = (
+    ("higher_self", "Высшая суть", "личные ценности и вдохновение", 460, 130),
+    ("female_talent", "Женская линия", "семейный опыт по линии матери", 693, 227),
+    ("soul_task", "Задача души", "выбор своего дела и роли", 790, 460),
+    ("money_channel", "Денежный канал", "работа и ценность вашего вклада", 693, 693),
+    ("comfort", "Зона комфорта", "привычки и восстановление сил", 460, 790),
+    ("karmic_tail", "Кармический хвост", "повторяющиеся ситуации", 227, 693),
+    ("portrait", "Портрет", "первое впечатление", 130, 460),
+    ("male_talent", "Мужская линия", "семейный опыт по линии отца", 227, 227),
+    ("center", "Центр личности", "главная тема матрицы", 460, 460),
 )
 
-_PERIOD_KEYS: tuple[tuple[int, int, str, str], ...] = (
-    (0, 9, "portrait", "ранняя среда, тело, первичный способ контакта с миром"),
-    (10, 19, "male_talent", "подростковая воля, отношения с авторитетами, запуск самостоятельности"),
-    (20, 29, "higher_self", "поиск смысла, вдохновения, учебы и внутреннего направления"),
-    (30, 39, "female_talent", "отношения, среда, поддержка, раскрытие мягких навыков"),
-    (40, 49, "soul_task", "социальная задача, зрелые решения и видимый вектор"),
-    (50, 59, "money_channel", "материальная реализация, обмен, финансы и прикладная ценность"),
-    (60, 69, "comfort", "переоценка характера, ритма, здоровья и личной опоры"),
-    (70, 79, "karmic_tail", "сбор опыта, отпускание повторов и передача мудрости"),
+_RAYS = (
+    ("axis_top", "Верх", "higher_self", 0, -1),
+    ("axis_right", "Справа", "soul_task", 1, 0),
+    ("axis_bottom", "Низ", "comfort", 0, 1),
+    ("axis_left", "Слева", "portrait", -1, 0),
 )
-
-_PERIOD_STAGE_CONTEXT: dict[int, str] = {
-    0: "дом, семью, телесную безопасность и первые способы просить поддержку",
-    10: "отделение от детской роли, авторитеты, дружбу, учебу и первые самостоятельные решения",
-    20: "маршрут взрослой жизни: учебу, работу, переезды, отношения и поиск собственного направления",
-    30: "близость, дом, выбранную среду, поддержку и умение строить зрелые связи",
-    40: "социальную роль, ответственность, признание и видимый вектор усилий",
-    50: "деньги, обмен, профессиональную ценность и практическую отдачу от накопленного опыта",
-    60: "ритм, восстановление, личные опоры и более честное отношение к своим силам",
-    70: "итоги, передачу опыта, отпускание старых повторов и спокойную сборку прожитого",
+_RAY_POINTS = {
+    f"{prefix}_{node}": (460 + dx * radius, 460 + dy * radius)
+    for prefix, _, _, dx, dy in _RAYS
+    for node, radius in (("outer", 250), ("mid", 180), ("inner", 110))
 }
+
+
+_RAY_SCENES = {
+    "axis_top_outer": "Вы услышали чей-то рассказ и подумали «вот бы мне так». У кого вам хотелось бы научиться {strength}?",
+    "axis_top_mid": "Два интересных занятия совпали по времени. В каком из них вам удастся {strength}?",
+    "axis_top_inner": "Вспомните решение, которым до сих пор гордитесь. Помогло ли вам тогда умение {strength}?",
+    "axis_right_outer": "В компанию пришёл новичок. На каком примере вы показали бы ему, как {strength}?",
+    "axis_right_mid": "Общее дело застопорилось. Что бы вы предложили, если бы друзья рассчитывали на ваше умение {strength}?",
+    "axis_right_inner": "Допустим, завтра у вас на час меньше работы. Хотелось бы всё равно потратить этот час на то, чтобы {strength}?",
+    "axis_bottom_outer": "Тяжёлая неделя позади, вы освободили себе вечер. Хочется ли вам и дома {strength}?",
+    "axis_bottom_mid": "Вспомните субботу, после которой действительно прибавилось сил. Было ли у вас время {strength}?",
+    "axis_bottom_inner": "Пора сделать паузу, а вы всё ещё пытаетесь {strength}. По какому признаку вы поймёте, что на сегодня хватит?",
+    "axis_left_outer": "С вами знакомят нового человека. Как скоро он догадается, что вы умеете {strength}?",
+    "axis_left_mid": "Спросите друга, что ему запомнилось при знакомстве. Вспомнит ли он ваше умение {strength}?",
+    "axis_left_inner": "Рядом с близкими порой ведёшь себя совсем иначе. С кем вам легче всего {strength}?",
+}
+
+
+def _position_sources() -> dict[str, tuple[str, ...]]:
+    sources: dict[str, tuple[str, ...]] = {
+        "comfort": ("portrait", "higher_self", "soul_task"),
+        "center": ("portrait", "higher_self", "soul_task", "comfort"),
+        "male_talent": ("portrait", "higher_self"),
+        "female_talent": ("higher_self", "soul_task"),
+        "money_channel": ("soul_task", "comfort"),
+        "karmic_tail": ("portrait", "comfort"),
+    }
+    for prefix, _, outer, _, _ in _RAYS:
+        middle = f"{prefix}_mid"
+        sources[middle] = (outer, "center")
+        sources[f"{prefix}_outer"] = (outer, middle)
+        sources[f"{prefix}_inner"] = ("center", middle)
+    return sources
+
+
+_POSITION_SOURCES = _position_sources()
+
+_PERIOD_KEYS = (
+    (0, "portrait", "дом и первые привязанности", "Что помогало вам чувствовать себя в безопасности в детстве?"),
+    (
+        10,
+        "male_talent",
+        "первые самостоятельные решения",
+        "Когда вы впервые отстояли собственное решение перед взрослыми?",
+    ),
+    (
+        20,
+        "higher_self",
+        "учёба и выбор направления",
+        "Какое занятие вам хотелось бы попробовать даже без гарантии успеха?",
+    ),
+    (30, "female_talent", "близость и взаимная поддержка", "Что для вас значит равный вклад в отношения?"),
+    (
+        40,
+        "soul_task",
+        "роль в общем деле",
+        "Какую часть ответственности вы выбираете сами, а какую принимаете по привычке?",
+    ),
+    (50, "money_channel", "опыт и его ценность", "В каком деле другие люди чаще всего обращаются к вам за помощью?"),
+    (60, "comfort", "свой ритм и отдых", "Каким занятиям вам хочется уделять больше времени?"),
+    (70, "karmic_tail", "передача опыта", "Какую историю вы хотели бы сохранить для близких?"),
+)
 
 
 def calculate_destiny_matrix(birth_date: str) -> DestinyMatrixData:
     parsed = _parse_birth_date(birth_date)
-    portrait = _reduce_arcana(parsed.day)
-    higher_self = _reduce_arcana(parsed.month)
-    soul_task = _reduce_arcana(sum(int(char) for char in str(parsed.year)))
-    comfort = _reduce_arcana(portrait + higher_self + soul_task)
     values = {
-        "portrait": portrait,
-        "higher_self": higher_self,
-        "soul_task": soul_task,
-        "comfort": comfort,
-        "center": _reduce_arcana(portrait + higher_self + soul_task + comfort),
-        "male_talent": _reduce_arcana(portrait + higher_self),
-        "female_talent": _reduce_arcana(higher_self + soul_task),
-        "money_channel": _reduce_arcana(soul_task + comfort),
-        "karmic_tail": _reduce_arcana(portrait + comfort),
+        "portrait": _reduce_arcana(parsed.day),
+        "higher_self": _reduce_arcana(parsed.month),
+        "soul_task": _reduce_arcana(sum(int(char) for char in str(parsed.year))),
     }
-    primary_positions = [
-        _build_position(key, label, theme, values[key], x, y) for key, label, theme, x, y, _source in _POSITION_LAYOUT
-    ]
-    positions = [*primary_positions, *_build_intermediate_positions(values)]
-    by_key = {position.key: position for position in primary_positions}
+    for key, sources in _POSITION_SOURCES.items():
+        values[key] = _reduce_arcana(sum(values[source] for source in sources))
+    positions = [_build_position(key, label, theme, values[key], x, y) for key, label, theme, x, y in _POSITION_LAYOUT]
+    by_key = {position.key: position for position in positions}
+    for prefix, label, _, _, _ in _RAYS:
+        for node, name in (("outer", "у края"), ("mid", "середина"), ("inner", "у центра")):
+            key = f"{prefix}_{node}"
+            number = values[key]
+            positions.append(
+                _build_position(
+                    key, f"{label} · {name}", ARCANA[number].theme, number, *_RAY_POINTS[key], kind="intermediate"
+                )
+            )
     return DestinyMatrixData(
         birth_date=parsed.isoformat(),
         positions=positions,
@@ -217,109 +129,123 @@ def calculate_destiny_matrix(birth_date: str) -> DestinyMatrixData:
     )
 
 
+def matrix_calculations(matrix: DestinyMatrixData) -> dict[str, str]:
+    if matrix.system != "destiny-matrix-22":
+        return {}
+    values = {p.key: p.arcana for p in matrix.positions}
+    basics = {
+        "portrait": "Основа — день рождения",
+        "higher_self": "Основа — месяц рождения",
+        "soul_task": "Основа — сумма цифр года",
+    }
+    steps = {key: label for key, label in basics.items() if key in values}
+    for key, sources in _POSITION_SOURCES.items():
+        if key not in values or not all(source in values for source in sources):
+            continue
+        terms = [values[source] for source in sources]
+        total = sum(terms)
+        if _reduce_arcana(total) != values[key]:
+            continue
+        formula = " + ".join(map(str, terms)) + f" = {total}"
+        while total > 22:
+            digits = str(total)
+            total = sum(map(int, digits))
+            formula += " → " + " + ".join(digits) + f" = {total}"
+        steps[key] = formula
+    return steps
+
+
 def render_destiny_matrix_svg(matrix: DestinyMatrixData) -> str:
     by_key = {position.key: position for position in matrix.positions}
     parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 940" role="img" '
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 920" role="img" '
         'aria-labelledby="matrix-title matrix-desc">',
         '<title id="matrix-title">Матрица судьбы</title>',
-        '<desc id="matrix-desc">Матрица судьбы по 22 арканам: центр, родовые линии, денежный канал, '
-        "линия отношений и возрастные периоды.</desc>",
-        "<defs>"
-        '<radialGradient id="matrix-bg" cx="50%" cy="42%" r="72%">'
-        '<stop offset="0%" stop-color="#fffef7"/><stop offset="58%" stop-color="#eef7f5"/>'
-        '<stop offset="100%" stop-color="#e6eee9"/></radialGradient>'
-        '<filter id="matrix-shadow" x="-30%" y="-30%" width="160%" height="160%">'
-        '<feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#20352f" flood-opacity=".18"/>'
-        "</filter>"
-        "</defs>",
-        '<rect width="920" height="940" rx="28" fill="url(#matrix-bg)"/>',
-        '<circle cx="460" cy="460" r="360" fill="#fffefa" stroke="#1f332c" stroke-width="3"/>',
-        '<circle cx="460" cy="460" r="292" fill="none" stroke="#93a19a" stroke-width="1.4" stroke-dasharray="5 9"/>',
-        '<polygon points="460,130 693,227 790,460 693,693 460,790 227,693 130,460 227,227" '
-        'fill="none" stroke="#1f332c" stroke-width="2"/>',
+        '<desc id="matrix-desc">В центре основной аркан, на лучах — дополнительные числа. '
+        "По краю отмечен возраст. Диагонали — мужской род, женский род и линия отношений. "
+        "По нижним рёбрам проходят денежный канал и кармический хвост.</desc>",
+        '<defs><radialGradient id="matrix-bg">'
+        '<stop offset="0%" stop-color="var(--matrix-glow, #f7fdff)"/>'
+        '<stop offset="100%" stop-color="var(--matrix-glow-edge, #d6f2fa)"/></radialGradient></defs>',
+        '<circle cx="460" cy="460" r="380" fill="url(#matrix-bg)" stroke="var(--matrix-line-soft, #9bcddb)" stroke-width="2"/>',
+        '<circle cx="460" cy="460" r="330" fill="var(--matrix-surface, #ffffff)" stroke="var(--matrix-line, #517f96)" stroke-width="2"/>',
+        '<g fill="none" stroke="var(--matrix-line-soft, #9bcddb)" stroke-width="2">'
+        '<polygon points="460,130 790,460 460,790 130,460"/>'
+        '<rect x="227" y="227" width="466" height="466"/>'
+        '<polygon points="460,130 693,227 790,460 693,693 460,790 227,693 130,460 227,227"/>'
+        '<circle cx="460" cy="460" r="180" stroke-dasharray="3 9"/></g>',
     ]
     parts.extend(_age_ticks())
-    parts.extend(
-        [
-            _svg_line(by_key["portrait"], by_key["soul_task"], "#1f332c", 2.2, ".72"),
-            _svg_line(by_key["higher_self"], by_key["comfort"], "#1f332c", 2.2, ".72"),
-        ]
-    )
-    lines_by_key = {line.key: line for line in matrix.lines or _build_lines(by_key)}
-    for key, color, width, opacity in (
-        ("male_line", "#2f69c9", 2.2, ".65"),
-        ("female_line", "#d94d6a", 2.2, ".65"),
-        ("love_line", "#d94d6a", 2.6, ".64"),
-        ("money_line", "#0f8a55", 2.6, ".70"),
-        ("karmic_tail", "#7c3aed", 2.2, ".65"),
-    ):
-        if line := lines_by_key.get(key):
-            parts.append(_matrix_line(line, by_key, color, width, opacity))
-    parts.extend(
-        [
-            _line_label(314, 316, "мужской род", "#2f69c9"),
-            _line_label(606, 316, "женский род", "#d94d6a"),
-            _line_label(580, 590, "денежный канал", "#0f8a55"),
-            _line_label(335, 585, "линия отношений", "#c02662"),
-            _line_label(356, 736, "кармический хвост", "#7c3aed"),
-            '<text x="548" y="634" text-anchor="middle" font-family="Aptos, Segoe UI, sans-serif" '
-            'font-size="27" fill="#0f8a55">$</text>',
-            '<text x="386" y="584" text-anchor="middle" font-family="Aptos, Segoe UI, sans-serif" '
-            'font-size="26" fill="#c02662">♡</text>',
-        ]
-    )
-    for position in matrix.positions:
-        parts.append(_matrix_node(position))
-    parts.extend(
-        [
-            _callout(460, 34, ["высшая суть", "вдохновение"], "#5b3fb0", "middle"),
-            _callout(154, 126, ["таланты", "мужского рода"], "#2f69c9", "middle"),
-            _callout(766, 126, ["таланты", "женского рода"], "#d94d6a", "middle"),
-            _callout(858, 388, ["задача", "души"], "#9f331f", "middle"),
-            _callout(812, 814, ["вход в", "денежный канал"], "#0f8a55", "middle"),
-            _callout(460, 908, ["характер", "зона комфорта"], "#c05621", "middle"),
-            _callout(108, 814, ["главный урок", "кармический хвост"], "#7c3aed", "middle"),
-            _callout(62, 388, ["портрет", "личный ресурс"], "#0f766e", "middle"),
-        ]
-    )
+    for start, end in (("portrait", "soul_task"), ("higher_self", "comfort")):
+        if start in by_key and end in by_key:
+            parts.append(_svg_line(by_key[start], by_key[end], "var(--matrix-line, #517f96)", 2.2, ".75"))
+    lines = matrix.lines
+    if not lines and all(spec[0] in by_key for spec in _POSITION_LAYOUT):
+        lines = _build_lines(by_key)
+    for line in lines:
+        if all(key in by_key for key in line.position_keys):
+            parts.append(_matrix_line(line, by_key))
+    parts.extend(_matrix_node(position) for position in matrix.positions)
     parts.append("</svg>")
-    svg = "".join(parts)
-    palette = {
-        "#fffef7": ("glow", "#f7fdff"),
-        "#eef7f5": ("glow-middle", "#e4f6fc"),
-        "#e6eee9": ("glow-edge", "#d6f2fa"),
-        "#fffefa": ("surface", "#ffffff"),
-        "#1f332c": ("line", "#517f96"),
-        "#93a19a": ("line-soft", "#9bcddb"),
-        "#111827": ("ink", "#1d4156"),
-        "#16251f": ("ink", "#1d4156"),
-        "#f8d84e": ("center", "#87def1"),
-        "#8d5bd6": ("node", "#e0edff"),
-        "#d94d45": ("node", "#e0edff"),
-        "#ef7047": ("node", "#e0edff"),
-        "#7c55ca": ("node", "#e0edff"),
-        "#f3a64d": ("node", "#e0edff"),
-        "#f6f0e8": ("surface", "#ffffff"),
-        "#eff6ff": ("surface", "#ffffff"),
-        "#fff1f2": ("surface", "#ffffff"),
-        "#a8dc62": ("node", "#e0edff"),
-        "#5f7ff0": ("node", "#e0edff"),
-        "#e9f7ff": ("surface", "#ffffff"),
-        "#20352f": ("shadow", "#517f96"),
-        "#2f69c9": ("blue", "#346fa9"),
-        "#d94d6a": ("pink", "#ad4565"),
-        "#c02662": ("pink", "#ad4565"),
-        "#0f8a55": ("green", "#20764f"),
-        "#7c3aed": ("violet", "#7662b0"),
-        "#5b3fb0": ("violet", "#7662b0"),
-        "#9f331f": ("warm", "#925b32"),
-        "#c05621": ("warm", "#925b32"),
-        "#0f766e": ("teal", "#147d7d"),
-    }
-    for color, (token, fallback) in palette.items():
-        svg = svg.replace(f'="{color}"', f'="var(--matrix-{token}, {fallback})"')
-    return svg
+    return "".join(parts)
+
+
+def matrix_point_reading(position: DestinyMatrixPosition) -> str:
+    meaning = ARCANA.get(position.arcana)
+    if not meaning or meaning.label != position.arcana_label:
+        return position.interpretation
+    if position.key == "money_channel":
+        return meaning.work
+    if position.key == "karmic_tail":
+        return meaning.relationship
+    if position.key == "portrait":
+        return f"При знакомстве в вас могут заметить умение {meaning.strength}. За какой совет к вам возвращаются?"
+    if position.key == "higher_self":
+        return f"Что вас вдохновляет в других? Для этого аркана важна способность {meaning.strength}. У кого вы хотели бы этому научиться?"
+    if position.key == "soul_task":
+        return f"Где вы находите применение своему умению {meaning.strength}? Вспомните дело, за которое вы берётесь по своей воле."
+    if position.key == "comfort":
+        return f"Когда день идёт наперекосяк, вам может помочь умение {meaning.strength}. {meaning.practice}"
+    if position.key in {"male_talent", "female_talent"}:
+        return f"Кто из ваших близких умел {meaning.strength}? Вспомните случай, когда вы вдруг поступили в точности так же."
+    if position.kind == "intermediate":
+        scene = _RAY_SCENES.get(position.key)
+        return scene.format(strength=meaning.strength) if scene else meaning.practice
+    return meaning.scene
+
+
+def matrix_line_reading(line: DestinyMatrixLine, positions: dict[str, DestinyMatrixPosition]) -> tuple[str, str]:
+    if len(line.position_keys) != 3 or not all(key in positions for key in line.position_keys):
+        return "", ""
+    first, middle, last = (positions[key] for key in line.position_keys)
+    anchor = last if line.key == "love_line" else middle
+    meaning = ARCANA.get(anchor.arcana)
+    if not meaning or meaning.label != anchor.arcana_label:
+        return "", ""
+    if line.key == "love_line":
+        return meaning.love_tip, meaning.relationship
+    if line.key == "money_line":
+        return meaning.work_tip, meaning.work
+    if line.key == "male_line":
+        return (
+            "Что из семейного опыта пригодилось в работе",
+            f"Бывает, коллеги благодарят вас за то, что в семье считалось само собой разумеющимся. "
+            f"Кто из родных показал вам, как {first.interpretation}?",
+        )
+    if line.key == "female_line":
+        return (
+            "Какую семейную привычку вы сохранили",
+            f"Вы слышите собственную интонацию и вдруг узнаёте чей-то голос из детства. "
+            f"Кто из близких умел {first.interpretation}? Что из этого вы делаете теперь по-своему?",
+        )
+    if line.key == "karmic_tail":
+        return (
+            "Момент, когда можно ответить иначе",
+            f"В середине разговора вы вдруг понимаете, что уже знаете его финал. "
+            f"Вот что может повторяться в таких случаях. {meaning.risk} "
+            "Какую фразу вы хотели бы попробовать вместо привычной?",
+        )
+    return "", ""
 
 
 def build_destiny_matrix_sections(matrix: DestinyMatrixData) -> list[ReportSection]:
@@ -333,79 +259,83 @@ def build_destiny_matrix_sections(matrix: DestinyMatrixData) -> list[ReportSecti
     female = by_key["female_talent"]
     money = by_key["money_channel"]
     karmic = by_key["karmic_tail"]
+    story = ARCANA[center.arcana]
+    if comfort.arcana == soul_task.arcana:
+        work_skills = (
+            f"На обоих концах линии одно и то же число — **{_arcana(comfort)}**. "
+            f"Вам может казаться, что все умеют {comfort.interpretation}. "
+            "Как раз такую часть своей работы легко не заметить."
+        )
+    else:
+        work_skills = (
+            "Вот за что к вам могут обращаться снова.\n\n"
+            f"**{_arcana(comfort)}** — за умение {comfort.interpretation}.\n\n"
+            f"**{_arcana(soul_task)}** — за умение {soul_task.interpretation}."
+        )
+    if center.arcana == portrait.arcana:
+        impression = (
+            "Внешний портрет — **"
+            + _arcana(portrait)
+            + "**. Одно и то же число повторяется в центре и слева. Как думаете, легко ли при первом знакомстве догадаться, что для вас действительно важно?"
+        )
+    else:
+        impression = f"Внешний портрет — **{_arcana(portrait)}**. При знакомстве люди могут раньше всего заметить, как вы умеете {portrait.interpretation}. А что они обычно узнают о вас только со временем?"
     return [
         ReportSection(
             id="section-destiny-matrix",
-            title="Матрица судьбы: личный код",
+            title="Что в вас замечают сразу",
             body_markdown=(
-                f"Ваша центральная энергия — **{_arcana(center)}**. В вашем случае ядро матрицы лучше всего "
-                f"читается через способность {center.interpretation}. Главная настройка роста — {center.shadow}.\n\n"
-                f"Внешний портрет — **{_arcana(portrait)}**: люди быстрее всего считывают в вас способность "
-                f"{portrait.interpretation}. Высшая суть — **{_arcana(higher_self)}** добавляет внутренний ориентир: "
-                f"{higher_self.interpretation}. Задача души — **{_arcana(soul_task)}** переводит это в действие: "
-                f"{soul_task.interpretation}.\n\n"
-                "Например, этот блок заметен в момент выбора: вы можете повторить привычную защиту, а можете собрать "
-                "центр и действовать взрослее, чем раньше. Тень центра включается, когда сильное качество становится "
-                "единственным способом реагировать."
+                f"{story.scene}\n\n"
+                f"Ваша центральная энергия — **{_arcana(center)}**. Как в вашем случае проявляется эта тема — {story.theme}?\n\n"
+                f"{impression}"
             ),
-            chart_refs=["destiny:center", "destiny:portrait", "destiny:higher_self", "destiny:soul_task"],
+            chart_refs=["destiny:center", "destiny:portrait"],
         ),
         ReportSection(
             id="section-destiny-comfort",
-            title="Характер, зона комфорта и земная опора",
+            title="К чему вы возвращаетесь за передышкой",
             body_markdown=(
-                f"Зона комфорта — **{_arcana(comfort)}** показывает, где легче восстанавливаться и возвращать себе опору: "
-                f"{comfort.interpretation}. Это не про пассивный отдых, а про способ снова стать собраннее.\n\n"
-                f"Например, когда день разваливается, эта энергия показывает, что помогает вернуться в рабочий ритм: "
-                f"порядок, разговор, движение, тишина, творчество или честное завершение лишнего. Теневая сторона — "
-                f"{comfort.shadow}; тогда комфорт превращается не в ресурс, а в привычную клетку."
+                "Вечер наконец свободен. На что первым делом потянуло — что-то закончить, кому-то позвонить, остаться в тишине?\n\n"
+                f"Зона комфорта — **{_arcana(comfort)}**. Привычный ход здесь — {comfort.interpretation}. "
+                f"У него есть и обратная сторона. {comfort.shadow}\n\n"
+                f"{ARCANA[comfort.arcana].practice}"
             ),
-            chart_refs=["destiny:comfort", "destiny:center"],
+            chart_refs=["destiny:comfort"],
         ),
         ReportSection(
             id="section-destiny-relationships",
-            title="Линия отношений и близости",
+            title="Как вы договариваетесь о близости",
             body_markdown=(
-                f"Линия отношений соединяет **{_arcana(karmic)}**, **{_arcana(center)}** и **{_arcana(female)}**. "
-                f"В вашем случае близость раскрывается через честное признание повторяющегося урока "
-                f"(**{karmic.arcana_label}**) и зрелую позицию центра (**{center.arcana_label}**). "
-                f"Таланты женского рода добавляют качество **{female.arcana_label}**: {female.interpretation}.\n\n"
-                f"Практически это значит: отношения становятся сильнее, когда в фокусе задача — {center.shadow}, "
-                "и меньше включается автоматическая защита или молчаливое ожидание. Например, вместо проверки "
-                "партнера холодом проще прямо назвать, что именно задело и какой реакции хочется."
+                f"{ARCANA[female.arcana].relationship}\n\n"
+                f"Это один из сюжетов линии отношений. На её конце — **{_arcana(female)}**, в начале — **{_arcana(karmic)}**. "
+                f"Вот где можно оступиться. {karmic.shadow}\n\n"
+                f"В центре — **{_arcana(center)}**. Что изменится, если в этот момент попробовать {center.interpretation}?"
             ),
             chart_refs=["destiny:karmic_tail", "destiny:center", "destiny:female_talent"],
         ),
         ReportSection(
             id="section-destiny-money",
-            title="Денежный канал и реализация",
+            title="За что на самом деле ценят вашу работу",
             body_markdown=(
-                f"Ваш денежный канал — **{_arcana(money)}**. В вашем случае материальный результат легче приходит, "
-                f"когда ценность создается через способность {money.interpretation}. "
-                f"Связка с задачей души **{_arcana(soul_task)}** показывает, что деньги лучше держатся там, "
-                f"где есть структура, понятная ответственность и видимый результат.\n\n"
-                f"Слабая точка денежной линии — {money.shadow}. Если держать этот фокус, канал становится не абстрактной "
-                "темой про удачу, а конкретным способом выбирать проекты, партнерства и формат работы. Например, "
-                "если проект обещает быстрый выигрыш, но требует нарушить свои правила, матрица скорее просит не "
-                "героизма, а ясной проверки условий."
+                f"{ARCANA[money.arcana].work}\n\n"
+                f"В матрице это ваш денежный канал — **{_arcana(money)}**. "
+                f"{work_skills}\n\n"
+                "Вспомните, за что вас недавно поблагодарили. Что именно с вашей помощью стало проще?"
             ),
             chart_refs=["destiny:money_channel", "destiny:soul_task", "destiny:comfort"],
         ),
         ReportSection(
             id="section-destiny-lineage",
-            title="Родовые линии и кармический хвост",
+            title="Какие семейные привычки остались с вами",
             body_markdown=(
+                "Поймали себя на том, что говорите в точности как кто-то из родных? Даже интонация та же. "
+                "С таких мелочей удобно читать две диагонали матрицы.\n\n"
                 f"Мужская линия соединяет **{_arcana(male)}**, **{_arcana(center)}** и **{_arcana(money)}**. "
-                f"Таланты мужского рода показывают, как включаются воля, действие и отношение к авторитетам; "
-                f"в вашем случае их ресурс — {male.interpretation}. Через центр этот ресурс связан с материальной "
-                f"реализацией. Женская линия соединяет **{_arcana(female)}**, **{_arcana(center)}** и "
-                f"**{_arcana(karmic)}**. Таланты женского рода связаны с поддержкой, принятием и умением создавать "
-                f"среду; их ресурс — {female.interpretation}. Через центр эта линия связана с повторяющимся уроком "
-                f"матрицы.\n\n"
-                f"Кармический хвост — **{_arcana(karmic)}**. Это повторяющийся урок матрицы: {karmic.theme}. "
-                f"В вашем случае он просит {karmic.shadow}. Когда этот сценарий замечен, он становится источником "
-                "зрелости, а не фоновым повтором. Тень родовой темы часто проявляется не драматично, а бытово: "
-                "например, как привычка спорить с авторитетом даже там, где выгоднее спокойно договориться."
+                f"Кто из близких показывал, как {male.interpretation}? Применяете ли вы это в работе?\n\n"
+                f"Женская линия соединяет **{_arcana(female)}**, **{_arcana(center)}** и **{_arcana(karmic)}**. "
+                f"У кого получалось {female.interpretation}? В какой ситуации вам сегодня хочется поступить по-своему?\n\n"
+                f"**Кармический хвост — {_arcana(karmic)}.** Так здесь называют повторяющийся сюжет. "
+                "Вы сами решаете, какие из семейных привычек стоит сохранить."
             ),
             chart_refs=[
                 "destiny:male_talent",
@@ -417,61 +347,53 @@ def build_destiny_matrix_sections(matrix: DestinyMatrixData) -> list[ReportSecti
         ),
         ReportSection(
             id="section-destiny-self-search",
-            title="Поиск себя: способности, навыки и внутренний союз",
+            title="Что даётся вам легче, чем кажется",
             body_markdown=(
-                f"Поиск себя в этой матрице собирается через портрет **{_arcana(portrait)}**, таланты мужского рода "
-                f"**{_arcana(male)}**, таланты женского рода **{_arcana(female)}** и центр **{_arcana(center)}**. "
-                "Это блок про соединение действия и принятия: где вы умеете проявляться, чему учитесь и как собираете "
-                "внутренний союз вместо постоянного спора с собой.\n\n"
-                f"Например, у вас может быть сильный навык {portrait.interpretation}, но его легко обесценить, если "
-                f"ждать более красивого момента. Тень поиска себя — бесконечно готовиться к жизни, вместо того "
-                f"чтобы проверять способности в реальных делах."
+                "Поиск себя можно начать с переписки. Найдите несколько сообщений, в которых вас о чём-то просили. "
+                "Например, «помоги выбрать», «объясни ещё раз», «побудь со мной». Какая просьба повторяется?\n\n"
+                f"У портрета, **{_arcana(portrait)}**, своя подсказка — {portrait.interpretation}. "
+                f"Центр, **{_arcana(center)}**, предлагает другую проверку. {story.practice}\n\n"
+                "Что вам самому понравилось в этой роли? Лёгкость и удовольствие не всегда совпадают."
             ),
-            chart_refs=["destiny:portrait", "destiny:male_talent", "destiny:female_talent", "destiny:center"],
+            chart_refs=["destiny:portrait", "destiny:center"],
         ),
         ReportSection(
             id="section-destiny-socialization",
-            title="Социализация: признание, роли и результат",
+            title="Какую роль вы берёте в компании",
             body_markdown=(
-                f"Социализация показывает, как личная энергия выходит в систему: работу, сообщество, семью, команду. "
-                f"Задача души **{_arcana(soul_task)}** задает видимый вектор, а денежный канал **{_arcana(money)}** "
-                "показывает, за что миру проще возвращать вам ресурс.\n\n"
-                f"В вашем случае важна не только яркость, но и форма: когда результат понятен другим, признание "
-                f"приходит устойчивее. Например, талант может быть очевиден близким, но социальный результат появляется "
-                f"только после упаковки: договоренности, срока, цены, роли, публичного примера работы."
+                "Вы с друзьями собираетесь за город. Кто-то ищет место, кто-то примиряет любителей палаток с любителями гостиниц, кто-то напоминает про дождь. Чем занимаетесь вы?\n\n"
+                f"**Социализация** в матрице — вопрос о вашем месте в общем деле. Справа стоит **{_arcana(soul_task)}**. "
+                f"Подсказка этой точки — {soul_task.interpretation}. "
+                "Вам хочется делать это и дальше или было бы интересно однажды поменяться с кем-нибудь ролями?"
             ),
-            chart_refs=["destiny:soul_task", "destiny:money_channel", "destiny:center"],
+            chart_refs=["destiny:soul_task"],
         ),
         ReportSection(
             id="section-destiny-spiritual",
-            title="Духовная гармония и планетарная задача",
+            title="Чем вы дорожите, когда приходится выбирать",
             body_markdown=(
-                f"Духовная гармония здесь читается через связку высшей сути **{_arcana(higher_self)}**, центра "
-                f"**{_arcana(center)}** и задачи души **{_arcana(soul_task)}**. Это не отвлеченная возвышенность, "
-                "а вопрос: ради чего вы собираете силу, знания и опыт.\n\n"
-                f"Планетарная задача проявляется там, где личная история начинает приносить пользу шире личного круга. "
-                f"Например, пережитый кризис может стать не поводом закрыться, а языком, на котором вы позже объясните "
-                f"другим сложную тему. Тень духовного блока — говорить о смыслах, но избегать конкретного выбора."
+                "Духовная гармония звучит отвлечённо. А вот два приглашения на один вечер — вполне конкретный выбор. Куда вы пошли бы, если бы точно знали, что никто не обидится?\n\n"
+                f"Верхнее число **{_arcana(higher_self)}** напоминает об умении {higher_self.interpretation}. "
+                f"В центре — **{_arcana(center)}**, его тема — {story.theme}. "
+                "Какая из этих подсказок лучше объясняет ваш выбор?"
             ),
-            chart_refs=["destiny:higher_self", "destiny:center", "destiny:soul_task"],
+            chart_refs=["destiny:higher_self", "destiny:center"],
         ),
         ReportSection(
             id="section-destiny-energy",
-            title="Энергетический ритм и восстановление",
+            title="После каких дел остаются силы",
             body_markdown=(
-                f"Энергетический ритм матрицы показывает не медицинскую картину, а то, как вы расходуете внимание, "
-                f"волю и эмоциональный ресурс. Нижняя опора **{_arcana(comfort)}** отвечает за восстановление, "
-                f"центр **{_arcana(center)}** — за сборку, а денежный канал **{_arcana(money)}** — за обмен энергии "
-                "на результат.\n\n"
-                f"Например, если вы долго держите лицо и не признаете усталость, тень может проявиться резким отказом "
-                f"от всего сразу. Более зрелый вариант — заранее замечать, какой ритм сохраняет продуктивность без "
-                f"постоянного внутреннего долга."
+                "Бывает, что после восьми часов за любимым делом ещё охота гулять, а один короткий звонок выматывает на весь день. "
+                "Чтобы заметить свой энергетический ритм, сравните два таких вечера.\n\n"
+                f"**{_arcana(comfort)}** внизу схемы отвечает за привычный способ восстановиться, **{_arcana(money)}** на линии работы — за то, куда уходят силы. "
+                f"Если вы весь день старались {money.interpretation}, чего вам хочется теперь?\n\n"
+                "Пару дней записывайте, какое занятие хотелось продолжить и после какого вы с облегчением посмотрели на часы."
             ),
-            chart_refs=["destiny:comfort", "destiny:center", "destiny:money_channel"],
+            chart_refs=["destiny:comfort", "destiny:money_channel"],
         ),
         ReportSection(
             id="section-destiny-periods",
-            title="Возрастные периоды матрицы",
+            title="Восемь десятилетий в вопросах",
             body_markdown=_periods_markdown(matrix.life_periods),
             chart_refs=[f"destiny:age:{period.start_age}" for period in matrix.life_periods],
         ),
@@ -510,62 +432,14 @@ def _build_position(
         key=key,
         label=label,
         arcana=arcana,
-        arcana_label=_ARCANA_LABELS[arcana],
+        arcana_label=ARCANA[arcana].label,
         theme=theme,
-        interpretation=_ARCANA_STRENGTHS[arcana],
-        shadow=_ARCANA_GROWTH[arcana],
+        interpretation=ARCANA[arcana].strength,
+        shadow=ARCANA[arcana].risk,
         x=x,
         y=y,
         kind=kind,
     )
-
-
-def _build_intermediate_positions(values: dict[str, int]) -> list[DestinyMatrixPosition]:
-    center = values["center"]
-    axis_specs = (
-        ("axis_top", "Промежуточные значения верхнего луча", "higher_self", 460, 238, 460, 186, 460, 350),
-        ("axis_right", "Промежуточные значения правого луча", "soul_task", 682, 460, 734, 460, 570, 460),
-        ("axis_bottom", "Промежуточные значения нижнего луча", "comfort", 460, 682, 460, 734, 460, 570),
-        ("axis_left", "Промежуточные значения левого луча", "portrait", 238, 460, 186, 460, 350, 460),
-    )
-    positions: list[DestinyMatrixPosition] = []
-    for prefix, label, outer_key, mid_x, mid_y, outer_x, outer_y, inner_x, inner_y in axis_specs:
-        outer = values[outer_key]
-        mid = _reduce_arcana(outer + center)
-        outer_mid = _reduce_arcana(outer + mid)
-        inner = _reduce_arcana(center + mid)
-        positions.extend(
-            [
-                _build_position(
-                    f"{prefix}_outer",
-                    f"{label}: внешний узел",
-                    "дополнительный расчет между опорной точкой и центром",
-                    outer_mid,
-                    outer_x,
-                    outer_y,
-                    kind="intermediate",
-                ),
-                _build_position(
-                    f"{prefix}_mid",
-                    f"{label}: средний узел",
-                    "промежуточная сумма опорной точки и центра",
-                    mid,
-                    mid_x,
-                    mid_y,
-                    kind="intermediate",
-                ),
-                _build_position(
-                    f"{prefix}_inner",
-                    f"{label}: внутренний узел",
-                    "внутренний ресурс луча рядом с центром",
-                    inner,
-                    inner_x,
-                    inner_y,
-                    kind="intermediate",
-                ),
-            ]
-        )
-    return positions
 
 
 def _build_lines(by_key: dict[str, DestinyMatrixPosition]) -> list[DestinyMatrixLine]:
@@ -605,15 +479,15 @@ def _build_lines(by_key: dict[str, DestinyMatrixPosition]) -> list[DestinyMatrix
 
 def _build_life_periods(by_key: dict[str, DestinyMatrixPosition]) -> list[DestinyMatrixLifePeriod]:
     periods: list[DestinyMatrixLifePeriod] = []
-    for start_age, end_age, position_key, focus in _PERIOD_KEYS:
+    for start_age, position_key, focus, _ in _PERIOD_KEYS:
         position = by_key[position_key]
         periods.append(
             DestinyMatrixLifePeriod(
                 start_age=start_age,
-                end_age=end_age,
+                end_age=start_age + 9,
                 arcana=position.arcana,
                 arcana_label=position.arcana_label,
-                theme=position.theme,
+                theme=ARCANA[position.arcana].theme,
                 focus=focus,
             )
         )
@@ -629,31 +503,22 @@ def _line_summary(first_key: str, second_key: str, third_key: str, by_key: dict[
 
 def _age_ticks() -> list[str]:
     parts: list[str] = []
-    for age in range(0, 80, 5):
-        angle = math.radians(180 - age / 80 * 360)
-        inner_x = 460 + math.cos(angle) * 354
-        inner_y = 460 + math.sin(angle) * 354
-        outer_x = 460 + math.cos(angle) * 366
-        outer_y = 460 + math.sin(angle) * 366
+    for age in range(80):
+        angle = math.radians(180 + age / 80 * 360)
+        dx, dy = math.cos(angle), math.sin(angle)
+        tick = 15 if age % 5 == 0 else 7
         parts.append(
-            f'<line x1="{inner_x:.1f}" y1="{inner_y:.1f}" x2="{outer_x:.1f}" y2="{outer_y:.1f}" '
-            'stroke="#1f332c" stroke-width="2" stroke-linecap="round"/>'
+            f'<line x1="{460 + dx * 380:.1f}" y1="{460 + dy * 380:.1f}" '
+            f'x2="{460 + dx * (380 + tick):.1f}" y2="{460 + dy * (380 + tick):.1f}" '
+            'stroke="var(--matrix-line, #517f96)" stroke-width="2"/>'
         )
-    age_labels = (
-        (0, 52, 468),
-        (10, 178, 170),
-        (20, 460, 82),
-        (30, 742, 170),
-        (40, 876, 468),
-        (50, 742, 766),
-        (60, 460, 854),
-        (70, 178, 766),
-    )
-    for age, x, y in age_labels:
-        parts.append(
-            f'<text x="{x}" y="{y}" text-anchor="middle" font-family="Aptos, Segoe UI, sans-serif" '
-            f'font-size="20" font-weight="800" fill="#111827">{age} лет</text>'
-        )
+        if age % 10 == 0:
+            parts.append(
+                f'<a href="#period-{age}" aria-label="{age}–{age + 9} лет">'
+                f'<text x="{460 + dx * 411:.1f}" y="{460 + dy * 422:.1f}" '
+                'text-anchor="middle" dominant-baseline="central" font-family="Segoe UI, sans-serif" '
+                f'font-size="26" font-weight="600" fill="var(--matrix-ink, #1d4156)">{age} лет</text></a>'
+            )
     return parts
 
 
@@ -666,154 +531,80 @@ def _svg_line(
     )
 
 
-def _matrix_line(
-    line: DestinyMatrixLine,
-    by_key: dict[str, DestinyMatrixPosition],
-    color: str,
-    width: float,
-    opacity: str,
-) -> str:
-    segments = [
-        _svg_line(by_key[first], by_key[second], color, width, opacity)
-        for first, second in pairwise(line.position_keys)
-    ]
-    return (
-        f'<g data-line="{html.escape(line.key, quote=True)}">'
-        f"<title>{html.escape(f'{line.label}: {line.summary}')}</title>"
-        f"{''.join(segments)}</g>"
+def _matrix_line(line: DestinyMatrixLine, by_key: dict[str, DestinyMatrixPosition]) -> str:
+    colors = {
+        "male_line": "var(--matrix-blue, #346fa9)",
+        "female_line": "var(--matrix-pink, #ad4565)",
+        "love_line": "var(--matrix-pink, #ad4565)",
+        "money_line": "var(--matrix-green, #20764f)",
+        "karmic_tail": "var(--matrix-violet, #7662b0)",
+    }
+    color = colors.get(line.key, "var(--matrix-line, #517f96)")
+    segments = "".join(
+        _svg_line(by_key[first], by_key[second], color, 4.0, ".8") for first, second in pairwise(line.position_keys)
     )
-
-
-def _line_label(x: float, y: float, label: str, color: str) -> str:
+    keys = html.escape(" ".join(line.position_keys), quote=True)
     return (
-        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" font-family="Aptos, Segoe UI, sans-serif" '
-        f'font-size="15" font-weight="800" fill="{color}">{html.escape(label)}</text>'
+        f'<g data-line="{html.escape(line.key, quote=True)}" data-line-points="{keys}">'
+        f"<title>{html.escape(f'{line.label}: {line.summary}')}</title>{segments}</g>"
     )
 
 
 def _matrix_node(position: DestinyMatrixPosition) -> str:
-    radius = (
-        24
-        if position.kind == "intermediate"
-        else 55
-        if position.key == "center"
-        else 45
-        if position.key
-        in {
-            "higher_self",
-            "soul_task",
-            "comfort",
-            "portrait",
-        }
-        else 33
-    )
-    fill_by_key = {
-        "center": "#f8d84e",
-        "higher_self": "#8d5bd6",
-        "soul_task": "#d94d45",
-        "comfort": "#ef7047",
-        "portrait": "#7c55ca",
-        "money_channel": "#f3a64d",
-        "karmic_tail": "#f6f0e8",
-        "male_talent": "#eff6ff",
-        "female_talent": "#fff1f2",
-    }
+    key = html.escape(position.key, quote=True)
     if position.kind == "intermediate":
-        if position.key.endswith("_inner"):
-            fill = "#a8dc62"
-        elif position.key.endswith("_outer"):
-            fill = "#5f7ff0"
-        else:
-            fill = "#e9f7ff"
+        radius, size, fill = 30, 34, "var(--matrix-surface, #ffffff)"
+    elif position.key == "center":
+        radius, size, fill = 60, 63, "var(--matrix-center, #87def1)"
     else:
-        fill = fill_by_key.get(position.key, "#fffefa")
-    title = html.escape(f"{position.label}: {position.arcana}. {position.arcana_label} — {position.theme}")
-    font_size = 22 if position.kind == "intermediate" else 34
-    text_y = position.y + (7 if position.kind == "intermediate" else 10)
+        radius, size, fill = 43, 46, "var(--matrix-node, #e0edff)"
+    title = html.escape(f"{position.label} · {position.arcana}. {position.arcana_label}")
+    x, y = _RAY_POINTS.get(position.key, (position.x, position.y))
     return (
-        f'<g data-position="{html.escape(position.key, quote=True)}" '
-        f'data-kind="{html.escape(position.kind, quote=True)}" filter="url(#matrix-shadow)">'
+        f'<a href="#matrix-{key}" data-position="{key}" aria-label="{title}" '
+        f'data-kind="{html.escape(position.kind, quote=True)}">'
         f"<title>{title}</title>"
-        f'<circle cx="{position.x:.1f}" cy="{position.y:.1f}" r="{radius}" fill="{fill}" '
-        'stroke="#1f332c" stroke-width="2.2"/>'
-        f'<text x="{position.x:.1f}" y="{text_y:.1f}" text-anchor="middle" '
-        f'font-family="Georgia, serif" font-size="{font_size}" font-weight="700" fill="#16251f">'
-        f"{position.arcana}</text>"
-        "</g>"
+        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{fill}" '
+        'stroke="var(--matrix-line, #517f96)" stroke-width="2.5"/>'
+        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" dominant-baseline="central" '
+        f'font-family="Georgia, serif" font-size="{size}" font-weight="600" fill="var(--matrix-ink, #1d4156)">'
+        f"{position.arcana}</text></a>"
     )
 
 
-def _callout(x: float, y: float, lines: list[str], color: str, anchor: str) -> str:
-    escaped = [html.escape(line) for line in lines]
-    tspans = "".join(
-        f'<tspan x="{x:.1f}" dy="{0 if index == 0 else 18}">{line}</tspan>' for index, line in enumerate(escaped)
-    )
-    return (
-        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" font-family="Aptos, Segoe UI, sans-serif" '
-        f'font-size="14" font-weight="800" fill="{color}">{tspans}</text>'
-    )
+_AGE_SCENES = {
+    0: "Вспомните двор, любимую игру или место за семейным столом. Кто рядом с вами умел {strength}?",
+    10: "Друзья зовут за компанию, дома ждут совсем другого. Помогало ли в такие минуты умение {strength}?",
+    20: "Первая работа, смена учёбы, знакомство с новой компанией. В какой из таких историй пригодилось бы умение {strength}?",
+    30: "Представьте, что двое планируют переезд и каждый по-своему понимает слово «уют». Где здесь пригодится способность {strength}?",
+    40: "В общем деле освободилась важная роль. Как она изменится, если вы возьмётесь за неё и попробуете {strength}?",
+    50: "Вас просят показать, как вы справились со сложной задачей. Как бы вы научили другого {strength}?",
+    60: "В расписании появился свободный день. Что вам хочется вернуть в него? Возможно, как раз то занятие, где можно {strength}.",
+    70: "Представьте, что близкие собирают истории о вашей жизни. Какая из них лучше всего покажет ваше умение {strength}?",
+}
 
 
 def _periods_markdown(periods: list[DestinyMatrixLifePeriod]) -> str:
     lines = [
-        "Возрастной контур матрицы лучше читать как смену жизненных акцентов: в каждом десятилетии один аркан "
-        "чаще подсвечивает события, выборы, людей и повторяющиеся реакции.",
-        "Это не приговор и не жесткое расписание. Смысл блока — заметить, какой навык период просит развить "
-        "и где привычная защита может уступить место более взрослому выбору.",
-        "",
+        "Выберите десятилетие. Если оно уже позади, вспомните один день того времени. Если впереди — представьте, что вам хотелось бы взять с собой. Числа на схеме отмечают смену тем.",
     ]
-    for index, period in enumerate(periods):
-        lines.append(_period_markdown(period))
-        if index < len(periods) - 1:
-            lines.append("")
-    return "\n".join(lines)
-
-
-def _period_markdown(period: DestinyMatrixLifePeriod) -> str:
-    age = f"{period.start_age}-{period.end_age} лет"
-    arcana = f"{period.arcana}. {period.arcana_label}"
-    events = _ARCANA_PERIOD_EVENTS[period.arcana]
-    growth = _ARCANA_GROWTH[period.arcana]
-    stage_context = _PERIOD_STAGE_CONTEXT.get(period.start_age, period.focus)
-    return "\n".join(
-        [
-            f"### {age} — {arcana}",
-            "",
-            f"**Главный сюжет.** В этом возрасте аркан **{arcana}** чаще подсвечивает {stage_context}. "
-            f"Внутренний фокус десятилетия — {period.focus}. Повторяющийся сюжет периода связан с темой: "
-            f"{period.theme}.",
-            "",
-            f"**Как это может проявиться.** {_period_manifestation(period, events)}",
-            "",
-            f"**Теневой риск.** {_period_shadow(period)}",
-            "",
-            f"**Практичный ориентир.** Здесь помогает {growth}. Смотрите не только на событие, а на навык, который "
-            "оно просит включить: честнее выбирать, яснее договариваться, вовремя завершать лишнее или спокойнее "
-            "принимать новый этап.",
-        ]
-    )
-
-
-def _period_manifestation(period: DestinyMatrixLifePeriod, events: str) -> str:
-    if period.start_age == 0:
-        return (
-            "В детстве это обычно читается не буквально, а через атмосферу семьи, игру, учебу, телесные привычки "
-            f"и первый способ реагировать на мир. Во взрослом языке аркана рядом стоят темы: {events}. Например, "
-            "ребенок может рано искать уединение, внимание, порядок или тепло — в зависимости от аркана периода."
+    questions = {start: question for start, _, _, question in _PERIOD_KEYS}
+    for period in periods:
+        meaning = ARCANA[period.arcana]
+        question = questions.get(period.start_age, "Что вы хотели бы сохранить из этого опыта?")
+        example = _AGE_SCENES.get(period.start_age, "Вам пригодилось бы умение {strength}?").format(
+            strength=meaning.strength
         )
-    return (
-        f"В жизни это может быть заметно через такие темы, как {events}. Например, это не обязательно одно большое "
-        "событие: чаще это серия выборов, разговоров или перемен роли, где приходится иначе держать границы и "
-        "ответственность."
-    )
-
-
-def _period_shadow(period: DestinyMatrixLifePeriod) -> str:
-    return (
-        "Риск в том, что привычная защита становится единственным способом реагировать. Тогда тема "
-        f"«{period.theme}» начинает сужать выбор: вы снова делаете знакомое, даже если период уже просит другого "
-        "уровня честности, зрелости или свободы."
-    )
+        lines.extend(
+            [
+                f"### {period.start_age}-{period.end_age} лет — {_arcana(period)}",
+                f"**Главный сюжет.** {period.focus.capitalize()}. {question}",
+                f"**Как это может проявиться.** {example}",
+                f"**Теневой риск.** {meaning.risk}",
+                f"**Практичный ориентир.** {meaning.practice}",
+            ]
+        )
+    return "\n\n".join(lines)
 
 
 def _arcana(position: DestinyMatrixPosition | DestinyMatrixLifePeriod) -> str:

@@ -352,3 +352,42 @@ async def test_nominatim_throttle_waits_for_global_one_second_slot(monkeypatch):
 
     sleep.assert_awaited_once_with(pytest.approx(0.75))
     assert geocoding._nominatim_last_started_at == 11.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("day", "start", "end", "problem"),
+    [
+        ("2024-03-10", "02:30", "06:30", "не существ"),
+        ("2024-11-03", "00:00", "01:30", "неоднознач"),
+    ],
+    ids=["missing_start", "ambiguous_end"],
+)
+async def test_range_rejects_invalid_local_boundaries_even_with_valid_center(day, start, end, problem):
+    birth = BirthInput(
+        birth_date=day,
+        time_precision=TimePrecision.RANGE,
+        birth_time_range_start=start,
+        birth_time_range_end=end,
+        birth_place_latitude=40.7,
+        birth_place_longitude=-74,
+        birth_place_timezone="America/New_York",
+    )
+    with pytest.raises(GeocodingError, match=problem):
+        await resolve_birth_data(birth)
+
+
+@pytest.mark.asyncio
+async def test_range_centers_the_elapsed_interval_over_a_clock_change():
+    birth = BirthInput(
+        birth_date="2024-03-10",
+        time_precision=TimePrecision.RANGE,
+        birth_time_range_start="01:30",
+        birth_time_range_end="03:30",
+        birth_place_latitude=40.7,
+        birth_place_longitude=-74,
+        birth_place_timezone="America/New_York",
+    )
+    resolved = await resolve_birth_data(birth)
+    assert resolved.utc_datetime.endswith("T07:00:00+00:00")
+    assert resolved.local_datetime.endswith("T03:00:00-04:00")

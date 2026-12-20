@@ -13,7 +13,7 @@
   --natal-control-shadow: inset 0 1px 0 rgb(255 255 255 / 90%), 0 5px 18px rgb(29 112 148 / 9%);
   --natal-radius: 20px;
   --natal-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --natal-display-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --natal-display-font: Georgia, "Times New Roman", serif;
   --natal-page-background: radial-gradient(ellipse at 0% 12%, rgb(255 255 255 / 95%), transparent 58%),
     radial-gradient(ellipse at 100% 48%, rgb(161 225 246 / 23%), transparent 62%),
     linear-gradient(150deg, rgb(233 230 255 / 16%), transparent 42%);
@@ -72,6 +72,72 @@
       radial-gradient(ellipse at 100% 70%, rgb(11 55 61 / 20%), transparent 60%);
     --amber: #e3c18a;
     --violet: #b9a5db;
+  }
+}
+
+:root.natal-page {
+  --natal-bg: #f8f6f2;
+  --natal-surface: #fffefd;
+  --natal-surface-2: #efecf8;
+  --natal-ink: #272536;
+  --natal-muted: #605d70;
+  --natal-line: #dedbe4;
+  --natal-accent: #594788;
+  --natal-accent-ink: #ffffff;
+  --natal-link: #574087;
+  --natal-shadow: 0 10px 30px rgb(61 45 82 / 6%), 0 2px 4px rgb(51 40 80 / 3%);
+  --natal-control-shadow: 0 2px 8px rgb(52 39 84 / 10%);
+  --natal-radius: 16px;
+  --natal-page-background: radial-gradient(ellipse at 75% 0, #f0edf8 0, transparent 65%);
+  --body-ink: #403d50;
+  --reflection-bg: #f6f2eb;
+  --reflection-line: #bc8050;
+  --reflection-ink: #543821;
+  --amber: #8b522e;
+  --violet: #60478e;
+}
+
+:root.natal-page[data-natal-theme="dark"] {
+  --natal-bg: #171825;
+  --natal-surface: #23253a;
+  --natal-surface-2: #32344e;
+  --natal-ink: #f7f5fc;
+  --natal-muted: #bebbce;
+  --natal-line: #44465f;
+  --natal-accent: #c6b7f7;
+  --natal-accent-ink: #201936;
+  --natal-link: #d1c5ff;
+  --natal-shadow: 0 12px 30px rgb(8 8 24 / 16%);
+  --natal-control-shadow: 0 2px 6px rgb(9 9 22 / 14%);
+  --natal-page-background: radial-gradient(ellipse at 70% 0, #242039 0, transparent 70%);
+  --body-ink: #e0deed;
+  --reflection-bg: #342f38;
+  --reflection-line: #e2b587;
+  --reflection-ink: #ffe0b8;
+  --amber: #f1c695;
+  --violet: #d1c5ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root.natal-page:not([data-natal-theme]) {
+    --natal-bg: #171825;
+    --natal-surface: #23253a;
+    --natal-surface-2: #32344e;
+    --natal-ink: #f7f5fc;
+    --natal-muted: #bebbce;
+    --natal-line: #44465f;
+    --natal-accent: #c6b7f7;
+    --natal-accent-ink: #201936;
+    --natal-link: #d1c5ff;
+    --natal-shadow: 0 12px 30px rgb(8 8 24 / 16%);
+    --natal-control-shadow: 0 2px 6px rgb(9 9 22 / 14%);
+    --natal-page-background: radial-gradient(ellipse at 70% 0, #242039 0, transparent 70%);
+    --body-ink: #e0deed;
+    --reflection-bg: #342f38;
+    --reflection-line: #e2b587;
+    --reflection-ink: #ffe0b8;
+    --amber: #f1c695;
+    --violet: #d1c5ff;
   }
 }
 

@@ -1,6 +1,7 @@
 import pytest
 
 from app.natal.calculator import calculate_chart
+from app.natal.geocoding import resolve_birth_data
 from app.natal.models import BirthInput, ResolvedBirthData, TimePrecision
 
 
@@ -78,6 +79,39 @@ async def test_unknown_time_marks_moon_uncertain_when_moon_aspects_change():
     chart = await calculate_chart(aspect_change)
 
     assert chart.input_quality.moon_uncertainty is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_time_detects_an_aspect_inside_the_day_even_if_absent_at_both_ends():
+    resolved = await resolve_birth_data(
+        BirthInput(
+            birth_date="1930-08-09",
+            time_precision=TimePrecision.UNKNOWN,
+            birth_place_timezone="UTC",
+            birth_place_latitude=0,
+            birth_place_longitude=0,
+        )
+    )
+    chart = await calculate_chart(resolved)
+
+    assert any((a.point_a, a.point_b, a.aspect) == ("moon", "uranus", "sextile") for a in chart.aspects)
+    assert chart.input_quality.moon_uncertainty is True
+
+
+@pytest.mark.asyncio
+async def test_unknown_time_checks_the_full_local_day_during_clock_change():
+    resolved = await resolve_birth_data(
+        BirthInput(
+            birth_date="1952-10-26",
+            time_precision=TimePrecision.UNKNOWN,
+            birth_place_timezone="Europe/London",
+            birth_place_latitude=51.5,
+            birth_place_longitude=0,
+        )
+    )
+    chart = await calculate_chart(resolved)
+
+    assert chart.input_quality.possible_signs["moon"] == ["Козерог", "Водолей"]
 
 
 @pytest.mark.asyncio
@@ -226,3 +260,24 @@ async def test_chart_normalizes_utc_datetime_before_ephemeris_calculation(equiva
     assert [planet.longitude for planet in offset_chart.planets] == pytest.approx(
         [planet.longitude for planet in canonical_chart.planets], abs=1e-10
     )
+
+
+@pytest.mark.asyncio
+async def test_range_reports_changing_signs_ascendant_and_houses_without_losing_midpoint():
+    birth = BirthInput(
+        birth_date="1952-10-26",
+        time_precision=TimePrecision.RANGE,
+        birth_time_range_start="00:00",
+        birth_time_range_end="23:59",
+        birth_place_timezone="Europe/London",
+        birth_place_latitude=51.5,
+        birth_place_longitude=0,
+    )
+    chart = await calculate_chart(await resolve_birth_data(birth))
+    quality = chart.input_quality
+    assert quality.possible_signs["moon"] == ["Козерог", "Водолей"]
+    assert quality.moon_uncertainty and quality.ascendant_changes_sign
+    assert set(quality.changing_houses) == {planet.key for planet in chart.planets}
+    assert len(chart.houses) == 12
+    assert all(p.house is not None for p in chart.planets)
+    assert all(birth.birth_date not in warning for warning in quality.warnings)

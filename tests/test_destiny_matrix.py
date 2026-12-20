@@ -1,12 +1,65 @@
+import math
 import xml.etree.ElementTree as ET
+from itertools import combinations
 
 import pytest
 
 from app.natal.destiny_matrix import (
     build_destiny_matrix_sections,
     calculate_destiny_matrix,
+    matrix_calculations,
     render_destiny_matrix_svg,
 )
+
+
+def test_matrix_readings_turn_each_symbol_into_different_real_life_situations():
+    from app.natal.arcana import ARCANA
+    from app.natal.destiny_matrix import matrix_point_reading
+
+    matrix = calculate_destiny_matrix("2003-06-30")
+    positions = {p.key: p for p in matrix.positions}
+    for field in ("scene", "work", "relationship"):
+        texts = [getattr(entry, field) for entry in ARCANA.values()]
+        assert len(set(texts)) == 22
+        assert all(55 <= len(text) <= 235 for text in texts)
+    for number, entry in ARCANA.items():
+        for key in ("center", "money_channel", "female_talent"):
+            positions[key].arcana = number
+            positions[key].arcana_label = entry.label
+        sections = {s.id: s.body_markdown for s in build_destiny_matrix_sections(matrix)}
+        assert entry.scene in sections["section-destiny-matrix"]
+        assert entry.work in sections["section-destiny-money"]
+        assert entry.relationship in sections["section-destiny-relationships"]
+        assert matrix_point_reading(positions["center"]) == entry.scene
+        assert matrix_point_reading(positions["money_channel"]) == entry.work
+        assert "Вспомните ситуацию, где вам пригодилось" not in sections["section-destiny-periods"]
+
+
+def test_identical_arcana_get_a_different_context_on_each_ray():
+    from app.natal.destiny_matrix import matrix_point_reading
+
+    matrix = calculate_destiny_matrix("2003-06-30")
+    center = next(p for p in matrix.positions if p.key == "center")
+    points = [p for p in matrix.positions if p.kind == "intermediate"]
+    readings = [
+        matrix_point_reading(p.model_copy(update={"arcana": center.arcana, "arcana_label": center.arcana_label}))
+        for p in points
+    ]
+    assert len(set(readings)) == len(points) == 12
+    assert all(60 < len(text) <= 280 and "?" in text for text in readings)
+
+
+def test_repeated_endpoints_avoid_duplicate_strength_in_work_reading():
+    matrix = calculate_destiny_matrix("2003-06-30")
+    positions = {p.key: p for p in matrix.positions}
+    shared = positions["comfort"]
+    right = positions["soul_task"]
+    right.arcana = shared.arcana
+    right.arcana_label = shared.arcana_label
+    right.interpretation = shared.interpretation
+    work = next(s for s in build_destiny_matrix_sections(matrix) if s.id == "section-destiny-money")
+    assert work.body_markdown.count(shared.interpretation) == 1
+    assert "обоих" in work.body_markdown.lower()
 
 
 def test_calculate_destiny_matrix_uses_stable_22_arcana_positions():
@@ -131,6 +184,19 @@ def test_calculate_destiny_matrix_rejects_invalid_birth_date():
         raise AssertionError("invalid date must raise ValueError")
 
 
+def test_matrix_nodes_are_distinct_and_link_to_readable_positions():
+    matrix = calculate_destiny_matrix("2003-06-30")
+    root = ET.fromstring(render_destiny_matrix_svg(matrix))
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    discs = root.findall(".//*[@data-position]/s:circle", ns)
+    assert len(discs) == len(matrix.positions)
+    for first, second in combinations(discs, 2):
+        distance = math.hypot(*(float(first.attrib[key]) - float(second.attrib[key]) for key in ("cx", "cy")))
+        assert distance > float(first.attrib["r"]) + float(second.attrib["r"])
+    linked = {a.attrib["href"] for a in root.findall(".//s:a", ns)}
+    assert {f"#matrix-{point.key}" for point in matrix.positions} <= linked
+
+
 def test_render_destiny_matrix_svg_is_accessible_and_sanitized():
     matrix = calculate_destiny_matrix("2003-06-30")
 
@@ -208,3 +274,30 @@ def test_destiny_matrix_sections_speak_directly_without_distant_person_language(
     assert "вы можете" in lowered
     assert "человек либо" not in lowered
     assert "человек может" not in lowered
+
+
+def test_calculation_steps_cover_all_nodes_and_use_only_the_derived_values():
+    matrix = calculate_destiny_matrix("2003-06-30")
+    explanations = matrix_calculations(matrix)
+    assert set(explanations) == {point.key for point in matrix.positions}
+    assert explanations["center"] == "3 + 6 + 5 + 14 = 28 → 2 + 8 = 10"
+    assert explanations["axis_left_mid"] == "3 + 10 = 13"
+    assert explanations["axis_left_outer"] == "3 + 13 = 16"
+    assert explanations["axis_left_inner"] == "10 + 13 = 23 → 2 + 3 = 5"
+    assert explanations["axis_top_outer"] == "6 + 16 = 22"
+    assert "2003" not in str(explanations)
+    center = next(p for p in matrix.positions if p.key == "center")
+    center.arcana = 1
+    assert "center" not in matrix_calculations(matrix)
+    matrix.positions = [center]
+    assert not matrix_calculations(matrix)
+
+
+def test_periods_offer_distinct_questions_and_concrete_suggestions():
+    matrix = calculate_destiny_matrix("2003-06-30")
+    periods = next(s for s in build_destiny_matrix_sections(matrix) if s.id == "section-destiny-periods")
+    cards = periods.body_markdown.split("### ")[1:]
+    assert len(cards) == 8
+    assert all("?" in card and len(card) < 650 for card in cards)
+    assert len({card.split("**Главный сюжет.**")[1].split("\n")[0] for card in cards}) == 8
+    assert len({card.split("**Теневой риск.**")[1].split("\n")[0] for card in cards}) > 4

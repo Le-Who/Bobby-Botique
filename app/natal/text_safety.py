@@ -21,6 +21,34 @@ _USER_FACING_BLOCKED_PATTERNS: tuple[str, ...] = (
 _USER_FACING_BLOCKED_RE = re.compile("|".join(_USER_FACING_BLOCKED_PATTERNS), re.IGNORECASE)
 
 
+_NUMBER = r"\d{1,3}(?:[.,]\d+)?"
+_DEGREES = r"°(?:[ \t]*\d{1,2}[′’'])?"
+_UNIT = rf"(?:{_DEGREES}|градус(?:а|ов)?\b|deg(?:rees?)?\b)"
+_ORB = rf"\b(?:орб(?:ис)?(?:ом|а)?|orb)\b[ \t]*(?:[:=—-][ \t]*)?{_NUMBER}(?:[ \t]*{_UNIT})?"
+_HOUSE = r"(?:дом[ \t]*\d{1,2}|\d{1,2}(?:-й)?[ \t]*дом)\b"
+_COORDINATE = rf"\b(?:угол[ \t]+{_NUMBER}[ \t]*{_UNIT}|{_NUMBER}[ \t]*{_DEGREES})(?:,[ \t]*{_HOUSE})?"
+_ANNOTATION = rf"(?:{_ORB}|{_COORDINATE})(?!\w)"
+_CALCULATION_NOTE = re.compile(
+    rf"[ \t]?(?:[,;:·—][ \t]*)?(?:\([ \t]*{_ANNOTATION}[ \t]*\)|{_ANNOTATION})",
+    re.IGNORECASE,
+)
+
+
+def plain_reading_text(markdown: str) -> str:
+    """Keep measurement annotations out of both new and saved readings."""
+    clean = markdown.replace(
+        "Чем меньше орб, тем ближе угол между планетами к точному. Ниже — самые точные связи в карте.",
+        "Вот как могут сочетаться ваши привычки и желания.",
+    )
+    clean, removed = _CALCULATION_NOTE.subn("", clean)
+    if removed:
+        clean = re.sub(r"(?m)^[ \t]*(?:[-•][ \t]*)?\*{0,2}[.,]?\*{0,2}[ \t]*$", "", clean)
+        clean = re.sub(r"(?<!\.)([.!?])\.(?!\.)", r"\1", clean)
+        clean = re.sub(r"(?m)^\.[ \t]+", "", clean)
+        clean = re.sub(r"\n{3,}", "\n\n", clean)
+    return clean.strip()
+
+
 def contains_user_facing_blocked_language(value: str) -> bool:
     return bool(_USER_FACING_BLOCKED_RE.search(value))
 

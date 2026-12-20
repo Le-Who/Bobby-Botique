@@ -3,7 +3,6 @@ from __future__ import annotations
 import html
 import logging
 import os
-import re
 from calendar import monthrange
 from collections.abc import Iterable
 from datetime import date
@@ -29,9 +28,18 @@ from app.handlers.conversation import suppress_hybrid_conversation_handler_warni
 from app.handlers.menu_intents import COMPATIBILITY_ENTRY_RE, HOROSCOPE_MENU_RE, TAROT_MENU_RE
 from app.natal import city_catalog
 from app.natal.city_catalog import CityRecord, CountryRecord, find_city_by_id, search_cities, search_countries
+from app.natal.geocoding import GeocodingError, resolve_local_birth_datetime
 from app.natal.intent import NATAL_INTENT_RE, NATAL_SLASH_ALIAS_RE
-from app.natal.models import BirthInput, ReportType, TimePrecision
-from app.natal.parser import BirthInputParseError, parse_birth_table
+from app.natal.models import BirthInput, NatalReport, ReportType, TimePrecision
+from app.natal.parser import (
+    BirthInputParseError,
+    BirthTimeParseError,
+    normalize_birth_date,
+    normalize_focus,
+    parse_birth_table,
+    parse_birth_time,
+)
+from app.natal.placements import sign_label
 from app.natal.private_work import capture_natal_epoch
 from app.natal.service import NatalAccessRevoked, create_natal_report
 
@@ -50,6 +58,7 @@ NATAL_CONFIRM: Final = "NATAL_CONFIRM"
 _NATAL_KEYS = {
     "natal_memory_epoch",
     "natal_birth_input",
+    "natal_editing",
     "natal_date",
     "natal_date_day",
     "natal_date_month",
@@ -156,6 +165,11 @@ async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     user = update.effective_user
     if not message or user is None or is_inaccessible_message(message):
         return ConversationHandler.END
+    if getattr(getattr(update, "effective_chat", None), "type", "private") != "private":
+        await message.reply_text(
+            "Откройте /natal в личном чате с ботом. Данные рождения лучше оставить в личной переписке."
+        )
+        return ConversationHandler.END
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
@@ -172,11 +186,10 @@ async def natal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         return ConversationHandler.END
     user_data["natal_memory_epoch"] = epoch
     flow_message = await message.reply_text(
-        "Натальная карта и матрица судьбы — это не приговор, а бережная навигация по вашим акцентам, "
-        "ритмам и повторяющимся темам.\n\n"
-        "Проще всего заполнить данные в приложении: там можно выбрать натал, матрицу или объединенный разбор. "
-        "Для натальной карты важны дата, место и точное время рождения; если точного времени нет, "
-        "я соберу разбор без домов и асцендента и явно отмечу ограничения.",
+        "Натальная карта и матрица судьбы\n\n"
+        "Для матрицы достаточно даты рождения. Для карты нужен ещё город. "
+        "Если точное время рождения неизвестно, можно указать промежуток или пропустить время.\n\n"
+        "Вы можете получить оба разбора в одном отчёте. Толкования — повод для размышления.",
         reply_markup=_mode_keyboard(),
     )
     user_data["natal_flow_message"] = flow_message
@@ -196,7 +209,10 @@ async def on_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | s
         return ConversationHandler.END
     if user_data is None:
         return ConversationHandler.END
-    if mode not in {"table", "matrix", "step"}:
+    if mode == "choose":
+        await _show_flow_prompt(update, context, "Какой разбор подготовить?", reply_markup=_format_keyboard())
+        return NATAL_MODE
+    if mode not in {"table", "matrix", "step", "combined"}:
         return NATAL_MODE
     if "natal_memory_epoch" not in user_data:
         user = update.effective_user
@@ -225,6 +241,8 @@ async def on_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | s
         return NATAL_TABLE
     if mode == "matrix":
         user_data["natal_report_type"] = ReportType.DESTINY_MATRIX
+    elif mode == "combined":
+        user_data["natal_report_type"] = ReportType.COMBINED
     else:
         user_data["natal_report_type"] = ReportType.NATAL
     await _show_date_picker(update, context)
@@ -248,6 +266,11 @@ async def on_table_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if local_birth_input is None:
         await _show_flow_prompt(update, context, "Город не найден в выбранной стране. Введите ближайший крупный город.")
         return NATAL_TABLE
+    try:
+        _check_local_time(local_birth_input)
+    except GeocodingError as exc:
+        await _show_flow_prompt(update, context, str(exc))
+        return NATAL_TABLE
     user_data["natal_birth_input"] = local_birth_input
     await _show_flow_prompt(update, context, _confirmation_text(local_birth_input), reply_markup=_confirm_keyboard())
     return NATAL_CONFIRM
@@ -259,10 +282,21 @@ async def on_date(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | s
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
-    user_data["natal_date"] = update.message.text.strip()
     await _delete_user_message(update)
+    try:
+        value = normalize_birth_date(update.message.text)
+    except BirthInputParseError as exc:
+        await _show_flow_prompt(update, context, str(exc), reply_markup=_date_picker_keyboard(user_data))
+        return NATAL_DATE
+    return await _accept_date(update, context, user_data, value)
+
+
+async def _accept_date(update: Update, context: ContextTypes.DEFAULT_TYPE, user_data: dict, value: str) -> str:
+    user_data["natal_date"] = value
+    if user_data.get("natal_editing"):
+        return await _review_steps(update, context, user_data)
     if _is_matrix_only_flow(user_data):
-        await _show_flow_prompt(update, context, "Выберите фокус матрицы судьбы.", reply_markup=_focus_keyboard())
+        await _show_flow_prompt(update, context, "Что выделить в разборе матрицы?", reply_markup=_focus_keyboard())
         return NATAL_FOCUS
     await _show_flow_prompt(update, context, "Время рождения известно?", reply_markup=_time_precision_keyboard())
     return NATAL_TIME_PRECISION
@@ -286,17 +320,16 @@ async def on_date_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await query.answer("Выберите день, месяц и год.")
             await _show_date_picker(update, context)
             return NATAL_DATE
+        try:
+            value = normalize_birth_date(selected.isoformat())
+        except BirthInputParseError as exc:
+            await query.answer(str(exc))
+            return NATAL_DATE
         await query.answer()
-        user_data["natal_date"] = selected.isoformat()
-        if _is_matrix_only_flow(user_data):
-            await _show_flow_prompt(update, context, "Выберите фокус матрицы судьбы.", reply_markup=_focus_keyboard())
-            return NATAL_FOCUS
-        await _show_flow_prompt(update, context, "Время рождения известно?", reply_markup=_time_precision_keyboard())
-        return NATAL_TIME_PRECISION
+        return await _accept_date(update, context, user_data, value)
 
     await query.answer()
     if action == "noop":
-        await _show_date_picker(update, context)
         return NATAL_DATE
     if action == "view" and len(parts) >= 3:
         user_data["natal_date_picker_view"] = parts[2]
@@ -347,11 +380,10 @@ async def on_time_precision(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 update, context, "Время рождения известно?", reply_markup=_time_precision_keyboard()
             )
             return NATAL_TIME_PRECISION
-    if precision == TimePrecision.UNKNOWN:
-        user_data["natal_time_precision"] = TimePrecision.UNKNOWN
-        await _show_flow_prompt(update, context, "Страна рождения?", reply_markup=_country_entry_keyboard())
-        return NATAL_COUNTRY
     user_data["natal_time_precision"] = precision
+    user_data.pop("natal_time_value", None)
+    if precision == TimePrecision.UNKNOWN:
+        return await _after_time(update, context, user_data)
     await _show_time_picker(update, context)
     return NATAL_TIME_VALUE
 
@@ -376,12 +408,10 @@ async def on_time_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return NATAL_TIME_VALUE
         await query.answer()
         user_data["natal_time_value"] = time_value
-        await _show_flow_prompt(update, context, "Страна рождения?", reply_markup=_country_entry_keyboard())
-        return NATAL_COUNTRY
+        return await _after_time(update, context, user_data)
 
     await query.answer()
     if action == "noop":
-        await _show_time_picker(update, context)
         return NATAL_TIME_VALUE
     if action == "view" and len(parts) >= 3:
         user_data["natal_time_picker_view"] = parts[2]
@@ -403,8 +433,21 @@ async def on_time_value(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     user_data = context.user_data
     if user_data is None:
         return ConversationHandler.END
-    user_data["natal_time_value"] = update.message.text.strip()
     await _delete_user_message(update)
+    try:
+        single, start, end = parse_birth_time(
+            user_data.get("natal_time_precision", TimePrecision.EXACT), update.message.text
+        )
+    except BirthInputParseError as exc:
+        await _show_flow_prompt(update, context, str(exc), reply_markup=_time_picker_keyboard(user_data))
+        return NATAL_TIME_VALUE
+    user_data["natal_time_value"] = single or f"{start}–{end}"
+    return await _after_time(update, context, user_data)
+
+
+async def _after_time(update: Update, context: ContextTypes.DEFAULT_TYPE, user_data: dict) -> str:
+    if user_data.get("natal_editing"):
+        return await _review_steps(update, context, user_data)
     await _show_flow_prompt(update, context, "Страна рождения?", reply_markup=_country_entry_keyboard())
     return NATAL_COUNTRY
 
@@ -514,10 +557,12 @@ async def on_place_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return NATAL_PLACE
     user_data["natal_place"] = city.display_name
     user_data["natal_place_data"] = _city_payload(city)
+    if user_data.get("natal_editing"):
+        return await _review_steps(update, context, user_data)
     await _show_flow_prompt(
         update,
         context,
-        f"Место рождения: {city.display_name}\n\nФокус разбора:",
+        "Что выделить в разборе?",
         reply_markup=_focus_keyboard(),
     )
     return NATAL_FOCUS
@@ -557,16 +602,63 @@ async def on_focus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | 
             return NATAL_FOCUS
         user_data["natal_focus"] = update.message.text.strip() or "общий"
         await _delete_user_message(update)
+    return await _review_steps(update, context, user_data)
+
+
+def _check_local_time(birth: BirthInput) -> None:
+    if birth.birth_place_timezone:
+        resolve_local_birth_datetime(birth, birth.birth_place_timezone)
+
+
+async def _review_steps(update: Update, context: ContextTypes.DEFAULT_TYPE, user_data: dict) -> str:
     try:
         birth_input = _birth_input_from_steps(user_data)
+        _check_local_time(birth_input)
+    except BirthTimeParseError as exc:
+        user_data["natal_editing"] = True
+        await _show_flow_prompt(update, context, str(exc), reply_markup=_time_picker_keyboard(user_data))
+        return NATAL_TIME_VALUE
     except BirthInputParseError as exc:
-        await _show_flow_prompt(update, context, f"Не удалось разобрать данные: {exc}")
-        if "врем" in str(exc).lower():
-            return NATAL_TIME_VALUE
+        user_data["natal_editing"] = True
+        await _show_flow_prompt(update, context, str(exc), reply_markup=_date_picker_keyboard(user_data))
         return NATAL_DATE
+    except GeocodingError as exc:
+        user_data["natal_editing"] = True
+        await _show_flow_prompt(update, context, str(exc), reply_markup=_time_precision_keyboard())
+        return NATAL_TIME_PRECISION
+    user_data.pop("natal_editing", None)
     user_data["natal_birth_input"] = birth_input
-    await _show_flow_prompt(update, context, _confirmation_text(birth_input), reply_markup=_confirm_keyboard())
+    await _show_flow_prompt(
+        update, context, _confirmation_text(birth_input), reply_markup=_confirm_keyboard(birth_input.report_type)
+    )
     return NATAL_CONFIRM
+
+
+async def _edit_step(update: Update, context: ContextTypes.DEFAULT_TYPE, user_data: dict, action: str) -> str:
+    user_data.pop("natal_birth_input", None)
+    user_data["natal_editing"] = True
+    if action == "date":
+        previous = date.fromisoformat(normalize_birth_date(user_data.pop("natal_date")))
+        user_data.update(
+            natal_date_day=previous.day,
+            natal_date_month=previous.month,
+            natal_date_year=previous.year,
+            natal_date_picker_view="day",
+        )
+        await _show_date_picker(update, context)
+        return NATAL_DATE
+    if action == "time":
+        user_data.pop("natal_time_value", None)
+        user_data.pop("natal_time_precision", None)
+        await _show_flow_prompt(update, context, "Время рождения известно?", reply_markup=_time_precision_keyboard())
+        return NATAL_TIME_PRECISION
+    if action == "place":
+        for key in ("natal_country_code", "natal_country", "natal_place", "natal_place_data"):
+            user_data.pop(key, None)
+        await _show_flow_prompt(update, context, "Страна рождения?", reply_markup=_country_entry_keyboard())
+        return NATAL_COUNTRY
+    await _show_flow_prompt(update, context, "Что выделить в разборе?", reply_markup=_focus_keyboard())
+    return NATAL_FOCUS
 
 
 async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | str:
@@ -582,7 +674,7 @@ async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int 
         return ConversationHandler.END
     user = update.effective_user
     chat = update.effective_chat
-    if action != "yes" or user is None or chat is None:
+    if user is None or chat is None or getattr(chat, "type", "private") != "private":
         return NATAL_CONFIRM
     birth_input = user_data.get("natal_birth_input") if user_data is not None else None
     if user_data is None or not isinstance(birth_input, BirthInput):
@@ -593,8 +685,12 @@ async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int 
         clear_natal_user_data(user_data)
         await query.edit_message_text("Данные устарели. Запустите /natal заново.")
         return ConversationHandler.END
-    await _show_flow_prompt(update, context, "Считаю карту...")
-    webhook_url = os.getenv("WEBHOOK_URL", "").strip()
+    if action != "yes":
+        if "natal_date" in user_data and action in _edit_choices(birth_input.report_type):
+            return await _edit_step(update, context, user_data, action)
+        return NATAL_CONFIRM
+    await _show_flow_prompt(update, context, "Готовлю разбор…")
+    webhook_url = _webapp_base_url()
     try:
         from app.repos.memory_consent import is_private_data_snapshot_current, private_data_lease
 
@@ -612,10 +708,12 @@ async def on_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int 
             if not await is_private_data_snapshot_current(user_id, epoch, require_ltm=False):
                 raise NatalAccessRevoked("Natal delivery account generation is no longer current.")
             await _send_natal_result_card(update, context, report, birth_input, expected_epoch=epoch)
-            await _show_flow_prompt(update, context, "Карта готова. Полный разбор отправлен карточкой ниже.")
+            await _show_flow_prompt(update, context, "Готово. Ссылка на разбор — в сообщении ниже.")
     except Exception as exc:
         logger.warning("Natal report failed type=%s", type(exc).__name__)
-        await _show_flow_prompt(update, context, "Не удалось построить карту. Запустите /natal и попробуйте ещё раз.")
+        await _show_flow_prompt(
+            update, context, "Не удалось подготовить разбор. Запустите /natal и попробуйте ещё раз."
+        )
     finally:
         clear_natal_user_data(user_data)
     return ConversationHandler.END
@@ -676,7 +774,7 @@ async def _delete_user_message(update: Update) -> None:
     try:
         await message.delete()
     except Exception as exc:
-        logger.debug("natal flow could not delete user input message: %s", exc)
+        logger.debug("natal flow could not delete user input type=%s", type(exc).__name__)
 
 
 async def _get_natal_cover_photo(*, force_upload: bool = False) -> str | InputFile | None:
@@ -744,7 +842,7 @@ async def _send_natal_result_card(
             await _remember_natal_cover_file_id(message)
             return
         except (OSError, TelegramError) as exc:
-            logger.warning("natal result cover send failed chat=%s: %s", chat_id, exc)
+            logger.warning("natal result cover send failed type=%s", type(exc).__name__)
 
     if bot is not None and chat_id is not None:
         await check_generation()
@@ -767,31 +865,45 @@ async def _send_natal_result_card(
         )
 
 
-def _result_caption(report, birth_input: BirthInput) -> str:
-    del report
-    ready_heading = _report_ready_heading(birth_input.report_type)
-    focus = html.escape(_FOCUS_RESULT_LABELS.get(birth_input.focus, birth_input.focus or "общий разбор"))
-    precision = html.escape(
-        _TIME_PRECISION_RESULT_LABELS.get(birth_input.time_precision, birth_input.time_precision.value)
-    )
-    limitation = ""
-    if birth_input.report_type == ReportType.DESTINY_MATRIX:
-        precision_line = "<b>Данные:</b> дата рождения; время и место не нужны для матрицы.\n\n"
-    elif birth_input.time_precision == TimePrecision.UNKNOWN:
-        limitation = "\nБез точного времени: дома и асцендент не трактуются как достоверные."
-        precision_line = f"<b>Точность времени:</b> {precision}{html.escape(limitation)}\n\n"
-    elif birth_input.time_precision in {TimePrecision.APPROXIMATE, TimePrecision.RANGE}:
-        limitation = "\nВремя не абсолютно точное: дома и углы отмечены с осторожностью."
-        precision_line = f"<b>Точность времени:</b> {precision}{html.escape(limitation)}\n\n"
-    else:
-        precision_line = f"<b>Точность времени:</b> {precision}\n\n"
-    return (
-        f"<b>{html.escape(ready_heading)}</b>\n\n"
-        "Полный разбор собран на отдельной странице: визуальная карта, ключевые акценты, подробные секции и расчетные позиции.\n\n"
-        f"<b>Фокус:</b> {focus}\n"
-        f"{precision_line}"
-        "Это бережная навигация по темам, а не приговор. Откройте отчет кнопкой ниже."
-    )
+def _result_caption(report: NatalReport, birth_input: BirthInput) -> str:
+    chart = report.chart
+    kind = birth_input.report_type
+    lines = [f"<b>{_report_ready_heading(kind)}</b>"]
+    focus = _FOCUS_RESULT_LABELS.get(birth_input.focus, "общий разбор")
+    lines.append(f"Тема · {focus}")
+    if kind != ReportType.DESTINY_MATRIX:
+        points = [
+            f"{planet.label} — {sign_label(chart, planet)}" for planet in chart.planets if planet.key in {"sun", "moon"}
+        ]
+        if points:
+            lines.append("")
+            lines.extend(html.escape(point) for point in points)
+    if kind != ReportType.NATAL and chart.destiny_matrix:
+        center = next((p for p in chart.destiny_matrix.positions if p.key == "center"), None)
+        if center:
+            lines.extend(["", f"Центр матрицы — {center.arcana} · {html.escape(center.arcana_label)}"])
+    note = _precision_note(birth_input)
+    if note:
+        lines.extend(["", note])
+    instructions = {
+        ReportType.NATAL: "Выберите планету на круге, чтобы прочитать о её положении.",
+        ReportType.DESTINY_MATRIX: "Нажмите на число в матрице, чтобы узнать его значение.",
+        ReportType.COMBINED: "Переключайтесь между картой и матрицей. Выберите планету или число, чтобы открыть пояснение.",
+    }
+    lines.extend(["", instructions[kind]])
+    return "\n".join(lines)
+
+
+def _precision_note(birth: BirthInput) -> str:
+    if birth.report_type == ReportType.DESTINY_MATRIX:
+        return ""
+    if birth.time_precision == TimePrecision.UNKNOWN:
+        return "Без точного времени берём местный полдень. Дома и Асцендент не показываем."
+    if birth.time_precision == TimePrecision.RANGE:
+        return "Берём середину интервала. Дома и Асцендент указаны приблизительно."
+    if birth.time_precision == TimePrecision.APPROXIMATE:
+        return "Время примерное, поэтому дома и Асцендент могут измениться."
+    return ""
 
 
 def _report_ready_heading(report_type: ReportType) -> str:
@@ -807,7 +919,7 @@ def _result_keyboard(report) -> InlineKeyboardMarkup | None:
     if report.hosted_url and _is_safe_button_url(report.hosted_url):
         rows.append([InlineKeyboardButton("Открыть полный разбор", web_app=WebAppInfo(url=report.hosted_url))])
     if report.telegraph_url and _is_safe_button_url(report.telegraph_url):
-        rows.append([InlineKeyboardButton("Telegraph mirror", url=report.telegraph_url)])
+        rows.append([InlineKeyboardButton("Версия в Telegraph", url=report.telegraph_url)])
     if not rows:
         return None
     return InlineKeyboardMarkup(rows)
@@ -819,45 +931,24 @@ def _is_safe_button_url(value: str) -> bool:
 
 
 def _format_flow_prompt(user_data: dict | None, text: str) -> str:
-    if user_data is None or _is_terminal_flow_text(text):
+    if not user_data or "natal_birth_input" in user_data:
         return text
-    summary = "\n".join(_draft_lines(user_data))
-    return f"{text}\n\nЧерновик:\n{summary}\n\nСообщения с датой, временем и местом я удаляю из чата после обработки."
-
-
-def _is_terminal_flow_text(text: str) -> bool:
-    return text.startswith(("Считаю карту", "Карта готова", "Отменено.", "Данные не найдены", "Не удалось построить"))
-
-
-def _draft_lines(user_data: dict) -> list[str]:
+    lines = [text]
     date_text = _draft_date_text(user_data)
-    if _is_matrix_only_flow(user_data):
-        focus = str(user_data.get("natal_focus") or "—")
-        return [
-            "Тип: матрица судьбы",
-            f"Дата: {date_text}",
-            "Время и место: не используются",
-            f"Фокус: {focus}",
-        ]
-    precision = user_data.get("natal_time_precision")
-    time_value = str(user_data.get("natal_time_value") or "")
-    time_text = "—"
-    if isinstance(precision, TimePrecision):
-        time_text = _TIME_PRECISION_RESULT_LABELS.get(precision, precision.value)
-        if time_value:
-            time_text = f"{time_text}, {time_value}"
-    elif precision:
-        time_text = str(precision)
-    country = str(user_data.get("natal_country") or user_data.get("natal_country_code") or "—")
-    place = str(user_data.get("natal_place") or "—")
-    focus = str(user_data.get("natal_focus") or "—")
-    return [
-        f"Дата: {date_text}",
-        f"Время: {time_text}",
-        f"Страна: {country}",
-        f"Город: {place}",
-        f"Фокус: {focus}",
-    ]
+    if date_text != "-":
+        lines.extend(["", f"Дата · {date_text}"])
+    if not _is_matrix_only_flow(user_data):
+        precision = user_data.get("natal_time_precision")
+        if isinstance(precision, TimePrecision):
+            time_text = _TIME_PRECISION_RESULT_LABELS[precision]
+            if value := user_data.get("natal_time_value"):
+                time_text += f", {value}"
+            lines.append(f"Время · {time_text}")
+        if place := user_data.get("natal_place"):
+            lines.append(f"Место · {place}")
+    if user_data.get("natal_report_type") is not None or date_text != "-":
+        lines.extend(["", "Сообщения с данными рождения я по возможности удаляю после обработки."])
+    return "\n".join(lines)
 
 
 async def on_start_during_natal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1016,11 +1107,21 @@ def _choice_rows(
 
 
 def _mode_keyboard() -> InlineKeyboardMarkup:
-    rows = _choice_rows("natal_mode", (("step", "Заполнить пошагово"), ("cancel", "Отмена")), 1)
+    rows = _choice_rows("natal_mode", (("choose", "Заполнить пошагово"), ("cancel", "Отмена")), 1)
     webapp_url = _natal_form_webapp_url()
     if webapp_url:
         rows.insert(0, [InlineKeyboardButton("Заполнить в приложении", web_app=WebAppInfo(url=webapp_url))])
     return InlineKeyboardMarkup(rows)
+
+
+def _format_keyboard() -> InlineKeyboardMarkup:
+    choices = (
+        ("combined", "Карта и матрица"),
+        ("step", "Натальная карта"),
+        ("matrix", "Матрица судьбы"),
+        ("cancel", "Отмена"),
+    )
+    return InlineKeyboardMarkup(_choice_rows("natal_mode", choices, 1))
 
 
 def _natal_form_webapp_url() -> str:
@@ -1040,8 +1141,18 @@ def _webapp_base_url() -> str:
     return webhook_url.split("/webhook", 1)[0].rstrip("/")
 
 
-def _confirm_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(_choice_rows("natal_confirm", (("yes", "Построить"), ("cancel", "Отмена")), 2))
+def _edit_choices(report_type: ReportType) -> dict[str, str]:
+    if report_type == ReportType.DESTINY_MATRIX:
+        return {"date": "Изменить дату", "focus": "Изменить тему"}
+    return {"date": "Изменить дату", "time": "Время", "place": "Место", "focus": "Тему"}
+
+
+def _confirm_keyboard(report_type: ReportType | None = None) -> InlineKeyboardMarkup:
+    rows = _choice_rows("natal_confirm", (("yes", "Создать разбор"),), 1)
+    if report_type is not None:
+        rows.extend(_choice_rows("natal_confirm", _edit_choices(report_type).items(), 2))
+    rows.append([InlineKeyboardButton("Отмена", callback_data="natal_confirm:cancel")])
+    return InlineKeyboardMarkup(rows)
 
 
 def _time_precision_keyboard() -> InlineKeyboardMarkup:
@@ -1056,7 +1167,7 @@ async def _show_time_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await _show_flow_prompt(
         update,
         context,
-        "Время рождения: выберите час и минуты кнопками.",
+        "Выберите время рождения кнопками или введите его в формате ЧЧ:ММ.",
         reply_markup=_time_picker_keyboard(user_data),
     )
 
@@ -1167,7 +1278,7 @@ async def _show_date_picker(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await _show_flow_prompt(
         update,
         context,
-        "Дата рождения: выберите день, месяц и год кнопками.",
+        "Выберите дату рождения кнопками или введите её в формате ДД.ММ.ГГГГ.",
         reply_markup=_date_picker_keyboard(user_data),
     )
 
@@ -1380,27 +1491,31 @@ def _local_city_queries(place: str) -> list[str]:
 
 
 def _confirmation_text(birth_input: BirthInput) -> str:
-    if birth_input.report_type == ReportType.DESTINY_MATRIX:
-        return (
-            "Проверьте данные:\n\n"
-            "Тип: матрица судьбы\n"
-            f"Дата: {_format_birth_date_for_confirmation(birth_input.birth_date)}\n"
-            "Время и место: не используются\n"
-            f"Фокус: {birth_input.focus}\n"
-            "Ограничения: это архетипическая модель по дате рождения, не астрономический расчет."
+    titles = {
+        ReportType.NATAL: "Натальная карта",
+        ReportType.COMBINED: "Натальная карта и матрица судьбы",
+        ReportType.DESTINY_MATRIX: "Матрица судьбы",
+    }
+    lines = [
+        "Проверьте данные",
+        "",
+        titles[birth_input.report_type],
+        f"Дата · {_format_birth_date_for_confirmation(birth_input.birth_date)}",
+    ]
+    if birth_input.report_type != ReportType.DESTINY_MATRIX:
+        time_text = birth_input.birth_time or "время неизвестно"
+        if birth_input.time_precision == TimePrecision.RANGE:
+            time_text = f"{birth_input.birth_time_range_start}–{birth_input.birth_time_range_end}"
+        elif birth_input.time_precision == TimePrecision.APPROXIMATE:
+            time_text = f"около {time_text}"
+        lines.extend(
+            [f"Время · {time_text}", f"Место · {birth_input.birth_place_display_name or birth_input.birth_place}"]
         )
-    time_text = birth_input.birth_time or birth_input.time_precision.value
-    limitations = ""
-    if birth_input.time_precision == TimePrecision.UNKNOWN:
-        limitations = "Без точного времени я не буду трактовать дома и асцендент как достоверные."
-    return (
-        "Проверьте данные:\n\n"
-        f"Дата: {_format_birth_date_for_confirmation(birth_input.birth_date)}\n"
-        f"Время: {time_text}\n"
-        f"Место: {birth_input.birth_place}\n"
-        f"Фокус: {birth_input.focus}\n"
-        f"Ограничения: {limitations or 'нет'}"
-    )
+    focus = _FOCUS_RESULT_LABELS.get(birth_input.focus, "общий разбор")
+    lines.append(f"Тема · {focus}")
+    if note := _precision_note(birth_input):
+        lines.extend(["", note])
+    return "\n".join(lines)
 
 
 def _format_birth_date_for_confirmation(value: str) -> str:
@@ -1414,61 +1529,35 @@ def _format_birth_date_for_confirmation(value: str) -> str:
 
 
 def _birth_input_from_steps(user_data: dict) -> BirthInput:
+    birth_date = normalize_birth_date(str(user_data.get("natal_date") or ""))
+    focus = normalize_focus(str(user_data.get("natal_focus") or "general"))
     if _is_matrix_only_flow(user_data):
         return BirthInput(
-            birth_date=_normalize_step_birth_date(str(user_data.get("natal_date") or "")),
+            birth_date=birth_date,
             time_precision=TimePrecision.UNKNOWN,
-            birth_place="",
-            focus=_normalize_step_focus(str(user_data.get("natal_focus") or "general")),
+            focus=focus,
             report_type=ReportType.DESTINY_MATRIX,
         )
     precision = user_data.get("natal_time_precision", TimePrecision.UNKNOWN)
-    time_value = user_data.get("natal_time_value")
-    table = (
-        f"Дата рождения: {user_data.get('natal_date', '')}\n"
-        f"Время рождения: {precision.value if isinstance(precision, TimePrecision) else precision}\n"
-        f"Если точное или примерное: {time_value or ''}\n"
-        f"Если диапазон: {time_value or ''}\n"
-        f"Страна рождения: {user_data.get('natal_country_code', '')}\n"
-        f"Место рождения: {user_data.get('natal_place', '')}\n"
-        f"Фокус разбора: {user_data.get('natal_focus', 'general')}"
+    single, start, end = parse_birth_time(precision, str(user_data.get("natal_time_value") or ""))
+    city = user_data.get("natal_place_data") or {}
+    return BirthInput(
+        birth_date=birth_date,
+        time_precision=precision,
+        birth_time=single,
+        birth_time_range_start=start,
+        birth_time_range_end=end,
+        birth_place=str(user_data.get("natal_place") or ""),
+        birth_place_country_code=user_data.get("natal_country_code"),
+        birth_place_geoname_id=city.get("geoname_id"),
+        birth_place_latitude=city.get("latitude"),
+        birth_place_longitude=city.get("longitude"),
+        birth_place_timezone=city.get("timezone"),
+        birth_place_display_name=city.get("display_name"),
+        focus=focus,
+        report_type=user_data.get("natal_report_type", ReportType.NATAL),
     )
-    birth_input = parse_birth_table(table)
-    place_data = user_data.get("natal_place_data")
-    if isinstance(place_data, dict):
-        birth_input = birth_input.model_copy(
-            update={
-                "birth_place_geoname_id": str(place_data.get("geoname_id") or ""),
-                "birth_place_country_code": user_data.get("natal_country_code"),
-                "birth_place_latitude": place_data.get("latitude"),
-                "birth_place_longitude": place_data.get("longitude"),
-                "birth_place_timezone": place_data.get("timezone"),
-                "birth_place_display_name": place_data.get("display_name"),
-            }
-        )
-    return birth_input
 
 
 def _is_matrix_only_flow(user_data: dict) -> bool:
     return user_data.get("natal_report_type") == ReportType.DESTINY_MATRIX
-
-
-def _normalize_step_birth_date(value: str) -> str:
-    stripped = value.strip()
-    try:
-        return date.fromisoformat(stripped).isoformat()
-    except ValueError:
-        pass
-    match = re.match(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\s*$", stripped)
-    if not match:
-        raise BirthInputParseError("Дата рождения должна быть в формате ДД.ММ.ГГГГ или YYYY-MM-DD.")
-    day, month, year = (int(part) for part in match.groups())
-    try:
-        return date(year, month, day).isoformat()
-    except ValueError as exc:
-        raise BirthInputParseError("Дата рождения некорректна.") from exc
-
-
-def _normalize_step_focus(value: str) -> str:
-    normalized = value.strip().lower()
-    return next((key for key, label in _FOCUS_LABELS.items() if normalized in {key, label}), normalized or "general")

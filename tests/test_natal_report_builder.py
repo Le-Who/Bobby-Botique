@@ -4,8 +4,18 @@ from pathlib import Path
 import pytest
 
 from app.natal.destiny_matrix import build_destiny_matrix_sections, calculate_destiny_matrix
-from app.natal.models import ChartData, InputQuality, NatalReport, PlanetPosition, ReportSection, TimePrecision
+from app.natal.models import (
+    Aspect,
+    ChartData,
+    House,
+    InputQuality,
+    NatalReport,
+    PlanetPosition,
+    ReportSection,
+    TimePrecision,
+)
 from app.natal.report_builder import build_hosted_report_html, build_telegraph_markdown
+from app.natal.svg_renderer import render_chart_svg
 
 
 @pytest.fixture
@@ -41,6 +51,189 @@ def sample_natal_report() -> NatalReport:
             )
         ],
     )
+
+
+def test_plain_reading_keeps_numbers_in_reference_and_links_the_short_version(sample_natal_report):
+    from app.natal.llm import _fallback_sections
+
+    chart = sample_natal_report.chart
+    chart.planets.append(PlanetPosition(key="moon", label="Луна", sign="Телец", degree_in_sign=24.09, longitude=54.09))
+    chart.aspects = [Aspect(point_a="sun", point_b="moon", aspect="square", orb=0.91)]
+    chart.destiny_matrix = calculate_destiny_matrix("2003-06-30")
+    sample_natal_report.svg = render_chart_svg(chart)
+    sample_natal_report.sections = [*_fallback_sections(chart), *build_destiny_matrix_sections(chart.destiny_matrix)]
+    html = build_hosted_report_html(sample_natal_report)
+    body = html.split('<section id="full-reading">', 1)[1].split('<details id="positions"', 1)[0]
+    digest = body.split('class="reading-digest"', 1)[1].split("</nav>", 1)[0]
+    assert "Главное за минуту" in digest
+    for topic in ("identity", "emotions", "aspects", "destiny-matrix", "destiny-money", "destiny-relationships"):
+        assert f'href="#section-{topic}"' in digest
+    assert "0,91°" not in body and "орб" not in body.lower()
+    assert 'class="reflection"' in body
+    for topic in ("summary", "destiny-matrix", "destiny-money", "destiny-relationships"):
+        chapter = body.split(f'<details id="section-{topic}"', 1)[1].split("</details>", 1)[0]
+        assert chapter.count('class="reflection"') == 1
+    assert 'class="point-math"' in html
+    positions = html.split('<details id="positions"', 1)[1]
+    assert "0,91°" in positions and "24°05′" in positions
+    assert 'data-headline="' in positions and 'data-headline="Телец"' in positions
+    mirrored = build_telegraph_markdown(sample_natal_report)
+    assert mirrored.index("Один день без планов") < mirrored.index("| Орб |")
+    assert "0,91°" in mirrored
+
+
+def test_short_reading_uses_a_matching_thought_and_a_linked_pair(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.planets.extend(
+        [
+            PlanetPosition(key="moon", label="Луна", sign="Телец", degree_in_sign=25, longitude=55),
+            PlanetPosition(key="venus", label="Венера", sign="Овен", degree_in_sign=23, longitude=23),
+        ]
+    )
+    chart.aspects = [
+        Aspect(point_a="sun", point_b="moon", aspect="square", orb=0),
+        Aspect(point_a="sun", point_b="venus", aspect="sextile", orb=2),
+    ]
+    lead = "Порой лучший способ выбрать дело — попробовать его один вечер."
+    sample_natal_report.sections = [
+        ReportSection(id="section-identity", title="Характер", body_markdown=f"**{lead}**\n\nЕщё чуть-чуть текста."),
+        ReportSection(
+            id="section-aspects",
+            title="Внутренние связи",
+            body_markdown="**Солнце и Венера — секстиль.** Выбрать вещь, которая радует.",
+        ),
+    ]
+    html = build_hosted_report_html(sample_natal_report)
+    digest = html.split('class="reading-digest"', 1)[1].split("</nav>", 1)[0]
+    assert lead in digest and "Ещё чуть-чуть" not in digest
+    assert "Солнце и Венера" in digest and "Солнце и Луна" not in digest
+    assert 'href="#full-reading">Главное</a>' in html and 'href="#chapters">Разбор</a>' in html
+    assert lead in build_telegraph_markdown(sample_natal_report).split("## Характер", 1)[0]
+
+
+@pytest.mark.parametrize("value", ["орб 0,91°", "Orb: 0.91°", "орбис 0,91 градуса", "орб 0°54′", "орбисом 1.25°"])
+def test_legacy_or_generated_measurements_stay_out_of_prose(sample_natal_report, value):
+    sample_natal_report.sections = [
+        ReportSection(
+            id="section-summary",
+            title="Свободный день",
+            body_markdown="**Солнце — Водолей 25°00′, дом 5.** Всё началось с прогулки.",
+        ),
+        ReportSection(
+            id="section-aspects",
+            title="Внутренние связи",
+            body_markdown=f"**Солнце и Луна — квадрат, {value}.** Тёплый рассказ про вечер.",
+        ),
+    ]
+    html = (
+        build_hosted_report_html(sample_natal_report)
+        .split('class="full-reading"', 1)[1]
+        .split('<details id="positions"', 1)[0]
+    )
+    assert "°" not in html and "орб" not in html.lower() and "orb" not in html.lower() and "0,91" not in html
+    assert "Солнце и Луна — квадрат." in html
+    assert "Водолей" in html and "Всё началось с прогулки." in html
+    assert "Тёплый рассказ про вечер" in html
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("Луна в Раке (25° 35′, 3-й дом) и Марс в Рыбах.", "Луна в Раке и Марс в Рыбах."),
+        ("Солнце в Деве, 12°45’, дом 5. Бывает?", "Солнце в Деве. Бывает?"),
+        ("Орбис — 0,91 градуса.\n\nВаш ответ.", "Ваш ответ."),
+        ("**Трин.**\n\n**Орб 0,91°.**\n\nЧто вы об этом думаете?", "**Трин.**\n\nЧто вы об этом думаете?"),
+        ("Пара (Orb: 0.91 deg). Остальное.", "Пара. Остальное."),
+        ("Реплика. Угол 90° (орб 0.19°). Давайте вспомним.", "Реплика. Давайте вспомним."),
+        ("Готовим при 180°C. Пауза 5 минут.", "Готовим при 180°C. Пауза 5 минут."),
+        ("Книгу «Орбита» подарили в мае.", "Книгу «Орбита» подарили в мае."),
+        ("Вечер... Уже ночь. Трин, орб 0,4°.", "Вечер... Уже ночь. Трин."),
+        ("Наклон склона 30 градусов. Солнце в Деве (1°).", "Наклон склона 30 градусов. Солнце в Деве."),
+    ],
+)
+def test_prose_retains_sentences_and_paragraphs_after_removing_measurements(source, expected):
+    from app.natal.text_safety import plain_reading_text
+
+    assert plain_reading_text(source) == expected
+    assert plain_reading_text(expected) == expected
+
+
+def test_legacy_mechanical_notes_get_a_readable_equivalent_without_touching_storage(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.planets.append(PlanetPosition(key="moon", label="Луна", sign="Телец", degree_in_sign=24.09, longitude=54.09))
+    chart.aspects = [Aspect(point_a="sun", point_b="moon", aspect="square", orb=0.91)]
+    note = "Глубокая LLM-интерпретация временно недоступна, поэтому ниже приведен базовый разбор по расчетным точкам."
+    sample_natal_report.sections = [
+        ReportSection(id="section-summary", title="Краткое резюме", body_markdown=f"{note}\n\n- Солнце: Водолей 25.0°"),
+        ReportSection(id="section-identity", title="Личное", body_markdown="Авторский текст на месте."),
+        ReportSection(id="section-aspects", title="Аспекты", body_markdown=f"{note}\n\n- sun square moon, орб 0.9°"),
+    ]
+    snapshot = sample_natal_report.model_copy(deep=True)
+    for rendered in (build_hosted_report_html(sample_natal_report), build_telegraph_markdown(sample_natal_report)):
+        assert "sun square moon" not in rendered and "LLM-интерпретация" not in rendered
+        assert "Солнце и Луна — квадрат" in rendered and "Один день без планов" in rendered
+        assert "Авторский текст на месте." in rendered
+    assert sample_natal_report == snapshot
+
+
+def test_reference_covers_all_houses_angles_aspects_and_retrograde_motion(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.input_quality = InputQuality(time_precision=TimePrecision.EXACT, houses_available=True, angles_available=True)
+    chart.houses = [House(number=i + 1, sign="Овен", cusp_longitude=30 * i) for i in range(12)]
+    chart.angles = {"ascendant": 0.5, "mc": 290}
+    chart.planets.append(
+        PlanetPosition(
+            key="mars", label="Марс", sign="Овен", longitude=29.999, degree_in_sign=29.999, retrograde=True, house=12
+        )
+    )
+    chart.aspects = [
+        Aspect(point_a="sun", point_b="mars", aspect=aspect, orb=i / 10)
+        for i, aspect in enumerate(("square", "conjunction", "trine", "opposition", "sextile"))
+    ]
+    html = build_hosted_report_html(sample_natal_report)
+    reference = html.split('<details id="positions"', 1)[1]
+    for number in range(1, 13):
+        assert f"Дом {number}<" in reference
+    assert "Середина неба" in reference and "Асцендент" in reference
+    assert "Партнёрство" in reference and "обучение" in reference.lower()
+    assert 'id="positions-houses"' in reference
+    assert 'id="positions-aspects"' in reference
+    assert "ретроградное движение" in reference
+    assert "30°" not in reference
+    for label in ("квадрат", "соединение", "трин", "оппозиция", "секстиль"):
+        assert label in reference.lower()
+    assert "sun-mars" not in reference
+    assert "соединение" in build_telegraph_markdown(sample_natal_report).lower()
+
+
+def test_diagram_links_resolve_without_scripts_even_with_partial_readings(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.destiny_matrix = calculate_destiny_matrix("2003-06-30")
+    sample_natal_report.svg = render_chart_svg(chart)
+    sample_natal_report.sections = build_destiny_matrix_sections(chart.destiny_matrix)
+    html = build_hosted_report_html(sample_natal_report)
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    assert len(ids) == len(set(ids))
+    assert set(re.findall(r'href="#([^"]+)"', html)) <= set(ids)
+    for point in chart.destiny_matrix.positions:
+        assert f"matrix-{point.key}" in ids
+    assert "period-70" in ids
+    assert {"positions-planets", "positions-matrix", "positions-rays", "positions-lines"} <= set(ids)
+    assert "3 + 6 + 5 + 14 = 28 → 2 + 8 = 10" in html
+    assert html.count('class="point-formula"') == len(chart.destiny_matrix.positions)
+    assert "**" not in html
+    assert chart.destiny_matrix.birth_date not in html
+
+
+def test_uncertain_sign_shows_both_options_and_omits_stale_house_values(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.input_quality.possible_signs = {"sun": ["Водолей", "Рыбы"]}
+    chart.planets[0].house = 6
+    chart.houses = [House(number=6, sign="Телец", cusp_longitude=33)]
+    html = build_hosted_report_html(sample_natal_report)
+    assert "Водолей или Рыбы" in html
+    assert "дом 6" not in html.lower()
+    assert "Телец" not in html
 
 
 def test_hosted_report_contains_svg_and_section_ids(sample_natal_report: NatalReport):
@@ -102,15 +295,15 @@ def test_hosted_report_formats_destiny_periods_as_separate_cards(sample_natal_re
     sample_natal_report.sections = build_destiny_matrix_sections(sample_natal_report.chart.destiny_matrix)
 
     html = build_hosted_report_html(sample_natal_report)
-    period_html = html.split('id="section-destiny-periods"', 1)[1].split("</details>", 1)[0]
+    period_html = html.split('id="section-destiny-periods"', 1)[1].split("</section>", 1)[0]
 
     assert 'class="period-list"' in period_html
     assert period_html.count('class="period-card"') == 8
     assert "<span>0-9 лет</span><strong>3. Императрица</strong>" in period_html
     assert "<dt>Главный сюжет</dt>" in period_html
     assert "<dt>Как проявляется</dt>" in period_html
-    assert "<dt>Теневой риск</dt>" in period_html
-    assert "<dt>Практичный ориентир</dt>" in period_html
+    assert "<dt>Где можно застрять</dt>" in period_html
+    assert "<dt>Что попробовать</dt>" in period_html
     assert "- <b>0-9 лет" not in period_html
 
 
@@ -134,7 +327,8 @@ def test_hosted_report_merges_planet_sections_into_matching_life_topics(sample_n
     assert '<details id="section-thinking"' in html
     assert '<details id="section-mercury"' not in html
     assert '<span id="section-mercury" class="section-anchor" data-section-target="section-thinking"></span>' in html
-    assert "Расчетная опора: Меркурий — мышление и речь" in html
+    assert "<b>Меркурий — мышление и речь</b>" in html
+    assert "Расчетная опора" not in html
     assert "Эмпатичный интеллект" not in html.split("<summary>", 1)[1].split("</summary>", 1)[0]
     assert html.count('class="reading-card reading-disclosure"') == 1
 
@@ -470,6 +664,26 @@ def test_stored_svg_cannot_load_external_resources_or_embed_active_html(sample_n
     assert "iframe" not in svg
     assert "<circle" in svg
     assert "Солнце" in svg
+
+
+def test_old_wheel_uses_recorded_coordinates_to_make_its_aspects_selectable(sample_natal_report):
+    chart = sample_natal_report.chart
+    chart.planets.append(PlanetPosition(key="moon", label="Луна", longitude=55, degree_in_sign=25, sign="Телец"))
+    chart.aspects = [Aspect(point_a="sun", point_b="moon", aspect="square", orb=0)]
+    stored = (
+        '<svg viewBox="60 60 680 720" role="img" aria-labelledby="chart-title chart-desc">'
+        '<title id="chart-title">Натальная карта</title><desc id="chart-desc">Круговая схема планет, аспектов и домов.</desc>'
+        '<line data-aspect="square" x1="210" y1="135" x2="212" y2="311"/>'
+        '<a href="#section-sun"><circle r="17"/></a><a href="#section-moon"><circle r="17"/></a></svg>'
+    )
+    sample_natal_report.svg = stored
+    html = build_hosted_report_html(sample_natal_report)
+    assert 'data-points="sun moon"' in html
+    assert 'data-marker="moon"' in html
+    assert sample_natal_report.svg == stored
+    chart.planets.pop()
+    html = build_hosted_report_html(sample_natal_report)
+    assert 'data-points="sun moon"' not in html and 'x1="210"' in html
 
 
 def test_stored_legacy_svg_retains_geometry_local_filters_and_navigation(sample_natal_report):
