@@ -137,8 +137,39 @@ def test_legacy_or_generated_measurements_stay_out_of_prose(sample_natal_report,
 
 
 @pytest.mark.parametrize(
+    "note",
+    [
+        "орбис 0,91°, угол 90°",
+        "орбис 0,91°; угол 90°",
+        "орбис 0,91° и угол 90°",
+        "угол 90° · Orb: 0.91 deg",
+        "угол 90°/орбис 0,91 градуса",
+        "",
+        " и",
+    ],
+)
+def test_compound_measurements_leave_no_parentheses_in_either_report(sample_natal_report, note):
+    sample_natal_report.sections = [
+        ReportSection(
+            id="section-aspects",
+            title=f"Близость ({note})",
+            body_markdown=f"Луна и Венера ({note}). Вам важно тепло (даже в мелочах).",
+        )
+    ]
+    for rendered in (build_hosted_report_html(sample_natal_report), build_telegraph_markdown(sample_natal_report)):
+        assert "Близость" in rendered and "Близость (" not in rendered
+        assert "Луна и Венера. Вам важно тепло (даже в мелочах)." in rendered
+
+
+@pytest.mark.parametrize(
     ("source", "expected"),
     [
+        ("**Пара ( угол 90° и орб 0°54′ ).** А вы?", "**Пара.** А вы?"),
+        ("Пара (90°, 3-й дом; орб 0,9° и угол 90°) рядом.", "Пара рядом."),
+        ("Пара (утром и вечером, орб 0,9°, угол 90°).", "Пара (утром и вечером)."),
+        ("Вместе (и дома, и в пути). Трин (орб 0,4°).", "Вместе (и дома, и в пути). Трин."),
+        ("Пауза () перед ответом ( и).", "Пауза перед ответом."),
+        ("Метод sleep() и [ссылка]().", "Метод sleep() и [ссылка]()."),
         ("Луна в Раке (25° 35′, 3-й дом) и Марс в Рыбах.", "Луна в Раке и Марс в Рыбах."),
         ("Солнце в Деве, 12°45’, дом 5. Бывает?", "Солнце в Деве. Бывает?"),
         ("Орбис — 0,91 градуса.\n\nВаш ответ.", "Ваш ответ."),

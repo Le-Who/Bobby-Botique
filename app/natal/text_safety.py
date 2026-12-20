@@ -28,10 +28,13 @@ _ORB = rf"\b(?:орб(?:ис)?(?:ом|а)?|orb)\b[ \t]*(?:[:=—-][ \t]*)?{_NUMB
 _HOUSE = r"(?:дом[ \t]*\d{1,2}|\d{1,2}(?:-й)?[ \t]*дом)\b"
 _COORDINATE = rf"\b(?:угол[ \t]+{_NUMBER}[ \t]*{_UNIT}|{_NUMBER}[ \t]*{_DEGREES})(?:,[ \t]*{_HOUSE})?"
 _ANNOTATION = rf"(?:{_ORB}|{_COORDINATE})(?!\w)"
+_NOTE_SEPARATOR = r"[ \t]*(?:[,;·/]|и\b)[ \t]*"
+_PARENTHESIZED_NOTE = rf"\([ \t]*{_ANNOTATION}(?:{_NOTE_SEPARATOR}{_ANNOTATION})*+[ \t]*\)"
 _CALCULATION_NOTE = re.compile(
-    rf"[ \t]?(?:[,;:·—][ \t]*)?(?:\([ \t]*{_ANNOTATION}[ \t]*\)|{_ANNOTATION})",
+    rf"[ \t]?(?:[,;:·—][ \t]*)?(?:{_PARENTHESIZED_NOTE}|{_ANNOTATION})",
     re.IGNORECASE,
 )
+_LEGACY_EMPTY_NOTE = re.compile(r"(?:^|[ \t])\([ \t]*(?:и|/)?[ \t]*\)", re.IGNORECASE | re.MULTILINE)
 
 
 def plain_reading_text(markdown: str) -> str:
@@ -41,7 +44,8 @@ def plain_reading_text(markdown: str) -> str:
         "Вот как могут сочетаться ваши привычки и желания.",
     )
     clean, removed = _CALCULATION_NOTE.subn("", clean)
-    if removed:
+    clean, remnants = _LEGACY_EMPTY_NOTE.subn("", clean)
+    if removed or remnants:
         clean = re.sub(r"(?m)^[ \t]*(?:[-•][ \t]*)?\*{0,2}[.,]?\*{0,2}[ \t]*$", "", clean)
         clean = re.sub(r"(?<!\.)([.!?])\.(?!\.)", r"\1", clean)
         clean = re.sub(r"(?m)^\.[ \t]+", "", clean)
