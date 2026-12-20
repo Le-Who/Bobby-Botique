@@ -111,9 +111,16 @@ async def test_trivia_semantic_routes_use_distinct_ordered_plans(monkeypatch):
 @pytest.mark.asyncio
 async def test_natal_interpretation_and_repair_keep_explicit_plan(monkeypatch):
     from app.natal import llm
+    from app.natal.models import ChartData, InputQuality, TimePrecision
 
     calls = []
-    chart = SimpleNamespace()
+    chart = ChartData(
+        input_quality=InputQuality(
+            time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
+        ),
+        planets=[],
+        aspects=[],
+    )
     valid_section = llm.ReportSection(id="section-summary", title="Summary", body_markdown="Text")
 
     async def resolve(process_id, baseline):
