@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.natal.models import ReportSection
-from app.natal.reading_stats import ReadingRun
+from app.natal.reading_stats import ReadingRun, failure_reason
 from app.natal.text_safety import contains_user_facing_blocked_language, plain_reading_text
 from app.utils.json_compat import json
 
@@ -177,7 +177,7 @@ async def edit_chapters(
             if edits and checked.issues:
                 run.reasons.update("repair_" + reason for reason in checked.issues.values())
         except Exception as exc:
-            run.reasons["repair_" + type(exc).__name__] += 1
+            run.reasons["repair_" + failure_reason(exc)] += 1
 
     fallback = {s.id: s for s in local}
     result = []

@@ -6,7 +6,27 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
 
+from app.errors import extract_error_code
 from app.providers.stream_types import StreamCompleted
+
+
+def failure_reason(exc: Exception) -> str:
+    """Keep only known categories, never provider text or exception payloads."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, RuntimeError) and exc.args and isinstance(exc.args[0], str):
+        message = exc.args[0]
+        if code := extract_error_code(message):
+            return code.value.lower()
+        if message == "No Gemini keys available for the requested model plan":
+            return "no_keys"
+        if message.startswith("Local quota limit reached for "):
+            return "quota_exceeded"
+    if isinstance(exc, ConnectionError):
+        return "network"
+    if isinstance(exc, ValueError):
+        return "invalid_request"
+    return "unavailable"
 
 
 @dataclass(slots=True)

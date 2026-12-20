@@ -22,7 +22,27 @@ async def test_synthetic_editor_recovers_one_without_touching_the_other_nine(cle
     assert result["before_ok"] == 9 + int(clean)
     assert result["simulated_missing"] == int(clean)
     assert result["fixed"] == 1 and result["kept"] == 9 and result["changed_good"] == 0
+    assert "## section-growth | " in send.await_args.args[2]
     assert send.await_count == 2 and "ужином" not in send.await_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_failed_edit_reports_the_rejection_without_text(monkeypatch):
+    chart = await natal_compare.synthetic_chart()
+    send = AsyncMock(side_effect=[_readable_response(), "## section-growth | Учёба\nВам суждено потерять работу."])
+    monkeypatch.setattr(natal_compare.llm, "_ask", send)
+    result = await natal_compare.compare(chart, natal_compare.GEMINI_PRIMARY_MODEL)
+    assert result["complete"] == 0 and result["repair_unsafe"] == 1 and result["local"] == 1
+    assert result["kept"] == 9 and "работу" not in str(result)
+
+
+def test_error_codes_exclude_provider_text():
+    from app.errors import ErrorCode, tag_error
+    from app.natal.reading_stats import failure_reason
+
+    assert failure_reason(RuntimeError("No Gemini keys available for the requested model plan")) == "no_keys"
+    assert failure_reason(RuntimeError(tag_error(ErrorCode.RATE_LIMIT, "private"))) == "rate_limit"
+    assert failure_reason(RuntimeError("private")) == "unavailable"
 
 
 def test_compare_requires_live_flag_and_suppresses_private_errors(monkeypatch, capsys):

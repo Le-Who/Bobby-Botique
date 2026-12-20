@@ -16,7 +16,7 @@ from app.natal import llm
 from app.natal.calculator import calculate_chart
 from app.natal.models import BirthInput, ChartData, ResolvedBirthData, TimePrecision
 from app.natal.reading_editor import edit_chapters, parse_sections, review
-from app.natal.reading_stats import ReadingRun
+from app.natal.reading_stats import ReadingRun, failure_reason
 from app.process_policies import resolve_policy_value
 from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 
@@ -71,6 +71,7 @@ async def compare(chart: ChartData, model: str) -> dict[str, int]:
         "kept": run.original,
         "changed_good": changed,
         "repair_tokens": run.repair_tokens if run.repair_tokens is not None else -1,
+        **{key: value for key, value in run.reasons.items() if key.startswith("repair_")},
         "complete": int(len(after) == len(titles) and not changed and run.repaired == run.requested),
     }
 
@@ -92,10 +93,8 @@ async def run_comparison() -> dict[str, dict[str, int]]:
             for label, model in (("gemini", GEMINI_PRIMARY_MODEL), ("gpt", "openai-direct/gpt-6-luna")):
                 try:
                     results[label] = await compare(chart, model)
-                except TimeoutError:
-                    results[label] = {"timeout": 1}
-                except Exception:
-                    results[label] = {"unavailable": 1}
+                except Exception as exc:
+                    results[label] = {failure_reason(exc): 1}
             return results
     finally:
         await db_manager.close()

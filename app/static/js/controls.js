@@ -424,7 +424,10 @@
     if (!rows.length) stats.append(element("p", "muted", "Пока нет разборов."));
     const names = {missing:"нет главы", unsafe:"небезопасный фрагмент", contradiction:"расхождение с расчётом",
       loop:"зацикливание", short:"обрыв", abstract:"абстракция", repetition:"повтор", questions:"много вопросов",
-      format:"нет заголовков", empty:"пустой ответ", TimeoutError:"истекло время", RuntimeError:"сбой запроса"};
+      format:"нет заголовков", empty:"пустой ответ", timeout:"истекло время", unavailable:"сбой запроса",
+      network:"сетевая ошибка", no_keys:"нет доступных ключей", invalid_key:"недействительный ключ",
+      keys_exhausted:"ключи недоступны", quota_exceeded:"квота исчерпана", rate_limit:"лимит запросов",
+      overloaded:"перегрузка", invalid_request:"неверный запрос", invalid_response:"неверный ответ"};
     const share = (n,total) => total ? n + " из " + total + " (" + Math.round(n*100/total) + "%)" : "—";
     for (const r of rows) {
       const label = (model,tier) => model + " · " + (tier === "default" ? "Standard" : tier);

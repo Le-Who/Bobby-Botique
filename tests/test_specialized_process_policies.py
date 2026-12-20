@@ -252,7 +252,7 @@ async def test_incomplete_natal_flex_stream_discards_partial_text_and_stays_loca
     Router.execute_gemini_model_plan.assert_not_awaited()
     from app.natal.reading_stats import _RECENT
 
-    assert _RECENT[-1].calls == 1 and _RECENT[-1].reasons["RuntimeError"] == 1
+    assert _RECENT[-1].calls == 1 and _RECENT[-1].reasons["unavailable"] == 1
     assert "Фрагмент до обрыва" not in caplog.text
 
 
