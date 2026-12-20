@@ -416,6 +416,42 @@
     });
   }
 
+  function readingStats(id) {
+    const stats = element("details", "process-info");
+    stats.append(element("summary", "", "Качество разборов и расход редактора"));
+    const rows = (drafts.getSnapshot().reading_statistics || []).filter(row => row.process === id);
+    stats.append(element("p","muted","Последние 500 разборов карты и матрицы в этом процессе с момента запуска. Обновляются кнопкой «Обновить данные»."));
+    if (!rows.length) stats.append(element("p", "muted", "Пока нет разборов."));
+    const names = {missing:"нет главы", unsafe:"небезопасный фрагмент", contradiction:"расхождение с расчётом",
+      loop:"зацикливание", short:"обрыв", abstract:"абстракция", repetition:"повтор", questions:"много вопросов",
+      format:"нет заголовков", empty:"пустой ответ", TimeoutError:"истекло время", RuntimeError:"сбой запроса"};
+    const share = (n,total) => total ? n + " из " + total + " (" + Math.round(n*100/total) + "%)" : "—";
+    for (const r of rows) {
+      const label = (model,tier) => model + " · " + (tier === "default" ? "Standard" : tier);
+      const total = r.original+r.repaired+r.local;
+      const heading = r.model === "local" ? "Локальный разбор" : label(r.model,r.tier);
+      stats.append(element("strong","",heading));
+      stats.append(element("p","muted",r.count+" разборов · в среднем "+(r.average_ms/1000).toFixed(1)+" с"));
+      if (r.model !== "local") stats.append(element("p","","С первой попытки — "+share(r.first_pass,r.count)+" · с редактурой — "+share(r.repairs,r.count)));
+      stats.append(element("p","","Исходные главы — "+share(r.original,total)+" · локальные — "+share(r.local,total)));
+      if (r.repairs) {
+        stats.append(element("p","","Редактор "+label(r.editor,r.editor_tier)+" · исправлено глав — "+share(r.repaired,r.requested)));
+        stats.append(element("p","muted","Дополнительно "+r.repair_tokens+" токенов по "+share(r.measured,r.repairs)+" запросам. Остальной расход неизвестен."));
+        if (r.measured) {
+          const field=element("label","field","Средняя цена миллиона токенов для оценки расходов");
+          const rate=element("input","");rate.type="number";rate.step="any";rate.min="0";rate.placeholder="В валюте вашего тарифа";
+          const cost=element("span","muted");
+          rate.addEventListener("input",()=>{cost.textContent=rate.value && rate.validity.valid ? "Оценка за учтённые токены ≈ "+(rate.valueAsNumber*r.repair_tokens/1000000).toLocaleString("ru",{maximumFractionDigits:6}) : "";});
+          field.append(rate,cost);stats.append(field);
+        }
+      }
+      const reasons = Object.entries(r.reasons).map(([key,count]) => (key.startsWith("repair_") ? "редактор · " : "")+
+        (names[key.replace(/^repair_/,"")] || key)+" × "+count);
+      if (reasons.length) stats.append(element("p","muted",reasons.join(", ")));
+    }
+    return stats;
+  }
+
   function renderProcess(item) {
     const id = String(item.id);
     const pollinations = id === "image.pollinations";
@@ -441,6 +477,9 @@
         : "Этот процесс пока не подключён к управлению. Настройка здесь недоступна."));
       return node;
     }
+    const matrix = id === "natal.matrix";
+    if (matrix || id === "natal") node.append(readingStats(id));
+    if (matrix) node.append(element("p","control-note", item.source === "admin" ? "Модель назначена. Сброс вернёт локальный разбор." : "Сейчас работает локально. Для новых разборов выберите модель и сохраните маршрут."));
     if (item.single_model) return renderLiveModel(node, item, draft);
     const legacyOpenAIRoute = ["chat", "chat.complex", "search"].includes(id);
     const standardRecovery = item.flex_standard_recovery ?? legacyOpenAIRoute;
@@ -470,7 +509,7 @@
     checkbox.checked = !!current.inherit_user_model;
     checkbox.disabled = item.user_model_allowed === false;
     if (checkbox.disabled) checkbox.title = "Модель ответа задаёт активный профиль администратора.";
-    if ((item.capabilities || []).includes("provider_order")) inherit.hidden = true;
+    if (matrix || (item.capabilities || []).includes("provider_order")) inherit.hidden = true;
     const inheritLabel = id === "natal" ? "Сначала пробовать базовую модель Gemini" : "Учитывать модель пользователя";
     inherit.append(checkbox, element("span", "", pollinations ? "Пробовать базовую модель режима первой" : inheritLabel));
     if (checkbox.disabled) inherit.append(element("span", "muted", "Активный профиль задаёт модель ответа; выбор пользователя не применяется."));
@@ -547,7 +586,7 @@
       if (value.reasoning_effort != null && reasoning.selectedOptions[0]?.disabled) message(status, "Reasoning override несовместим с маршрутом. Значение осталось в черновике. Уберите переопределение или выберите совместимые модели.", true);
       if (value.reasoning_effort === "none" && value.models.includes("openai-direct/gpt-6.1-sol")) message(status, "Для GPT-6.1 Sol выберите Low, Medium, High или настройку по умолчанию.", true);
     };
-    modelRows(chain, Array.isArray(current.models) ? current.models : [], changed, choices, pickerLabel);
+    modelRows(chain, matrix && !current.models.length ? [""] : current.models, changed, choices, pickerLabel);
     strategy.addEventListener("change", changed);
     checkbox.addEventListener("change", changed);
     tier.addEventListener("change", changed);
@@ -580,7 +619,7 @@
       } catch (error) { message(status, errorText(error), true); }
     }));
     if (!pollinations || item.source === "admin") {
-      actions.append(mutationButton(pollinations ? "Сбросить общую цепочку" : "Сбросить", "quiet", () => save("process", id, status, true)));
+      actions.append(mutationButton(pollinations ? "Сбросить общую цепочку" : matrix ? "Вернуть локальный разбор" : "Сбросить", "quiet", () => save("process", id, status, true)));
     }
     actions.append(mutationButton(pollinations ? "Сохранить общую цепочку" : "Сохранить маршрут", "save", () => save("process", id, status, false)));
     staleDraftControl(node, "process", id, {

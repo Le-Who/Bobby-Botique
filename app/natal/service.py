@@ -6,9 +6,9 @@ import secrets
 from collections.abc import Awaitable, Callable
 
 from app.natal.calculator import calculate_chart
-from app.natal.destiny_matrix import build_destiny_matrix_sections, calculate_destiny_matrix, render_destiny_matrix_svg
+from app.natal.destiny_matrix import calculate_destiny_matrix, render_destiny_matrix_svg
 from app.natal.geocoding import resolve_birth_data
-from app.natal.llm import generate_interpretation
+from app.natal.llm import generate_interpretation, generate_matrix_interpretation
 from app.natal.models import BirthInput, ChartData, InputQuality, NatalReport, ReportSection, ReportType, TimePrecision
 from app.natal.private_work import capture_natal_epoch
 from app.natal.report_builder import build_telegraph_markdown, report_title
@@ -96,7 +96,12 @@ async def _create_natal_report_current(
         svg = render_destiny_matrix_svg(matrix) if matrix is not None else ""
         sections = []
     if matrix is not None:
-        sections.extend(build_destiny_matrix_sections(matrix))
+        await _check_access(access_guard)
+        sections.extend(
+            await generate_matrix_interpretation(
+                chart, user_id=user_id, chat_id=chat_id, language=birth_input.language, focus=birth_input.focus
+            )
+        )
     report_id = secrets.token_urlsafe(16)
     hosted_url = f"{webhook_url.rstrip('/')}/reports/natal/{report_id}"
     report = NatalReport(

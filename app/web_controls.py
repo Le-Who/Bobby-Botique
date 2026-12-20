@@ -568,6 +568,7 @@ def register_controls(app, require_auth) -> None:
     @require_auth
     async def controls_api():
         if request.method == "GET":
+            from app.natal.reading_stats import reading_statistics
             from app.runtime_settings.lifecycle import load_controlled_prompts, runtime_settings_scope
 
             await asyncio.to_thread(load_controlled_prompts)
@@ -580,6 +581,7 @@ def register_controls(app, require_auth) -> None:
                     degraded=snapshot.degraded,
                     csrf_token=_csrf(),
                     processes=processes,
+                    reading_statistics=reading_statistics(),
                     live_routes=live_routes.status(snapshot),
                     base_provider=await provider_routing.status(snapshot),
                     budgets=budgets.status(snapshot),

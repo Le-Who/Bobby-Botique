@@ -59,11 +59,13 @@ process.stdin.on('end',async()=>{
   const snapshot=()=>({revision,degraded:false,prompts:[],limits:[],audio:[],history:[],commands:{available:false,commands:[]},
    catalogs:[{provider:'openai',models:catalog,supported_models:[luna,terra,sol,mini],flex_models:[luna,terra,sol],
     reasoning_efforts_by_model:{[luna]:allEfforts,[terra]:allEfforts,[sol]:['low','medium','high'],[mini]:[]}}],
-   processes:[...Object.entries(routes).map(([id,value])=>({id,title:id==='chat'?'Диалог':'Ответ с поиском',group:'Общение',editable:true,user_model_allowed:false,service_tier_explicit:true,service_tiers:['default','flex'],...value,
+   processes:[...Object.entries(routes).filter(([key])=>key!=="natal.matrix").map(([id,value])=>({id,title:id==='chat'?'Диалог':'Ответ с поиском',group:'Общение',editable:true,user_model_allowed:false,service_tier_explicit:true,service_tiers:['default','flex'],...value,
     ...(id==='natal'?{title:'Натальная интерпретация',group:'Астрология',user_model_allowed:true,service_tier_explicit:!!value.service_tier,openai_model_choices:[sol,terra,luna],reasoning_efforts:allEfforts,flex_standard_recovery:false}:{}),
     ...(id==='roles.generate'?{title:'Роли: создание инструкции',user_model_allowed:true,service_tier_explicit:false,openai_model_choices:[sol,terra,luna],reasoning_efforts:allEfforts,flex_standard_recovery:false}:{}),
    })),
-    {id:'research',title:'Agentic research',models:['gemini-test'],editable:true,openai_model_choices:[],reasoning_efforts:[],service_tiers:['default']}],
+    {id:'research',title:'Agentic research',models:['gemini-test'],editable:true,openai_model_choices:[],reasoning_efforts:[],service_tiers:['default']},
+    ...(revision>=11?[{id:'natal.matrix',title:'Интерпретация матрицы судьбы',group:'Астрология',editable:true,user_model_allowed:false,service_tiers:['default','flex'],openai_model_choices:[sol,terra,luna],models:[],strategy:'sequential',...routes['natal.matrix']}]:[])],
+   reading_statistics:[{process:'natal.matrix',model:luna,tier:'flex',editor:luna,editor_tier:'flex',count:2,first_pass:1,repairs:1,requested:2,repaired:1,original:12,local:1,average_ms:100,repair_tokens:2000,measured:1,reasons:{short:2}}],
    live_routes:{provider,process_ids:['chat','search'],readiness:{openai:{configured:true},gemini:{configured:true}},can_restore_baseline:true,openai_defaults:{chat:luna,search:luna},note:'Только наличие ключей.'}});
   await page.route('**/*',async route=>{
    const path=new URL(route.request().url()).pathname;
@@ -75,6 +77,7 @@ process.stdin.on('end',async()=>{
     const body=route.request().postDataJSON();writes.push(body);assert.equal(route.request().headers()['x-csrf-token'],'tier-csrf');
     if(conflict){conflict=false;revision++;return route.fulfill({status:409,json:{error:'changed'}});}
     assert.equal(body.expected_revision,revision);
+    if(body.reset){delete routes[body.id];revision++;return route.fulfill({json:{revision}});}
     if(body.value.models?.includes(badLuna))return route.fulfill({status:400,json:{error:modelError}});
     if(body.section==='process')routes[body.id]=structuredClone(body.value);else if(body.section==='catalog')catalog=body.value;
     revision++;return route.fulfill({json:{revision}});
@@ -207,6 +210,24 @@ process.stdin.on('end',async()=>{
     assert.equal(routes.natal.service_tier,next);
     assert.equal(await natalTier.inputValue(),next);
   }
+  await search.fill('natal.matrix');
+  const matrix=page.locator('article[data-id="natal.matrix"]');
+  assert.equal(await matrix.locator('.model-input').inputValue(),'');
+  await matrix.getByText('Качество разборов и расход редактора').click();
+  await matrix.getByText(/исправлено глав — 1 из 2/).waitFor();
+  await matrix.getByPlaceholder('В валюте вашего тарифа').fill('5');
+  await matrix.getByText(/Оценка за учтённые токены ≈ 0,01/).waitFor();
+  await matrix.getByLabel('Выбрать модель OpenAI 1').selectOption(luna);
+  await matrix.getByLabel('Тариф обработки',{exact:true}).selectOption('flex');
+  await matrix.getByRole('button',{name:'Сохранить маршрут',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#revision').textContent.includes('12'));
+  assert.deepEqual(routes['natal.matrix'].models,[luna]);
+  assert.equal(routes['natal.matrix'].service_tier,'flex');
+  assert.equal(routes.natal.service_tier,'default');
+  await matrix.getByRole('button',{name:'Вернуть локальный разбор'}).click();
+  await page.waitForFunction(()=>document.querySelector('#revision').textContent.includes('13'));
+  assert.equal(writes.at(-1).reset,true);
+  assert.equal(await matrix.locator('.model-input').inputValue(),'');
   assert.deepEqual(errors,[]);
   process.stdout.write('Model/tier save, incompatible combination, CAS conflict, profile round-trip, catalog addition and mobile passed.\n');
  }finally{await browser.close();}

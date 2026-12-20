@@ -115,7 +115,9 @@ def build_hosted_report_html(report: NatalReport, *, script_nonce: str = "") -> 
     result_shell = _result_shell(report, title, visual_layers, display_sections, digest=digest)
     positions_html = _positions_reference_html(positions)
     has_natal = bool(report.chart.planets)
-    if has_natal:
+    if report.chart.matrix_model_requested:
+        privacy = "Числа матрицы рассчитаны локально. Для разбора модели передаются темы и значения символов без даты рождения."
+    elif has_natal:
         privacy = "Конфиденциальность: интерпретация строится по расчетным данным натальной карты."
     elif report.chart.destiny_matrix is not None:
         privacy = "Конфиденциальность: матрица рассчитана локально, без передачи данных языковой модели."
@@ -882,6 +884,10 @@ def _planet_target_section(planet_key: str, section_ids: set[str]) -> str | None
 
 _CHAPTER_TOPICS = {
     "section-summary": "Главное",
+    "section-gift": "Ваш дар",
+    "section-hurt": "Уязвимость",
+    "section-partner": "В паре",
+    "section-advice": "Совет кота",
     "section-love": "Любовь",
     "section-destiny-matrix": "Сильная сторона",
     "section-destiny-comfort": "Отдых",

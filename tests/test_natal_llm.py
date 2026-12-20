@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -341,7 +342,7 @@ def test_prompt_redacts_raw_birth_details_from_quality_warnings():
 
 
 @pytest.mark.parametrize("prompt_stage", ["initial", "repair"])
-def test_combined_prompt_omits_matrix_birth_date_but_keeps_calculated_positions_and_lines(prompt_stage):
+def test_natal_prompts_exclude_the_entire_matrix_even_in_combined_reports(prompt_stage):
     matrix = calculate_destiny_matrix("2003-06-30")
     chart = ChartData(
         input_quality=InputQuality(
@@ -358,17 +359,9 @@ def test_combined_prompt_omits_matrix_birth_date_but_keeps_calculated_positions_
     else:
         prompt = _build_interpretation_repair_prompt(chart, "ru", "general", "## section-summary | Резюме\nПример.")
     payload, _ = json.JSONDecoder().raw_decode(prompt.split("ChartData JSON:\n", 1)[1])
-    matrix_payload = payload["destiny_matrix"]
-
-    assert "birth_date" not in matrix_payload
-    assert "2003-06-30" not in prompt
-    assert matrix_payload["system"] == "destiny-matrix-22"
-    center = next(position for position in matrix_payload["positions"] if position["key"] == "center")
-    assert center["arcana"] == 10
-    assert center["arcana_label"] == "Колесо Фортуны"
-    male_line = next(line for line in matrix_payload["lines"] if line["key"] == "male_line")
-    assert male_line["position_keys"] == ["male_talent", "center", "money_channel"]
-    assert male_line["summary"] == "9. Отшельник → 10. Колесо Фортуны → 19. Солнце"
+    assert "destiny_matrix" not in payload and "matrix_model_requested" not in payload
+    assert "birth_date" not in prompt and matrix.birth_date not in prompt
+    assert matrix.positions[0].arcana_label not in prompt
     assert matrix.birth_date == "2003-06-30"
 
 
@@ -554,16 +547,18 @@ def _readable_response(
 
 
 def test_natal_repair_targets_word_salad_without_demanding_filler_from_clear_chapters():
-    from app.natal.llm import _parse_sections, _sections_need_quality_repair
+    from app.natal.llm import _topics
+    from app.natal.reading_editor import parse_sections, review
 
-    assert not _sections_need_quality_repair(_parse_sections(_readable_response()))
-    repeated = _parse_sections(_readable_response())
-    for section in repeated:
-        lead, _, _ = section.body_markdown.partition("\n\n")
-        section.body_markdown = lead + "\n\nВспомните, как это проявляется в вашей жизни."
-    assert _sections_need_quality_repair(repeated)
-    for problem in ("Что? Где? Когда?", "Предложение. " * 30, "Теневая сторона. " * 4, "Раскрыть ваш потенциал."):
-        assert _sections_need_quality_repair(_parse_sections(_readable_response(problem)))
+    def issues(raw):
+        return review(_topics("general"), {s.id: s for s in parse_sections(raw)}, lambda _: False).issues
+
+    assert not issues(_readable_response())
+    repeated = re.sub(r"(?m)^(?!#|\*)[^\n]+$", "Вспомните, как это проявляется в вашей жизни.", _readable_response())
+    assert "repetition" in issues(repeated).values()
+    for problem in ("Что? Где? Когда?", "Теневая сторона. " * 4, "Раскрыть ваш потенциал."):
+        assert set(issues(_readable_response(problem))) == {"section-identity"}
+    assert issues(_readable_response("Предложение. " * 30)) == {"section-identity": "loop"}
 
 
 @pytest.mark.asyncio
@@ -858,8 +853,8 @@ async def test_generate_interpretation_does_not_repair_complete_practical_struct
     [
         ("", "empty"),
         ("Ответ без заголовков.", "format"),
-        ("## section-summary | Продолжение\nАстрологическая сетка проецируется на сферу ваших интересов.", "quality"),
-        ("## section-summary | Продолжение\nВсе разделы здесь не поместились.", "quality"),
+        ("## section-summary | Продолжение\nАстрологическая сетка проецируется на сферу ваших интересов.", "abstract"),
+        ("## section-summary | Продолжение\nВсе разделы здесь не поместились.", "short"),
         ("## section-summary | Продолжение\nСолнце в Деве.", "contradiction"),
     ],
 )
@@ -875,7 +870,9 @@ async def test_invalid_repair_uses_complete_local_reading(monkeypatch, repair, r
     monkeypatch.setattr("app.providers.get_provider_router", lambda: SimpleNamespace(get_response=generate))
     sections = await generate_interpretation(chart, user_id=123, chat_id=456)
     assert generate.await_count == 2
-    assert f"stage=repair plan=gemini reason={reason}" in caplog.text
+    from app.natal.reading_stats import _RECENT
+
+    assert _RECENT[-1].reasons["repair_" + reason] >= 1
     assert "Очередной сухой ответ" not in caplog.text
     assert sections == _fallback_sections(chart)
     assert "section-identity" in {s.id for s in sections}

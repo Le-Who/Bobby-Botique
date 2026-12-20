@@ -53,7 +53,10 @@ The plain-text mirror places its reference tables after the reading.
   The report shows the arithmetic using derived values. Selecting a line
   highlights its three positions. **Какие числа связаны** reveals their
   sequence. Line and decade readings are symbolic prompts for reflection.
-  Matrix-only requests skip city resolution and language-model generation.
+  Matrix-only requests skip city resolution. Matrix readings are local by default.
+  The optional `natal.matrix` route gets the chapter topics and symbolic meanings.
+  Its input excludes the date, place, chart positions and decade table. The
+  calculations, chart references and decade readings always come from local code.
 - **Combined report.** Both diagrams and their readings share a page.
   The selected focus moves a relevant section to the front of each reading.
   The brief option keeps a smaller set of sections and the full diagrams.
@@ -62,11 +65,12 @@ The plain-text mirror places its reference tables after the reading.
   With scripts disabled, both diagrams, links, native disclosures and the
   positions list remain available.
 
-The [natal process setting](runtime-controls.md) selects Gemini or direct
-OpenAI for new interpretations. A repair uses the same model order, tier
-and reasoning setting. Both responses are checked for structure, readable
-length, repetition and consistency with the calculated signs. Missing or
-invalid readings fall back to local scenes tied to the calculated signs.
+The [two process settings](runtime-controls.md) independently select Gemini
+or direct OpenAI. A combined report keeps both inputs separate. Each reading
+can request one edit using the same model plan, tier and reasoning setting.
+The editor receives the calculation and only the chapters needing attention.
+Accepted chapters survive failed edits. A missing or unsafe chapter uses
+its local version. If generation fails, the entire reading stays local.
 When rendering a saved report, the web and text views can replace known
 previous templates from stored chart data without a model call or a write
 to storage. They keep custom text and the selected topics. The aspect chapter uses local stories
@@ -102,6 +106,13 @@ examples for reflection. The astronomical fixtures check positions only.
 - Report storage serializes chart and section payloads to JSON strings before writing JSONB columns, matching the existing asyncpg/PostgreSQL repository pattern.
 - Report retrieval rehydrates hosted reports from mapping-like database rows without depending on dict-only `.get()` behavior.
 - Storage readiness verifies that the `natal_reports` PostgreSQL table exists, has the required migration columns, and has the required partial user/date index definition before reports are enabled.
+- Manually running **Natal Smoke Test** with `compare_readings` enabled runs
+  `scripts/natal_compare.py --live` instead of the normal smoke. It uses
+  Gemini and GPT-6 Luna on the same synthetic chart, with up to four billable
+  generation requests plus retries. For each clean draft it removes one
+  chapter to test recovery (`simulated_missing=1`). The counts concern the
+  ten required chapters. A prompt flag of 1 indicates an override. A token
+  count of -1 means missing usage. No report is saved or sent.
 - `scripts/natal_smoke.py` provides a host smoke check that first verifies natal report storage, then generates a sample exact-time natal report and verifies report id, hosted URL, storage retrieval, rendered HTML SVG, section anchors, and planets. It builds hosted HTML locally from the stored report; it does not request the public HTTPS route.
 - The live smoke check validates that generated report ids are compatible with the hosted route policy and that hosted URLs end with `/reports/natal/<report_id>`.
 - `scripts/natal_maintenance.py` applies `NATAL_REPORT_TTL_DAYS` by soft-deleting expired hosted reports through `deleted_at`, so retention can be verified without physically removing audit data.

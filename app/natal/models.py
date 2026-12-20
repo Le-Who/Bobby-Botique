@@ -128,6 +128,7 @@ class ChartData(BaseModel):
     houses: list[House] = Field(default_factory=list)
     angles: dict[str, float] = Field(default_factory=dict)
     destiny_matrix: DestinyMatrixData | None = None
+    matrix_model_requested: bool = False
 
 
 class ReportSection(BaseModel):

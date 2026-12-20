@@ -660,6 +660,7 @@ class ProviderRouter:
         timeout: float | None = None,
         max_keys: int | None = None,
         on_model_used: Callable[[str], None] | None = None,
+        on_tokens: Callable[[int | None], None] | None = None,
     ) -> _ParsedResponse:
         """Execute an explicit Gemini model sequence on each key before rotation.
 
@@ -794,6 +795,8 @@ class ProviderRouter:
                 _log_key_answered(reference, model_name, False, token_count)
                 if on_model_used is not None:
                     on_model_used(model_name)
+                if on_tokens is not None:
+                    on_tokens(token_count)
                 return parsed
 
             excluded_keys.add(key_hash)

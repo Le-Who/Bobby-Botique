@@ -19,7 +19,7 @@ def test_legacy_policy_shape_and_default_tier_are_preserved():
     assert resolve_policy_value("chat", None, ("gemini-test",)).service_tier.value == "default"
 
 
-@pytest.mark.parametrize("process", [*LIVE_PROCESS_IDS, "summary", "natal"])
+@pytest.mark.parametrize("process", [*LIVE_PROCESS_IDS, "summary", "natal", "natal.matrix"])
 def test_supported_openai_process_can_choose_flex_independently_of_model(process):
     value = validate_policy(process, {"models": [LUNA], "service_tier": "flex"})
     assert value["models"] == [LUNA]
@@ -54,7 +54,10 @@ def tiers(monkeypatch):
     monkeypatch.setattr(store.db.db_manager, "pool", database)
     for name in ("get_snapshot", "set_value", "reset_value", "update_values"):
         monkeypatch.setattr(store, name, getattr(backend, name))
-    monkeypatch.setattr("app.process_policies.baseline_models", AsyncMock(return_value=("gemini-baseline",)))
+    monkeypatch.setattr(
+        "app.process_policies.baseline_models",
+        AsyncMock(side_effect=lambda key: () if key == "natal.matrix" else ("gemini-baseline",)),
+    )
     return backend
 
 
@@ -95,7 +98,7 @@ async def test_primary_writer_preserves_flex_and_rejects_incompatible_model(tier
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("process_id", ["chat", "search", "roles.generate", "natal"])
+@pytest.mark.parametrize("process_id", ["chat", "search", "roles.generate", "natal", "natal.matrix"])
 async def test_dashboard_save_preview_conflict_and_restore_include_tier(tiers, monkeypatch, process_id):
     from app import web_controls
     from app.web import quart_app
@@ -142,6 +145,10 @@ async def test_dashboard_process_capabilities_show_registered_choices_only_for_d
         by_id = {row["id"]: row for row in await list_processes()}
         catalog = next(row for row in await models.list_catalogs() if row["provider"] == "openai")
 
+    matrix = by_id["natal.matrix"]
+    assert not matrix["models"] and not matrix["user_model_allowed"]
+    assert matrix["service_tiers"] == ["default", "flex"]
+    assert matrix["openai_model_choices"] == catalog["supported_models"]
     natal = by_id["natal"]
     assert natal["openai_model_choices"] == catalog["supported_models"]
     assert natal["service_tiers"] == ["default", "flex"]

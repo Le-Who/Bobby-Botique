@@ -331,6 +331,12 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
         "Применяется к следующему запуску аудита; не запускает аудит автоматически.",
         ("app/games/daily_trivia_authoring.py", "audit_semantic_bank"),
     ),
+    "natal.matrix": _row(
+        "ProviderRouter: Gemini / OpenAI Responses, Markdown",
+        "Разбор девяти тем матрицы по рассчитанным числам и линиям без даты рождения. Локальный режим до назначения модели.",
+        "Настройка применяется к новым матрицам и совмещённым отчётам.",
+        ("app/natal/llm.py", "generate_matrix_interpretation"),
+    ),
     "natal": _row(
         "ProviderRouter: Gemini / OpenAI Responses, Markdown",
         "Интерпретация и исправление текста используют один маршрут. Для прямого OpenAI доступны Standard и Flex.",

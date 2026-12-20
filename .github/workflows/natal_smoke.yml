@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      compare_readings:
+        description: "Compare Gemini and GPT on one synthetic chart (billable, replaces smoke)"
+        type: boolean
+        default: false
 
 jobs:
   smoke-test:
@@ -31,6 +36,7 @@ jobs:
       - name: Run Natal Smoke Test on VPS
         uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
         env:
+          COMPARE_READINGS: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_readings && 'true' || 'false' }}
           NATAL_REPORTS_ENABLED: ${{ secrets.NATAL_REPORTS_ENABLED || 'false' }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         with:
@@ -39,10 +45,14 @@ jobs:
           fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.IAP_SSH_KEY }}
-          envs: NATAL_REPORTS_ENABLED, WEBHOOK_URL
+          envs: NATAL_REPORTS_ENABLED, WEBHOOK_URL, COMPARE_READINGS
           script: |
             set -e
             if [ "$(printf '%s' "$NATAL_REPORTS_ENABLED" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+              if [ "$COMPARE_READINGS" = "true" ]; then
+                docker exec tg-bot python /app/scripts/natal_compare.py --live
+                exit 0
+              fi
               echo ">>> Running natal chart live readiness smoke..."
               docker exec tg-bot python /app/scripts/natal_readiness.py \
                 --check-config \

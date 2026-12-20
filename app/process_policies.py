@@ -4,14 +4,14 @@ Catalog visibility is separate from internal process routing. An explicit plan
 never grows hidden fallback models; absent overrides retain legacy behavior.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from app.config import DEFAULT_ELEVENLABS_MODEL
-from app.providers.stream_types import ServiceTier, ThinkingLevel
+from app.providers.stream_types import ServiceTier, StreamCompleted, ThinkingLevel
 
 TTS_DEFAULT_MODELS = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
 
@@ -182,6 +182,13 @@ PROCESSES: dict[str, ProcessSpec] = {
         "Викторина: дубликаты", "Игры", "", "gemini-3.5-flash-lite", ("json",), True
     ),
     "daily.trivia.audit": ProcessSpec("Викторина: аудит банка", "Игры", "", "gemini-3.5-flash-lite", ("json",), True),
+    "natal.matrix": ProcessSpec(
+        "Интерпретация матрицы судьбы",
+        "Астрология",
+        "",
+        "",
+        note="Без назначения работает локально. Сохраните маршрут Gemini или OpenAI для новых разборов. Сброс возвращает локальный режим. Расчёты и десятилетия всегда строятся локально.",
+    ),
     "natal": ProcessSpec(
         "Натальная интерпретация",
         "Астрология",
@@ -319,6 +326,7 @@ def validate_policy(process_id: str, value: Any) -> dict[str, Any]:
         if process_id in {
             "crocodile.judge",
             "natal",
+            "natal.matrix",
             "image.prompt_extract",
             "image.translate",
             "memory.expand",
@@ -377,6 +385,8 @@ def validate_policy(process_id: str, value: Any) -> dict[str, Any]:
         raise ValueError("inherit_user_model должен быть boolean")
     if process_id in LIVE_AUDIO_IDS:
         inherit = False
+    if process_id == "natal.matrix" and inherit:
+        raise ValueError("Для матрицы нужен отдельный маршрут без наследования")
     if inherit and "provider_order" in spec.capabilities:
         raise ValueError("Порядок провайдеров не наследует модель пользователя")
     tier = value.get("service_tier", ServiceTier.DEFAULT.value)
@@ -490,7 +500,8 @@ async def list_processes() -> list[dict[str, Any]]:
                 "inherit_user_model": bool(value.get("inherit_user_model"))
                 if isinstance(value, Mapping) and process_id not in LIVE_AUDIO_IDS
                 else False,
-                "user_model_allowed": process_id not in LIVE_AUDIO_IDS
+                "user_model_allowed": process_id != "natal.matrix"
+                and process_id not in LIVE_AUDIO_IDS
                 and (active_provider(snapshot) == "baseline" or process_id not in LIVE_PROCESS_IDS),
                 "capabilities": list(spec.capabilities),
                 "strategies": ["sequential", "hedged"] if spec.hedging else ["sequential"],
@@ -559,6 +570,8 @@ async def baseline_models(process_id: str) -> tuple[str, ...]:
     from app.repos.settings_repo import get_global_setting
 
     spec = PROCESSES[process_id]
+    if process_id == "natal.matrix":
+        return ()
     primary = getattr(settings, spec.setting, spec.fallback) if spec.setting else spec.fallback
     if process_id == "tts":
         return TTS_DEFAULT_MODELS
@@ -628,6 +641,7 @@ async def execute_text_process(
     *,
     router: Any = None,
     resolved_policy: ResolvedPolicy | None = None,
+    on_completed: Callable[[StreamCompleted], None] | None = None,
     system_instruction: str | None = None,
     user_id: int | None = None,
     chat_id: int | None = None,
@@ -639,7 +653,7 @@ async def execute_text_process(
 
     from app.providers import get_provider_router
     from app.providers.request_factory import generation_request_from_history
-    from app.providers.stream_types import StreamCompleted, TextDelta, Workload
+    from app.providers.stream_types import TextDelta, Workload
 
     router = router or get_provider_router()
     policy = resolved_policy or await resolve_process(process_id, baseline)
@@ -679,6 +693,8 @@ async def execute_text_process(
                 if isinstance(event, TextDelta):
                     chunks.append(event.text)
                 elif isinstance(event, StreamCompleted):
+                    if on_completed:
+                        on_completed(event)
                     return "".join(chunks), event.usage.total
                 else:
                     raise RuntimeError("Configured model plan did not complete")

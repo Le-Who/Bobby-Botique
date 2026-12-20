@@ -121,7 +121,9 @@ async def test_natal_interpretation_and_repair_keep_explicit_plan(monkeypatch):
         planets=[],
         aspects=[],
     )
-    valid_section = llm.ReportSection(id="section-summary", title="Summary", body_markdown="Text")
+    valid_section = llm.ReportSection(
+        id="section-summary", title="Summary", body_markdown="Вы первым делом думаете о близких."
+    )
 
     async def resolve(process_id, baseline):
         assert process_id == "natal"
@@ -130,15 +132,11 @@ async def test_natal_interpretation_and_repair_keep_explicit_plan(monkeypatch):
     class Router:
         async def execute_gemini_model_plan(self, models, history, **kwargs):
             calls.append(tuple(models))
-            return "## section-summary | Summary\nText"
+            return "## section-summary | Summary\n" + ("Обрыв" if len(calls) == 1 else valid_section.body_markdown)
 
     monkeypatch.setattr(llm, "resolve_process", resolve, raising=False)
     monkeypatch.setattr(llm, "build_interpretation_prompt", lambda *args: "prompt")
     monkeypatch.setattr(llm, "_build_interpretation_repair_prompt", lambda *args: "repair")
-    monkeypatch.setattr(llm, "_parse_sections", lambda text: [valid_section])
-    monkeypatch.setattr(llm, "_sections_contradict_calculated_signs", lambda *args: False)
-    monkeypatch.setattr(llm, "_sections_need_quality_repair", lambda *args: len(calls) == 1)
-    monkeypatch.setattr(llm, "sanitize_user_facing_sections", lambda sections: sections)
     monkeypatch.setattr("app.providers.get_provider_router", lambda: Router())
 
     result = await llm.generate_interpretation(chart, user_id=1, chat_id=2)
@@ -181,7 +179,7 @@ async def test_natal_openai_plan_is_pinned_for_interpretation_and_repair(monkeyp
         async def stream(self, request):
             calls.append(request)
             yield TextDelta("## section-summary | Мой день\n")
-            yield TextDelta("Сначала." if len(calls) == 1 else "После исправления.")
+            yield TextDelta("Сначала." if len(calls) == 1 else "После исправления вы легко понимаете друг друга.")
             yield StreamCompleted(
                 finish_reason=FinishReason.from_raw("STOP"),
                 usage=TokenUsage(total=10),
@@ -190,7 +188,6 @@ async def test_natal_openai_plan_is_pinned_for_interpretation_and_repair(monkeyp
             )
 
     monkeypatch.setattr("app.providers.get_provider_router", lambda: Router())
-    monkeypatch.setattr(llm, "_sections_need_quality_repair", lambda sections: len(calls) == 1)
     chart = ChartData(
         input_quality=InputQuality(
             time_precision=TimePrecision.UNKNOWN, houses_available=False, angles_available=False
@@ -199,7 +196,7 @@ async def test_natal_openai_plan_is_pinned_for_interpretation_and_repair(monkeyp
         aspects=[],
     )
     result = await llm.generate_interpretation(chart, user_id=1, chat_id=2)
-    assert result[0].body_markdown == "После исправления."
+    assert result[0].body_markdown == "После исправления вы легко понимаете друг друга."
     resolve.assert_awaited_once()
     assert len(calls) == 2 and "Сначала." in calls[1].turns[0].parts[0].text
     for request in calls:
@@ -253,7 +250,9 @@ async def test_incomplete_natal_flex_stream_discards_partial_text_and_stays_loca
     assert len(calls) == 1 and calls[0].service_tier.value == "flex"
     Router.get_response.assert_not_awaited()
     Router.execute_gemini_model_plan.assert_not_awaited()
-    assert "stage=interpretation plan=openai reason=RuntimeError" in caplog.text
+    from app.natal.reading_stats import _RECENT
+
+    assert _RECENT[-1].calls == 1 and _RECENT[-1].reasons["RuntimeError"] == 1
     assert "Фрагмент до обрыва" not in caplog.text
 
 
