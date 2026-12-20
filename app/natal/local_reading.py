@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.natal.aspect_readings import aspect_reading, aspect_takeaway
+from app.natal.aspect_chapters import complete_aspects
+from app.natal.aspect_readings import aspect_takeaway
 from app.natal.calculator import zodiac_sign
 from app.natal.models import ChartData, PlanetPosition, ReportSection, TimePrecision
-from app.natal.placements import aspect_description, planet_reading, sign_label
+from app.natal.placements import planet_reading, sign_label
 from app.natal.planet_scenes import PLANET_SCENES
+from app.natal.reading_stats import ReadingRun
 from app.natal.text_safety import plain_reading_text, strip_user_facing_blocked_notes
 
 
@@ -242,6 +245,7 @@ def reading_digest(chart: ChartData, sections: list[ReportSection]) -> list[tupl
     ):
         add("section-summary", "Что даётся труднее")
     if chart.destiny_matrix:
+        add("section-destiny-portrait", "Что заметил кот")
         add("section-destiny-matrix", "Что ценят в вас")
         add("section-destiny-relationships", "В отношениях")
         add("section-destiny-money", "На работе")
@@ -345,23 +349,6 @@ def _chapter(chart: ChartData, section_id: str, primary: PlanetPosition, planets
     return _placement(chart, primary)
 
 
-def _aspects_text(chart: ChartData) -> str:
-    labels = {planet.key: planet.label for planet in chart.planets}
-    aspects = sorted(chart.aspects, key=lambda item: item.orb)
-    paragraphs = []
-    for aspect in aspects[:3]:
-        pair, name, _ = aspect_description(aspect, labels)
-        caution = ""
-        if chart.input_quality.moon_uncertainty and "moon" in {aspect.point_a, aspect.point_b}:
-            caution = " При другом времени рождения эта связь может измениться."
-        takeaway = aspect_takeaway(aspect)
-        heading = f"**{pair} — {name}.**"
-        if takeaway:
-            heading += f" *{takeaway}.*"
-        paragraphs.append(f"{heading}\n\n{aspect_reading(aspect)}{caution}".strip())
-    return "\n\n".join(paragraphs)
-
-
 def _first_impression(chart: ChartData) -> ReportSection | None:
     quality = chart.input_quality
     angle = chart.angles.get("ascendant")
@@ -387,17 +374,13 @@ def _first_impression(chart: ChartData) -> ReportSection | None:
     )
 
 
-def _matches_pairs(chart: ChartData, section: ReportSection) -> bool:
-    labels = {planet.key: planet.label for planet in chart.planets}
-    headings = set(re.findall(r"(?m)^\*\*([^*\n]+)\*\*", section.body_markdown))
-    expected = set()
-    for aspect in chart.aspects:
-        pair, name, _ = aspect_description(aspect, labels)
-        expected.add(f"{pair} — {name}.")
-    return bool(headings) and headings <= expected
-
-
-def complete_chart_reading(chart: ChartData, sections: list[ReportSection]) -> list[ReportSection]:
+def complete_chart_reading(
+    chart: ChartData,
+    sections: list[ReportSection],
+    *,
+    run: ReadingRun | None = None,
+    contradicts: Callable[[ReportSection], bool] | None = None,
+) -> list[ReportSection]:
     """Keep the prose and the interactive chart tied to the same calculated points."""
     result = [section for section in sections if section.id not in {"section-ascendant", "section-aspects"}]
     impression = _first_impression(chart)
@@ -405,13 +388,7 @@ def complete_chart_reading(chart: ChartData, sections: list[ReportSection]) -> l
         result.append(impression)
     if chart.aspects:
         pairs = next((section for section in sections if section.id == "section-aspects"), None)
-        if not pairs or not _matches_pairs(chart, pairs):
-            pairs = ReportSection(
-                id="section-aspects",
-                title="Как вы поступаете в разных ситуациях",
-                body_markdown=_aspects_text(chart),
-            )
-        result.append(pairs)
+        result.append(complete_aspects(chart, pairs, run, contradicts))
     return result
 
 

@@ -37,6 +37,8 @@ class ReadingRun:
     repair_model: str = ""
     repair_tier: str = ""
     calls: int = 0
+    aspect_original: int = 0
+    aspect_local: int = 0
     original: int = 0
     requested: int = 0
     repaired: int = 0
@@ -101,7 +103,9 @@ def reading_statistics() -> list[dict[str, Any]]:
                 "editor": editor,
                 "editor_tier": editor_tier,
                 "count": len(runs),
-                "first_pass": sum(r.calls == 1 and not r.local for r in runs),
+                "first_pass": sum(r.calls == 1 and not r.local and not r.aspect_local for r in runs),
+                "aspect_original": sum(r.aspect_original for r in runs),
+                "aspect_local": sum(r.aspect_local for r in runs),
                 "repairs": sum(r.calls > 1 for r in runs),
                 "requested": sum(r.requested for r in runs),
                 "repaired": sum(r.repaired for r in runs),

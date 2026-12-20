@@ -142,12 +142,15 @@ async def test_matrix_default_local_and_independent_flex_editor(chart, monkeypat
         side_effect=[
             (
                 "## section-destiny-matrix | Замена\n**Вы помните мелочи.**\n\nВы знаете, какой чай любит друг.\n"
-                "## section-destiny-money | Работа\nАркан 7 принесёт огромный доход.\n"
+                "## section-destiny-portrait | Работа\nАркан 7 принесёт огромный доход.\n"
                 "## section-destiny-relationships | Двое\nВы храните записку с первого свидания.\n"
                 "## section-destiny-periods | Время\nВыдуманная таблица десятилетий.",
                 30,
             ),
-            ("## section-destiny-money | Дело\n**Вы цените свой труд.**\n\nВы считаете время на подготовку.", 14),
+            (
+                "## section-destiny-portrait | Дело\n**Вы умеете договариваться даже в споре.**\n\nВы замечаете, что коллеги спорят о сроке, хотя каждому из них нужно утро без совещаний.",
+                14,
+            ),
         ]
     )
     monkeypatch.setattr(llm, "execute_text_process", send)
@@ -172,15 +175,17 @@ async def test_matrix_default_local_and_independent_flex_editor(chart, monkeypat
                 "degree_in_sign",
             )
         )
-        assert "section-destiny-money" in prompt and "meaning" in prompt
-    assert "section-destiny-matrix" not in prompt and "помните мелочи" not in prompt
-    assert len(sections) == 4 and sections[-1] == local[-1]
-    assert sections[0].title == local[0].title and sections[0].chart_refs == local[0].chart_refs
-    assert "цените свой труд" in sections[2].body_markdown
+        assert "section-destiny-portrait" in prompt and "meaning" in prompt and "risk" in prompt and "example" in prompt
+    assert "помните мелочи" not in prompt
+    assert sections[1:] == local
+    assert sections[0].id == "section-destiny-portrait"
+    brief = service._focus_sections(sections, "brief")
+    assert len(brief) == 5 and brief[-1] == local[-1] and brief[0] == sections[0]
+    assert "коллеги спорят" in sections[0].body_markdown
     saved = ChartData.model_validate_json(chart.model_dump_json())
     assert saved.matrix_model_requested
     html = build_hosted_report_html(NatalReport(report_id="test", user_id=1, chart=saved, sections=sections, svg=""))
-    assert "какой чай любит друг" in html and "без даты рождения" in html
+    assert "коллеги спорят" in html and "какой чай любит друг" not in html and "без даты рождения" in html
     assert "без передачи данных языковой модели" not in html
     assert "Выдуманная таблица" not in html
 

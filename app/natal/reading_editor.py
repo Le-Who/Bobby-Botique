@@ -38,6 +38,10 @@ _REASONS = {
 }
 
 
+def unsafe_text(text: str) -> bool:
+    return bool(_UNSAFE.search(text) or contains_user_facing_blocked_language(text))
+
+
 def _paragraphs(text: str) -> str:
     chunks: list[str] = []
     for paragraph in re.split(r"\n\s*\n|(?<=\*\*)[ \t]*\n", text.strip()):
@@ -123,7 +127,7 @@ def review(
         body = section.body_markdown
         text = section.title + "\n" + body
         parts = fragments(section)
-        if len(section.title) > 160 or _UNSAFE.search(text) or contains_user_facing_blocked_language(text):
+        if len(section.title) > 160 or unsafe_text(text):
             issues[key] = "unsafe"
         elif contradicts(section):
             issues[key] = "contradiction"
@@ -158,8 +162,9 @@ async def edit_chapters(
     *,
     matrix: bool = False,
 ) -> list[ReportSection]:
-    initial = review(titles, drafts, contradicts)
-    chosen = initial.chosen.copy()
+    preserved = tuple(local) if matrix else ()
+    initial = review(titles, drafts, contradicts, preserved)
+    chosen = {key: chapter for key, chapter in initial.chosen.items() if not matrix or key not in initial.issues}
     run.reasons.update(initial.issues.values())
     if initial.issues:
         targets = {key: titles[key] for key in initial.issues}
@@ -169,7 +174,9 @@ async def edit_chapters(
             edits = {s.id: s for s in parse_sections(answer, matrix=matrix)}
             if not edits:
                 run.reasons["repair_format" if answer.strip() else "repair_empty"] += 1
-            checked = review(targets, edits, contradicts, tuple(s for k, s in chosen.items() if k not in targets))
+            checked = review(
+                targets, edits, contradicts, preserved + tuple(s for k, s in chosen.items() if k not in targets)
+            )
             for key, candidate in checked.chosen.items():
                 if key not in checked.issues:
                     chosen[key] = candidate
@@ -189,18 +196,10 @@ async def edit_chapters(
                 result.append(base)
                 run.local += 1
             continue
-        if matrix and base:
-            chapter = base.model_copy(update={"body_markdown": chapter.body_markdown})
+        if matrix:
+            chapter = chapter.model_copy(update={"title": titles[key]})
         result.append(chapter)
+    if matrix and not chosen:
+        run.local = 1
     run.original = len(chosen) - run.repaired
-    if (
-        not matrix
-        and (pairs := drafts.get("section-aspects"))
-        and (
-            not _UNSAFE.search(pairs.title + "\n" + pairs.body_markdown)
-            and not contradicts(pairs)
-            and not contains_user_facing_blocked_language(pairs.body_markdown)
-        )
-    ):
-        result.append(pairs)
     return result

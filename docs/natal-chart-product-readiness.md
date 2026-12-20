@@ -54,9 +54,11 @@ The plain-text mirror places its reference tables after the reading.
   highlights its three positions. **Какие числа связаны** reveals their
   sequence. Line and decade readings are symbolic prompts for reflection.
   Matrix-only requests skip city resolution. Matrix readings are local by default.
-  The optional `natal.matrix` route gets the chapter topics and symbolic meanings.
-  Its input excludes the date, place, chart positions and decade table. The
-  calculations, chart references and decade readings always come from local code.
+  The optional `natal.matrix` route adds one portrait before the local chapters.
+  Its input includes symbolic themes, strengths, risks and example scenes.
+  It excludes the date, place, chart positions and decade table. The nine
+  chapters and decade readings remain local. If the portrait fails validation
+  after one edit, the report uses the local reading alone.
 - **Combined report.** Both diagrams and their readings share a page.
   The selected focus moves a relevant section to the front of each reading.
   The brief option keeps a smaller set of sections and the full diagrams.
@@ -66,16 +68,20 @@ The plain-text mirror places its reference tables after the reading.
   positions list remain available.
 
 The [two process settings](runtime-controls.md) independently select Gemini
-or direct OpenAI. A combined report keeps both inputs separate. Each reading
+or direct OpenAI. A combined report generates both readings concurrently with
+separate inputs under one privacy lease. It saves the chart first and matrix
+second in one report after both tasks finish and access is rechecked. Each reading
 can request one edit using the same model plan, tier and reasoning setting.
 The editor receives the calculation and only the chapters needing attention.
 Accepted chapters survive failed edits. A missing or unsafe chapter uses
 its local version. If generation fails, the entire reading stays local.
 When rendering a saved report, the web and text views can replace known
 previous templates from stored chart data without a model call or a write
-to storage. They keep custom text and the selected topics. The aspect chapter uses local stories
-if its pair headings are absent or disagree with the chart. These are
-examples for reflection. The astronomical fixtures check positions only.
+to storage. They keep custom text and the selected topics. For new readings,
+the prompt supplies the three closest pairs. Each story is checked against
+the chart independently. Reversed names and equivalent Russian aspect
+terms are normalized before linking to the wheel. Local stories fill gaps.
+The astronomical fixtures check positions only.
 
 ## Implemented paths and historical observations
 

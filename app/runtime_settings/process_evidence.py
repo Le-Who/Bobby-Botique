@@ -333,7 +333,7 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
     ),
     "natal.matrix": _row(
         "ProviderRouter: Gemini / OpenAI Responses, Markdown",
-        "Разбор девяти тем матрицы по рассчитанным числам и линиям без даты рождения. Локальный режим до назначения модели.",
+        "Модель связывает черты в одном портрете без даты рождения. Девять тем и десятилетия остаются локальными.",
         "Настройка применяется к новым матрицам и совмещённым отчётам.",
         ("app/natal/llm.py", "generate_matrix_interpretation"),
     ),

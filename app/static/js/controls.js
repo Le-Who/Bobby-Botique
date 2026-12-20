@@ -423,7 +423,7 @@
     stats.append(element("p","muted","Последние 500 разборов карты и матрицы в этом процессе с момента запуска. Обновляются кнопкой «Обновить данные»."));
     if (!rows.length) stats.append(element("p", "muted", "Пока нет разборов."));
     const names = {missing:"нет главы", unsafe:"небезопасный фрагмент", contradiction:"расхождение с расчётом",
-      loop:"зацикливание", short:"обрыв", abstract:"абстракция", repetition:"повтор", questions:"много вопросов",
+      aspect_invalid:"отклонена связь", loop:"зацикливание", short:"обрыв", abstract:"абстракция", repetition:"повтор", questions:"много вопросов",
       format:"нет заголовков", empty:"пустой ответ", timeout:"истекло время", unavailable:"сбой запроса",
       network:"сетевая ошибка", no_keys:"нет доступных ключей", invalid_key:"недействительный ключ",
       keys_exhausted:"ключи недоступны", quota_exceeded:"квота исчерпана", rate_limit:"лимит запросов",
@@ -436,7 +436,9 @@
       stats.append(element("strong","",heading));
       stats.append(element("p","muted",r.count+" разборов · в среднем "+(r.average_ms/1000).toFixed(1)+" с"));
       if (r.model !== "local") stats.append(element("p","","С первой попытки — "+share(r.first_pass,r.count)+" · с редактурой — "+share(r.repairs,r.count)));
-      stats.append(element("p","","Исходные главы — "+share(r.original,total)+" · локальные — "+share(r.local,total)));
+      if (id === "natal.matrix") stats.append(element("p","","С портретом — "+share(r.original+r.repaired,r.count)+" · только локальный разбор — "+share(r.local,r.count)));
+      else stats.append(element("p","","Исходные главы — "+share(r.original,total)+" · локальные — "+share(r.local,total)));
+      if (r.aspect_original || r.aspect_local) stats.append(element("p","","Связи планет · от модели — "+r.aspect_original+" · локальные — "+r.aspect_local));
       if (r.repairs) {
         stats.append(element("p","","Редактор "+label(r.editor,r.editor_tier)+" · исправлено глав — "+share(r.repaired,r.requested)));
         stats.append(element("p","muted","Дополнительно "+r.repair_tokens+" токенов по "+share(r.measured,r.repairs)+" запросам. Остальной расход неизвестен."));

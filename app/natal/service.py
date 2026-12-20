@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -78,30 +79,38 @@ async def _create_natal_report_current(
     await _check_access(access_guard)
     report_type = birth_input.report_type
     matrix = calculate_destiny_matrix(birth_input.birth_date) if _includes_destiny_matrix(report_type) else None
-    if _requires_natal_chart(report_type):
+    natal = _requires_natal_chart(report_type)
+    if natal:
         resolved = await resolve_birth_data(birth_input, geocoder_provider=_natal_geocoder_provider())
         chart = await calculate_chart(resolved)
-        chart.destiny_matrix = matrix
         svg = render_chart_svg(chart)
-        await _check_access(access_guard)
-        sections = await generate_interpretation(
-            chart,
-            user_id=user_id,
-            chat_id=chat_id,
-            language=birth_input.language,
-            focus=birth_input.focus,
-        )
     else:
         chart = _empty_matrix_chart(matrix)
         svg = render_destiny_matrix_svg(matrix) if matrix is not None else ""
-        sections = []
-    if matrix is not None:
-        await _check_access(access_guard)
-        sections.extend(
-            await generate_matrix_interpretation(
-                chart, user_id=user_id, chat_id=chat_id, language=birth_input.language, focus=birth_input.focus
-            )
+
+    async def read_chart() -> list[ReportSection]:
+        return await generate_interpretation(
+            chart, user_id=user_id, chat_id=chat_id, language=birth_input.language, focus=birth_input.focus
         )
+
+    async def read_matrix(source: ChartData) -> list[ReportSection]:
+        return await generate_matrix_interpretation(
+            source, user_id=user_id, chat_id=chat_id, language=birth_input.language, focus=birth_input.focus
+        )
+
+    await _check_access(access_guard)
+    if natal and matrix is not None:
+        matrix_chart = _empty_matrix_chart(matrix)
+        async with asyncio.TaskGroup() as group:
+            natal_task = group.create_task(read_chart())
+            matrix_task = group.create_task(read_matrix(matrix_chart))
+        sections = natal_task.result() + matrix_task.result()
+        chart.destiny_matrix = matrix
+        chart.matrix_model_requested = matrix_chart.matrix_model_requested
+    elif natal:
+        sections = await read_chart()
+    else:
+        sections = await read_matrix(chart)
     report_id = secrets.token_urlsafe(16)
     hosted_url = f"{webhook_url.rstrip('/')}/reports/natal/{report_id}"
     report = NatalReport(
@@ -131,6 +140,7 @@ def _focus_sections(sections: list[ReportSection], focus: str) -> list[ReportSec
             "section-identity",
             "section-emotions",
             "section-growth",
+            "section-destiny-portrait",
             "section-destiny-matrix",
             "section-destiny-relationships",
             "section-destiny-money",
@@ -148,7 +158,14 @@ def _focus_sections(sections: list[ReportSection], focus: str) -> list[ReportSec
     }.get(focus)
     if not first:
         return sections
-    return sorted(sections, key=lambda item: (item.id.startswith("section-destiny-"), item.id not in first))
+    return sorted(
+        sections,
+        key=lambda item: (
+            item.id.startswith("section-destiny-"),
+            item.id != "section-destiny-portrait",
+            item.id not in first,
+        ),
+    )
 
 
 def _requires_natal_chart(report_type: ReportType) -> bool:

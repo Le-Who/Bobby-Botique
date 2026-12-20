@@ -71,6 +71,9 @@ _PERIOD_FIELD_KEYS = {
 }
 
 
+_READING_NOTE = "Это символический разбор. Сравните примеры со своим опытом и возьмите то, что вам близко."
+
+
 def build_hosted_report_html(report: NatalReport, *, script_nonce: str = "") -> str:
     display_sections = _display_sections(report)
     display_section_ids = {section.id for section in display_sections}
@@ -157,6 +160,7 @@ def _digest_html(items: list[tuple[str, str, str]]) -> str:
         "section-love": "heart",
         "section-work-money": "work",
         "section-aspects": "link",
+        "section-destiny-portrait": "spark",
         "section-destiny-matrix": "sun",
         "section-destiny-relationships": "conversation",
         "section-destiny-money": "work",
@@ -202,7 +206,7 @@ def _full_reading_html(full_sections: list[tuple[ReportSection, str]]) -> str:
                 "destiny",
                 "Матрица судьбы",
                 "Разбор матрицы судьбы",
-                "У каждого числа своя тема. Сравните примеры со своим опытом.",
+                "Здесь можно выбрать тему и посмотреть, как она проявляется в жизни.",
                 destiny_sections,
             )
         )
@@ -594,6 +598,7 @@ def _result_shell(
         f'<h1 id="overview-title">{heading}</h1></header>'
         '<nav class="report-nav" aria-label="Разделы результата">'
         f'{links}<a href="#positions">Расчёты</a></nav>'
+        f'<p class="matrix-note">{_READING_NOTE}</p>'
         f"{_calculation_note_html(report)}{intro}"
         '<section id="overview" class="result-shell" aria-labelledby="overview-title">'
         '<p class="sr-only">Ваш результат уже готов</p>'
@@ -889,6 +894,7 @@ _CHAPTER_TOPICS = {
     "section-partner": "В паре",
     "section-advice": "Совет кота",
     "section-love": "Любовь",
+    "section-destiny-portrait": "Взгляд кота",
     "section-destiny-matrix": "Сильная сторона",
     "section-destiny-comfort": "Отдых",
     "section-destiny-relationships": "Отношения",
@@ -965,7 +971,7 @@ def _plain_text_excerpt(markdown: str, limit: int = 220) -> str:
 
 def build_telegraph_markdown(report: NatalReport) -> str:
     display_sections = _display_sections(report)
-    lines = [f"# {report_title(report)}", ""]
+    lines = [f"# {report_title(report)}", "", _READING_NOTE, ""]
     if report.hosted_url:
         lines.extend([f"Интерактивная версия: {report.hosted_url}", ""])
     digest = reading_digest(report.chart, display_sections)
