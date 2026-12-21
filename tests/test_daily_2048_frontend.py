@@ -84,6 +84,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
       goal: { type: 'tile', value: 2048, label: 'Собери кубик 2048', help: 'Слей одинаковые кубики.' }
     };
     await page.evaluate(state => window.sockets[0].receive(state), initial);
+    await page.waitForFunction(() => document.timeline.currentTime > 0);
     const moves = () => page.evaluate(() => window.sockets.at(-1).sent.filter(item => item.type === 'move'));
     const ack = async (index, board, extra = {}) => {
       const sent = await moves();

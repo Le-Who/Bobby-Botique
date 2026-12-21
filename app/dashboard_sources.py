@@ -93,11 +93,11 @@ class DashboardSourceCache:
             raise KeyError(name)
         if max_age_seconds < 0:
             raise ValueError("Source max age cannot be negative")
-        if self._closed:
-            return SourceSnapshot(
-                None, None, None, False, False, "cache_closed", self._source_scopes.get(name, self._scope)
-            )
         for _ in range(2):
+            if self._closed:
+                return SourceSnapshot(
+                    None, None, None, False, False, "cache_closed", self._source_scopes.get(name, self._scope)
+                )
             entry = self._cache.get(name)
             if entry is not None and self._clock() - entry.attempted_clock < max_age_seconds:
                 return self._copy_current(entry)

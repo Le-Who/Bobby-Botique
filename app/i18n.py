@@ -923,8 +923,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "en": "💬 Conversations",
     },
     "menu.search_toggle": {
-        "ru": "🌐 Поиск",
-        "en": "🌐 Search",
+        "ru": "🌐 Режим исследования",
+        "en": "🌐 Research mode",
     },
     "menu.help": {
         "ru": "❓ Помощь",
@@ -1079,8 +1079,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "en": "Choose a model, role, and response depth that suit the task. A custom instruction can set the tone, format, or ongoing preferences.",
     },
     "help.topic.search": {
-        "ru": "Поставьте ? перед вопросом для быстрого поиска или ?? для более подробного исследования с источниками. Ежедневный обзор можно включить и отключить отдельными командами.",
-        "en": "Put ? before a question for a quick search, or ?? for more thorough research with sources. Daily briefings can be turned on or off separately.",
+        "ru": "В обычном чате бот может сам проверить информацию в интернете. Чтобы ответить без поиска, напишите «без поиска». Поставьте ? перед вопросом для быстрого поиска или ?? для подробного исследования с источниками. /res включает или выключает исследование для каждого вопроса. Ежедневный обзор настраивается отдельно.",
+        "en": "The bot can check the web when needed in ordinary chat. Say “without search” to skip it. Use ? for a quick search or ?? for detailed research with sources. /res toggles research for every question. Daily briefings are configured separately.",
     },
     "help.topic.create": {
         "ru": "Отправьте документ, чтобы задавать вопросы по его содержимому, опишите желаемое изображение или откройте голосовой разговор. Live Audio показывается, когда он доступен в текущей установке.",
@@ -1110,7 +1110,7 @@ _STRINGS: dict[str, dict[str, str]] = {
     "help.command.setprompt": {"ru": "Задать свою инструкцию боту", "en": "Set a custom instruction"},
     "help.command.thinking": {"ru": "Настроить глубину ответа", "en": "Adjust response depth"},
     "help.command.settings": {"ru": "Открыть все настройки", "en": "Open all settings"},
-    "help.command.res": {"ru": "Включить или выключить веб-поиск", "en": "Turn web search on or off"},
+    "help.command.res": {"ru": "Переключить постоянный режим исследования", "en": "Toggle research for every question"},
     "help.command.subscribe": {"ru": "Получать ежедневный обзор", "en": "Receive a daily briefing"},
     "help.command.unsubscribe": {"ru": "Отключить ежедневный обзор", "en": "Stop the daily briefing"},
     "help.command.documents": {"ru": "Открыть мои документы", "en": "Open my documents"},
@@ -1138,8 +1138,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "help.command.horoscope_settings": {"ru": "Настроить ежедневный гороскоп", "en": "Set up daily horoscopes"},
     "help.command.horoscope_stop": {"ru": "Остановить доставку гороскопа", "en": "Stop horoscope delivery"},
     "search.unconfirmed": {
-        "ru": "Не удалось подтвердить изменение. Откройте /settings, чтобы проверить режим поиска.",
-        "en": "Could not confirm the change. Open /settings to check search mode.",
+        "ru": "Не удалось подтвердить изменение. Откройте /settings, чтобы проверить режим исследования.",
+        "en": "Could not confirm the change. Open /settings to check research mode.",
     },
     "search.on": {
         "ru": "ВКЛЮЧЕН",
@@ -1270,20 +1270,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "en": "💡 Thinking",
     },
     "settings.btn_search": {
-        "ru": "🌐 Поиск",
-        "en": "🌐 Search",
+        "ru": "🌐 Режим исследования",
+        "en": "🌐 Research mode",
     },
     "settings.btn_roles": {
         "ru": "🎭 Роли",
         "en": "🎭 Roles",
     },
     "settings.search_enabled": {
-        "ru": "✅ Включён",
-        "en": "✅ Enabled",
+        "ru": "🟢 Исследовать каждый вопрос",
+        "en": "🟢 Research every question",
     },
     "settings.search_disabled": {
-        "ru": "❌ Выключен",
-        "en": "❌ Disabled",
+        "ru": "По необходимости",
+        "en": "As needed",
     },
     "dedup.skipping": {
         "ru": "⏳ Запрос уже обрабатывается…",

@@ -32,6 +32,9 @@ class ThinkingLevel(StrEnum):
     HIGH = "high"
 
 
+SEARCH_SIGNAL = "[NEED_WEB]"
+
+
 class GroundingMode(StrEnum):
     NONE = "none"
     PROVIDED_CONTEXT = "provided_context"
@@ -159,8 +162,16 @@ class GenerationRequest:
     service_tier: ServiceTier = ServiceTier.DEFAULT
     openai_uses_model_default: bool = False
     allow_standard_recovery: bool = True
+    search_fallback_instruction: str | None = None
 
     def __post_init__(self) -> None:
+        if self.search_fallback_instruction is not None and (
+            self.workload is not Workload.INTERACTIVE
+            or self.grounding is not GroundingMode.NONE
+            or self.allow_deferred
+            or not self.search_fallback_instruction.strip()
+        ):
+            raise ValueError("A search fallback requires an ungrounded, non-deferred chat turn")
         if type(self.openai_uses_model_default) is not bool:
             raise TypeError("GenerationRequest.openai_uses_model_default must be a boolean")
         if not isinstance(self.service_tier, ServiceTier):

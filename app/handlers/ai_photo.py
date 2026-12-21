@@ -296,7 +296,7 @@ async def _handle_photo_leased_impl(
     user_id: int,
     _expected_epoch: int,
 ):
-    stop_heartbeat(placeholder_message.message_id)
+    stop_heartbeat(placeholder_message.message_id, chat_id=getattr(placeholder_message, "chat_id", None))
     cooldown = TelegramWriteCooldown()
     try:
         photo_file = await original_message.photo[-1].get_file()

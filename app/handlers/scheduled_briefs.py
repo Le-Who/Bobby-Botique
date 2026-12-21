@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -330,11 +331,10 @@ async def _generate_brief_summary(
         return {}
 
     try:
-        from google.genai import types
-
         from app.observability.workload_events import observe_workload_call
         from app.providers.gemini import get_cached_genai_client
         from app.repos.keys import get_available_gemini_key, reserve_available_gemini_key, reserve_gemini_key_usage
+        from app.repos.memory_consent import private_data_lease
 
         articles_block = ""
         if articles:
@@ -350,117 +350,62 @@ async def _generate_brief_summary(
             logger.info("Skipped stale/revoked brief summary for user %s", user_id)
             return {}
 
-        async def execute_override(model: str, selected_key: str) -> dict[str, str]:
-            async def generate() -> Any:
-                client = get_cached_genai_client(selected_key)
-                return await observe_workload_call(
-                    client.aio.models.generate_content(
-                        model=model,
-                        contents=prompt,
-                        config=build_generate_content_config(model, temperature=0.3, max_output_tokens=1200),
-                    ),
-                    workload="scheduled_brief",
-                    provider="gemini",
-                    model=model,
-                    api_key=selected_key,
-                    key_hash=hashlib.sha256(selected_key.encode()).hexdigest(),
-                    origin="scheduled_brief",
-                    input_chars=len(prompt),
-                )
-
+        def summary_lease():
             if user_id is None:
-                response = await generate()
-            else:
-                from app.repos.memory_consent import private_data_lease
+                return nullcontext(True)
+            return private_data_lease(user_id, expected_epoch, purpose="ltm:brief_summary", require_ltm=True)
 
-                async with private_data_lease(
-                    user_id, expected_epoch, purpose="ltm:brief_summary", require_ltm=True
-                ) as lease_acquired:
-                    if not lease_acquired:
-                        raise RuntimeError("Brief snapshot is no longer authorized")
-                    response = await generate()
+        async def generate(client, model: str, api_key: str, key_hash: str) -> dict[str, str]:
+            response = await observe_workload_call(
+                client.aio.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=build_generate_content_config(model, temperature=0.3, max_output_tokens=1200),
+                ),
+                workload="scheduled_brief",
+                provider="gemini",
+                model=model,
+                api_key=api_key,
+                key_hash=key_hash,
+                origin="scheduled_brief",
+                input_chars=len(prompt),
+            )
             raw = (response.text or "").strip()
             if raw.startswith("```"):
                 raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
             parsed = json.loads(raw)
-            if not isinstance(parsed, dict):
-                raise ValueError("Brief summary must be a JSON object")
+            if not isinstance(parsed, dict) or not all(isinstance(value, str) for value in parsed.values()):
+                raise ValueError("Brief summary must be a JSON object with string values")
             return parsed
 
-        override = await run_gemini_override("brief.summary", ("gemini-3.1-flash-lite",), execute_override)
+        async def execute_override(model: str, selected_key: str) -> dict[str, str]:
+            async with summary_lease() as lease_acquired:
+                if not lease_acquired:
+                    raise RuntimeError("Brief snapshot is no longer authorized")
+                client = get_cached_genai_client(selected_key)
+                return await generate(client, model, selected_key, hashlib.sha256(selected_key.encode()).hexdigest())
+
+        baseline = "gemini-3.1-flash-lite"
+        override = await run_gemini_override("brief.summary", (baseline,), execute_override)
         if override is not None:
             return override
 
-        key_data = await get_available_gemini_key(model_name="gemini-3.1-flash-lite")
+        key_data = await get_available_gemini_key(model_name=baseline)
         if not key_data:
             logger.warning("No Gemini API key available for brief generation.")
             return {}
 
         client = get_cached_genai_client(key_data["api_key"])
-
-        if user_id is None:
-            if not await reserve_gemini_key_usage(key_data["key_hash"], "gemini-3.1-flash-lite"):
-                key_data = await reserve_available_gemini_key(
-                    "gemini-3.1-flash-lite", excluded_hashes={key_data["key_hash"]}
-                )
+        async with summary_lease() as lease_acquired:
+            if not lease_acquired:
+                logger.info("Skipped stale/revoked brief summary for user %s", user_id)
+                return {}
+            if not await reserve_gemini_key_usage(key_data["key_hash"], baseline):
+                key_data = await reserve_available_gemini_key(baseline, excluded_hashes={key_data["key_hash"]})
                 if key_data is None:
                     return {}
                 client = get_cached_genai_client(key_data["api_key"])
-            response = await observe_workload_call(
-                client.aio.models.generate_content(
-                    model="gemini-3.1-flash-lite",
-                    contents=prompt,
-                    config=build_generate_content_config(
-                        "gemini-3.1-flash-lite", temperature=0.3, max_output_tokens=1200
-                    ),
-                ),
-                workload="scheduled_brief",
-                provider="gemini",
-                model="gemini-3.1-flash-lite",
-                api_key=key_data["api_key"],
-                key_hash=key_data["key_hash"],
-                origin="scheduled_brief",
-                input_chars=len(prompt),
-            )
-        else:
-            from app.repos.memory_consent import private_data_lease
-
-            async with private_data_lease(
-                user_id,
-                expected_epoch,
-                purpose="ltm:brief_summary",
-                require_ltm=True,
-            ) as lease_acquired:
-                if not lease_acquired:
-                    logger.info("Skipped stale/revoked brief summary for user %s", user_id)
-                    return {}
-                if not await reserve_gemini_key_usage(key_data["key_hash"], "gemini-3.1-flash-lite"):
-                    key_data = await reserve_available_gemini_key(
-                        "gemini-3.1-flash-lite", excluded_hashes={key_data["key_hash"]}
-                    )
-                    if key_data is None:
-                        return {}
-                    client = get_cached_genai_client(key_data["api_key"])
-                response = await observe_workload_call(
-                    client.aio.models.generate_content(
-                        model="gemini-3.1-flash-lite",
-                        contents=prompt,
-                        config=build_generate_content_config(
-                            "gemini-3.1-flash-lite", temperature=0.3, max_output_tokens=1200
-                        ),
-                    ),
-                    workload="scheduled_brief",
-                    provider="gemini",
-                    model="gemini-3.1-flash-lite",
-                    api_key=key_data["api_key"],
-                    key_hash=key_data["key_hash"],
-                    origin="scheduled_brief",
-                    input_chars=len(prompt),
-                )
-        raw = (response.text or "").strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        return json.loads(raw)  # type: ignore[return-value]
+            return await generate(client, baseline, key_data["api_key"], key_data["key_hash"])
 
     except Exception as e:
         logger.error("Brief generation failed: %s", e, exc_info=True)

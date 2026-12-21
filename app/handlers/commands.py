@@ -658,7 +658,7 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     model = menus.effective_chat_model(chat_state) or "(по умолчанию)"
     thinking = _thinking_display(chat_state)
-    search = "✅ Включён" if chat_state.search_enabled else "❌ Выключен"
+    search = t("settings.search_enabled" if chat_state.search_enabled else "settings.search_disabled")
     role = chat_state.system_prompt
     if role and len(role) > 60:
         role = role[:60] + "…"

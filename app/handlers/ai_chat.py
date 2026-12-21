@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -20,6 +21,7 @@ from app.errors import DatabaseError
 from app.handlers.ai_core import _resolve_ai_request
 from app.handlers.chat_audience import shared_audience
 from app.handlers.chat_logic import classify_resolution
+from app.handlers.chat_search import ChatSearch, prepare_chat_search
 from app.i18n import detect_language, t
 from app.observability.events import emit
 from app.prompt_registry import get_registry
@@ -28,7 +30,7 @@ from app.repos.chats import SharedTurnState, ensure_chat_generation, get_shared_
 from app.runtime_settings.lifecycle import runtime_settings_scope
 from app.utils.chat_actions import send_chat_action
 from app.utils.formatting import TelegramFormatter
-from app.utils.heartbeat import retire_heartbeat
+from app.utils.heartbeat import retire_placeholder_notice as _retire_placeholder_notice
 from app.utils.stage_indicators import STAGES_CHAT, update_stage
 from app.utils.ux_improvements import (
     make_feedback_buttons,
@@ -47,13 +49,6 @@ _DEFAULT_MODEL_CONTEXT_BUDGETS = {
 def _setting(name: str, fallback: Any) -> Any:
     value = getattr(settings, name, None) if settings is not None else None
     return fallback if value is None else value
-
-
-async def _retire_placeholder_notice(placeholder_message: Message) -> None:
-    await retire_heartbeat(
-        placeholder_message.message_id,
-        chat_id=getattr(placeholder_message, "chat_id", None),
-    )
 
 
 def _canonical_user_parts(
@@ -577,13 +572,30 @@ async def _handle_regular_chat(
     try:
         if not request_is_current(user_id, logical_request, chat_state):
             return
+        search = ChatSearch()
+        if not is_forward_batch and (user_parts is None or (len(user_parts) == 1 and isinstance(user_parts[0], str))):
+            search = await prepare_chat_search(
+                process_policy.models if process_policy.explicit else (model_used,),
+                user_message,
+                memory_used=memory_context_used,
+            )
+            if not request_is_current(user_id, logical_request, chat_state):
+                return
+        fallback_instruction = None
+        if search.fallback_instruction:
+            fallback_instruction = system_instruction + "\n\n" + search.fallback_instruction
+        if search.instruction:
+            system_instruction += "\n\n" + search.instruction
+        submitted_parts = user_parts
+        if search.evidence:
+            submitted_parts = [*(user_parts or [user_message]), "\n\n" + search.evidence]
         assembled = assembler.assemble(
             history=assembly_history,
             user_message=user_message,
             system_instruction=system_instruction,
             existing_summary=existing_summary,
             token_budget=context_budget,
-            user_parts=user_parts,
+            user_parts=submitted_parts,
         )
         provider_history = assembled.history
         chat_state.history = [
@@ -674,9 +686,12 @@ async def _handle_regular_chat(
             user_id=user_id,
             chat_id=_chat_id,
             thinking_level=effective_thinking_level,
+            grounding=search.mode,
             workload=Workload.INTERACTIVE,
             allow_deferred=False,
         )
+        if fallback_instruction:
+            request = replace(request, search_fallback_instruction=fallback_instruction)
         emit(
             "chat.route_selected",
             process_id=process_id,

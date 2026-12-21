@@ -1,13 +1,12 @@
 """Parse and strip LLM-emitted hidden tags from response text.
 
 Tags handled:
-    [VOICE]                  — voice output intent (handled by streaming.py)
+    [VOICE]                  — voice output intent
     [INTENT:draw|research|tts] — proactive intent routing
     [SUGGESTIONS: s1 | s2 | s3] — smart follow-up suggestions
 
-All parsing is **post-stream**: the full response text is scanned after
-streaming completes.  Tags are stripped from the text before it's saved
-to history or displayed.
+Drafts hide a possible suggestion suffix. Only the completed response
+populates the suggestion cache and supplies actions for delivery.
 """
 
 from __future__ import annotations
@@ -42,13 +41,28 @@ def extract_intent(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+_SUGGESTIONS_HEADER = re.compile(r"\[[^\S\r\n]*[SCС]UGGESTIONS[^\S\r\n]*:", re.IGNORECASE)
 _SUGGESTIONS_RE = re.compile(
-    r"\[[SC\u0421]UGGESTIONS:\s*(.+?)\]",
+    _SUGGESTIONS_HEADER.pattern + r"\s*([^\s\[\]][^\[\]]*|[^\S\n])\]",
     re.IGNORECASE,
 )
+_SUGGESTION_ITEM_RE = re.compile(r"[^|]+")
 
 MAX_SUGGESTIONS = 3
 MAX_SUGGESTION_LABEL_LEN = 100
+
+
+def hide_draft_suggestions(text: str) -> str:
+    """Withhold a trailing tag even when a delta splits its name."""
+    start = text.rfind("[")
+    if start < 0:
+        return text
+    if _SUGGESTIONS_HEADER.match(text, start):
+        return text[:start].rstrip()
+    suffix = text[start + 1 :].strip().upper()
+    if not suffix or (suffix[0] in "SCС" and "UGGESTIONS".startswith(suffix[1:])):
+        return text[:start].rstrip()
+    return text
 
 
 def extract_suggestions(text: str) -> tuple[str, list[dict[str, str]]]:
@@ -58,14 +72,13 @@ def extract_suggestions(text: str) -> tuple[str, list[dict[str, str]]]:
         (cleaned_text, suggestions_list) where suggestions_list contains
         dicts of {"id": short_hash, "label": visual_text}.
     """
-    m = _SUGGESTIONS_RE.search(text)
+    m = _SUGGESTIONS_RE.search(text, 0, text.rfind("]") + 1)
     if not m:
         return text, []
 
-    raw = m.group(1)
     suggestions = []
-    for s in raw.split("|"):
-        s = s.strip()
+    for item in _SUGGESTION_ITEM_RE.finditer(text, *m.span(1)):
+        s = item[0].strip()
         if not s:
             continue
 
@@ -77,8 +90,9 @@ def extract_suggestions(text: str) -> tuple[str, list[dict[str, str]]]:
         SUGGESTION_CACHE[s_id] = full_text
 
         suggestions.append({"id": s_id, "label": s})
+        if len(suggestions) == MAX_SUGGESTIONS:
+            break
 
-    suggestions = suggestions[:MAX_SUGGESTIONS]
     cleaned = text[: m.start()] + text[m.end() :]
     return cleaned, suggestions
 
@@ -90,10 +104,10 @@ def parse_response_tags(text: str) -> tuple[str, str | None, list[dict[str, str]
         (cleaned_text, intent_type, suggestions)
     """
     text, suggestions = extract_suggestions(text)
-    text, intent = extract_intent(text)
-
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text, intent, suggestions
+    text, intent = extract_intent(text) if "[" in text else (text, None)
+    if "\n\n\n" in text:
+        text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip(), intent, suggestions
 
 
 _CODE_BLOCK_RE = re.compile(r"```(?:\w*)\n(.*?)```", re.DOTALL)

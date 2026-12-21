@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -17,6 +18,7 @@ from app.providers.stream_types import (
     FailurePhase,
     FinishReason,
     GroundingReport,
+    GroundingSource,
     KeyDisposition,
     ProviderKind,
     RetryDisposition,
@@ -209,6 +211,88 @@ def retry_button(session):
         for button in row
         if button.callback_data and button.callback_data.startswith("retry_last")
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_can_search_without_losing_context_actions_or_saving_source_footer(scenario):
+    from app.providers.openai import responses_payload
+
+    s = scenario
+    url = "https://example.org/film"
+    source = GroundingSource(url, "Source")
+    invalid = GroundingSource("javascript:alert(1)", "fake")
+    terminal = replace(completion(), grounding=GroundingReport((invalid, source, source)))
+    s.scripts.extend(
+        [
+            [TextDelta("Какой фильм?"), completion()],
+            [TextDelta("Вероятно, Нолан.\n[ SUGGESTIONS: Другие фильмы | Кто играл ]"), terminal],
+        ]
+    )
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, "Стивен Нолен режиссёр", s.chat)
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, "про сны во сне, найди в интернете", s.chat)
+
+    first = await responses_payload(s.requests[0], MODEL)
+    assert "tools" not in first
+    assert "[NEED_WEB]" in first["instructions"]
+    payload = await responses_payload(s.requests[-1], MODEL)
+    assert payload["tools"] == [{"type": "web_search"}]
+    assert "tool_choice" not in payload and payload["max_tool_calls"] == 1
+    assert [item["content"][0]["text"] for item in payload["input"]] == [
+        "Стивен Нолен режиссёр",
+        "Какой фильм?",
+        "про сны во сне, найди в интернете",
+    ]
+    assert len(s.sessions) == 2
+    assert s.sessions[0].finalizations[0]["displayed_text"] == "Какой фильм?"
+    final = s.sessions[1].finalizations[0]
+    assert final["displayed_text"].count(url) == 1
+    assert "javascript" not in final["displayed_text"]
+    assert "SUGGESTIONS" not in final["displayed_text"]
+    assert final["actions"].inline_keyboard[0][0].callback_data.startswith("suggest:")
+    assert s.chat.history[-1]["parts"] == ["Вероятно, Нолан."]
+    assert not s.chat.search_enabled
+    s.grounding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_keeps_injected_private_memory_separate_from_web_lookup(scenario, monkeypatch):
+    from app.providers.openai import responses_payload
+
+    s = scenario
+    monkeypatch.setattr(
+        "app.context.compression.inject_memory_layers",
+        AsyncMock(side_effect=lambda **kw: (kw["system_instruction"] + " private note", {"l2_memories": 1})),
+    )
+    s.scripts.append([TextDelta("Ответ"), completion()])
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, "Погода в Праге", s.chat)
+    payload = await responses_payload(s.requests[0], MODEL)
+    s.grounding.assert_awaited_once()
+    assert s.grounding.await_args.args == ("Погода в Праге",)
+    assert "tools" not in payload
+    assert "private note" in payload["instructions"]
+    assert "Synthetic supplied search evidence" in str(payload["input"])
+    assert "Synthetic supplied search evidence" not in str(s.chat.history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text,forwarded",
+    [
+        ("Без поиска в интернете, кто это?", False),
+        ("Don't browse, just summarize", False),
+        ("Проверь адрес name@example.org", False),
+        ("Погода в Париже", True),
+    ],
+)
+async def test_chat_does_not_enable_search_for_private_forwarded_or_offline_input(scenario, text, forwarded):
+    from app.providers.openai import responses_payload
+
+    s = scenario
+    s.scripts.append([TextDelta("Готово"), completion()])
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, text, s.chat, is_forward_batch=forwarded)
+    assert "tools" not in await responses_payload(s.requests[0], MODEL)
+    assert s.requests[0].search_fallback_instruction is None
+    s.grounding.assert_not_awaited()
 
 
 @pytest.mark.asyncio

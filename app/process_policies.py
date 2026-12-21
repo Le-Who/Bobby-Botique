@@ -116,12 +116,13 @@ PROCESSES: dict[str, ProcessSpec] = {
     "vision.search_query": ProcessSpec(
         "Изображение: поисковый запрос", "Изображения", "DEFAULT_MODEL", "gemini-3.6-flash", ("text", "image")
     ),
-    "chat": ProcessSpec("Диалог", "Общение", "DEFAULT_MODEL", "gemini-3.6-flash", hedging=True),
+    "chat": ProcessSpec("Диалог", "Общение", "DEFAULT_MODEL", "gemini-3.6-flash", ("text", "tools"), hedging=True),
     "chat.complex": ProcessSpec(
         "Диалог: сложный разбор",
         "Общение",
         "DEFAULT_MODEL",
         "gemini-3.6-flash",
+        ("text", "tools"),
         note="Отдельный маршрут сложного разбора при активном профиле OpenAI; выбор выполняется до генерации ответа.",
     ),
     "search": ProcessSpec("Ответ с поиском", "Поиск", "QNA_MODEL", "gemini-3.5-flash-lite"),

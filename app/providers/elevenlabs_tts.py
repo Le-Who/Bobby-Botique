@@ -120,20 +120,6 @@ async def _read_bounded(response: httpx.Response, maximum: int) -> bytes:
     return b"".join(chunks)
 
 
-def _clean_text_for_elevenlabs(text: str) -> str:
-    """Strip Markdown / bot formatting that ElevenLabs would read aloud literally.
-
-    Unlike Gemini TTS, ElevenLabs does not accept a Director's Notes prefix —
-    all text is treated as the transcript, so markup must be removed at source.
-
-    Re-uses the same regex suite as providers/tts._clean_text_for_speech()
-    by importing it lazily to avoid circular imports at module load time.
-    """
-    from app.providers.tts import _clean_text_for_speech
-
-    return _clean_text_for_speech(text)
-
-
 @runtime_settings_scope()
 async def generate_speech_elevenlabs(
     text: str,

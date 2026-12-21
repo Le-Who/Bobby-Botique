@@ -85,6 +85,25 @@ async def test_nested_different_semaphores_release_their_own_tokens():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("inner_distributed", [True, False])
+async def test_nested_acquisition_restores_outer_lease(inner_distributed):
+    redis = AsyncMock()
+    redis.eval.return_value = 1
+    sem = GlobalLLMSemaphore(2)
+    with patch("app.cache.redis_client", redis):
+        async with sem:
+            outer = sem._renewal.get()
+            with patch("app.cache.redis_client", redis if inner_distributed else None):
+                async with sem:
+                    assert sem.metrics_snapshot()["active"] == 2
+            still_held = not outer.done()
+        tokens = [call.args[-1] for call in redis.eval.call_args_list]
+        assert [call.args[-1] for call in redis.zrem.call_args_list] == tokens[::-1]
+        assert still_held and outer.done()
+        assert sem.metrics_snapshot()["active"] == 0
+
+
+@pytest.mark.asyncio
 async def test_long_running_slot_is_renewed_and_renewal_stops_on_exit():
     redis = AsyncMock()
     redis.eval.return_value = 1

@@ -5,7 +5,6 @@ used across DatabaseManager, TaskQueue, and other components.
 """
 
 import asyncio
-import contextlib
 import inspect
 import logging
 import time
@@ -43,15 +42,27 @@ def start_background_task(
 
 async def cancel_background_task(owner: object, attr_name: str) -> None:
     """Cancel a background task stored as ``owner.<attr_name>`` and await its shutdown."""
-    task = getattr(owner, attr_name, None)
-    if not task:
+    task: asyncio.Task[Any] | None = getattr(owner, attr_name, None)
+    if task is None:
         return
 
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
-
-    setattr(owner, attr_name, None)
+    if not task.cancelling():
+        task.cancel()
+    completion = asyncio.gather(task, return_exceptions=True)
+    cancellation = None
+    while not completion.done():
+        try:
+            await asyncio.shield(completion)
+        except asyncio.CancelledError as error:
+            cancellation = cancellation or error
+    try:
+        if cancellation is not None:
+            raise cancellation
+        if not task.cancelled():
+            task.result()
+    finally:
+        if task is getattr(owner, attr_name, None):
+            setattr(owner, attr_name, None)
 
 
 class TaskManager:

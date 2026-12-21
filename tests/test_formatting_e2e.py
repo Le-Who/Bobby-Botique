@@ -45,6 +45,20 @@ def _full_pipeline(md: str) -> str:
 class TestCombinedFormatting:
     """Complex text with multiple formatting types mixed together."""
 
+    @pytest.mark.parametrize("literal", ["**wild**", "_index_", r'r"\."', "[name](url)", "a < b & c", "<x0>"])
+    def test_inline_code_preserves_literals(self, literal):
+        assert _full_pipeline(f"<x0> `{literal}`") == f"&lt;x0&gt; <code>{html.escape(literal)}</code>"
+
+    def test_link_target_is_not_prose(self):
+        url = "https://example.com/_important_/List_(example)?a=1&b=2"
+        assert _full_pipeline(f"**[guide]({url})**") == f'<b><a href="{html.escape(url)}">guide</a></b>'
+
+    def test_escaped_markdown_punctuation_outside_inline_code(self):
+        raw = r"\[guide\]\(https://example.com/topic\#intro\) [a](tg://user?id\=123) `id\=1`"
+        assert _full_pipeline(raw) == (
+            '<a href="https://example.com/topic#intro">guide</a> <a href="tg://user?id=123">a</a> <code>id\\=1</code>'
+        )
+
     def test_heading_bold_italic_code(self):
         md = "# Heading\n\n**bold** and *italic* and `code`"
         result = _full_pipeline(md)

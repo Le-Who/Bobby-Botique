@@ -54,6 +54,11 @@ The [changelog](CHANGELOG.md) records history, not a current runtime specificati
   budget. Standard uses its normal pricing and failed attempts offer manual retry.
   Other OpenAI processes keep their selected tier and operation budgets. Telegram
   delivery has a separate budget. Responses that have started are never replayed.
+- Ordinary chat considers misspelled names, mixed-up facts and short follow-ups.
+  Direct GPT-6 and Gemini can search the web when needed. A limited Jina lookup
+  covers short public queries on other routes and when recalled memory is present.
+  Include “without search” or “без поиска” to skip lookup for that chat turn.
+  [Search behavior and limits](docs/runtime-controls.md#поиск-в-обычном-диалоге)
 - Quick search (`?`), bounded agentic research (`??`), URL/document/photo
   understanding and deterministic weather/currency/crypto shortcuts.
 - Document Q&A preserves the file explicitly selected in `/documents`; an
@@ -782,7 +787,7 @@ Any functional regression, schema/type error from a provider, unexplained error-
   - **Start and chat:** `/start`, `/help`, `/newchat`.
   - **Personalization:** `/model`, `/roles`, `/setprompt`, `/thinking`, `/settings`.
     With no arguments, `/setprompt` shows your saved instruction. If it is too long for one message or contains control characters such as tabs, run the command in your private chat with the bot to receive the exact text as a UTF-8 file.
-  - **Search and briefings:** `/res` toggles web search; `/subscribe` and `/unsubscribe` manage the daily intelligence briefing checked by the hourly scheduler.
+  - **Search and briefings** — `/res` switches between automatic lookup and research for every question. `/subscribe` and `/unsubscribe` manage the daily intelligence briefing checked by the hourly scheduler.
   - **Documents, images, and voice:** `/documents`, `/draw`, `/live`. Image-generation aliases `/img`, `/image`, and `/generate` remain accepted but are not duplicated in the public menu.
   - **Conversation history:** `/save`, `/conversations`, `/switch`, `/rename`, `/delete`, `/export`, `/stats`.
   - **Memory and privacy:** `/memory`, `/clearmemory`, `/mydata`, `/deleteme`. Private-data commands require a direct chat; irreversible deletion requires explicit confirmation.

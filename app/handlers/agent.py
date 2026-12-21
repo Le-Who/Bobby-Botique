@@ -45,7 +45,7 @@ from app.handlers.chat_audience import shared_audience, shared_reply_parts, stat
 from app.repos.chats import get_photo_append_origin, get_user_chat
 from app.repos.research_input import DirectResearchInput, get_direct_research_input, get_direct_text_input
 from app.response_delivery.renderer import TelegramFloodWait
-from app.utils.heartbeat import retire_heartbeat, stop_heartbeat
+from app.utils.heartbeat import retire_placeholder_notice
 from app.utils.keyboards import PHOTO_CHOICE_MARKUP, PHOTO_CHOICE_TEXT
 
 
@@ -173,7 +173,7 @@ async def process_long_request(
                     context.user_data["original_message"] = update.message
 
                 try:
-                    stop_heartbeat(placeholder_message.message_id)
+                    await retire_placeholder_notice(placeholder_message)
                     await placeholder_message.edit_text(
                         PHOTO_CHOICE_TEXT,
                         reply_markup=PHOTO_CHOICE_MARKUP,
@@ -228,10 +228,7 @@ async def process_long_request(
         try:
             from app.errors import build_retry_and_roles_keyboard, user_friendly_error
 
-            await retire_heartbeat(
-                placeholder_message.message_id,
-                chat_id=getattr(placeholder_message, "chat_id", None),
-            )
+            await retire_placeholder_notice(placeholder_message)
             if not isinstance(e, TelegramFloodWait):
                 await placeholder_message.edit_text(
                     user_friendly_error(e), reply_markup=build_retry_and_roles_keyboard()

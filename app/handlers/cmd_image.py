@@ -490,11 +490,6 @@ def _build_formats_menu(state: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def _build_awaiting_keyboard() -> InlineKeyboardMarkup:
-    """Keyboard shown while the bot is waiting for a new prompt from the user."""
-    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Отмена", callback_data="draw:cancel:prompt")]])
-
-
 async def _send_typing_heartbeat(chat_id: int, bot, stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         try:

@@ -156,6 +156,70 @@ async def test_active_turn_does_not_mutate_the_source_or_grow_the_assemblers_ret
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("role", [None, "Объясняй простыми словами."])
+async def test_short_clarification_keeps_the_name_and_disambiguation_instructions(mock_boundaries, role):
+    from app.providers.openai import responses_payload
+
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
+    placeholder.chat.type = "private"
+    placeholder.get_bot = MagicMock(return_value=None)
+    chat = make_chat_state(
+        history=[{"role": "user", "parts": ["Алвенто это"]}, {"role": "model", "parts": ["О чём речь?"]}],
+        system_prompt=role,
+        ltm_enabled=False,
+    )
+    await _handle_regular_chat(placeholder, 123, "таблетки", chat)
+
+    request = mock_boundaries["delivery"].stream.await_args.args[1]
+    payload = await responses_payload(request, "openai-direct/gpt-6-luna")
+    assert [(turn["role"], turn["content"][0]["text"]) for turn in payload["input"]] == [
+        ("user", "Алвенто это"),
+        ("assistant", "О чём речь?"),
+        ("user", "таблетки"),
+    ]
+    instructions = payload["instructions"].lower()
+    assert "tools" not in payload
+    assert request.search_fallback_instruction
+    assert "опечат" in instructions and "транслит" in instructions
+    assert "предыдущ" in instructions and "вероятн" in instructions
+    assert "дозиров" in instructions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", ["public evidence", "", TimeoutError()])
+async def test_gateway_chat_uses_one_public_lookup_and_keeps_evidence_out_of_history(
+    mock_boundaries, monkeypatch, result
+):
+    model = "opencode-go/qwen3.5-plus"
+    mock_boundaries["resolve"].return_value = ({"api_key": "fake"}, model, "direct")
+    search = AsyncMock(return_value=result)
+    if isinstance(result, Exception):
+        search.side_effect = result
+    monkeypatch.setattr("app.search_jina.search_for_grounding", search)
+    placeholder = make_telegram_message(user_id=123, chat_id=123)
+    placeholder.get_bot = MagicMock(return_value=None)
+    chat = make_chat_state(
+        model=model,
+        ltm_enabled=False,
+        history=[
+            {"role": "user", "parts": ["личная заметка"]},
+            {"role": "model", "parts": ["ок"]},
+        ],
+    )
+    text = "Погода в Париже сегодня"
+    await _handle_regular_chat(placeholder, 123, text, chat)
+
+    search.assert_awaited_once()
+    assert search.await_args.args == (text,)
+    request = mock_boundaries["delivery"].stream.await_args.args[1]
+    assert request.models == (model,)
+    assert request.grounding.value == ("provided_context" if result == "public evidence" else "none")
+    assert ("public evidence" in str(request.turns)) == (result == "public evidence")
+    assert chat.history[-2]["parts"] == [text]
+    assert "public evidence" not in str(chat.history)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning", [None, "auto", "low", "high"])
 async def test_openai_profile_replaces_saved_gemini_model_and_ignores_user_reasoning(
     mock_boundaries, monkeypatch, reasoning
@@ -559,7 +623,18 @@ async def test_retrieved_edges_are_bound_explicitly_across_child_task(mock_bound
 
 
 @pytest.mark.asyncio
-async def test_streamed_chat_delegates_complete_keyboard_to_delivery(mock_boundaries):
+@pytest.mark.parametrize(
+    "tag,labels",
+    [
+        ("[SUGGESTIONS: More details]", ["More details"]),
+        (
+            "[ SUGGESTIONS: Как проверить название | Где найти инструкцию | Что за вещество ]",
+            ["Как проверить название", "Где найти инструкцию", "Что за вещество"],
+        ),
+    ],
+    ids=["canonical", "spaced"],
+)
+async def test_streamed_chat_delegates_complete_keyboard_to_delivery(mock_boundaries, tag, labels):
     """Delivery owns the final keyboard so a long-read row cannot be overwritten."""
     placeholder = make_telegram_message(user_id=123, chat_id=123)
     placeholder.chat.type = "private"
@@ -572,7 +647,7 @@ async def test_streamed_chat_delegates_complete_keyboard_to_delivery(mock_bounda
     presentation = delivery.stream.await_args.kwargs["presentation"]
     prepared = presentation.prepare(
         PresentationFacts(
-            raw_content="Hello world!\n[INTENT:research]\n[SUGGESTIONS: More details]",
+            raw_content=f"Hello world!\n[INTENT:research]\n{tag}",
             terminal=_completion(),
             voice_requested=False,
         )
@@ -580,6 +655,7 @@ async def test_streamed_chat_delegates_complete_keyboard_to_delivery(mock_bounda
 
     assert prepared.content_text == "Hello world!"
     assert prepared.actions is not None
+    assert [button.text for button in prepared.actions.inline_keyboard[0]] == [f"✨ {label}" for label in labels]
     callback_data = [button.callback_data for row in prepared.actions.inline_keyboard for button in row]
     assert any(value and value.startswith("suggest:") for value in callback_data)
     assert "intent_route:research" in callback_data

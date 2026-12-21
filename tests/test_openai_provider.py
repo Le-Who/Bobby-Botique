@@ -388,13 +388,13 @@ async def test_quick_native_search_caps_sdk_tool_invocations(transport, tier, gr
 @pytest.mark.parametrize(
     "workload,grounding",
     [
-        (Workload.INTERACTIVE, GroundingMode.PROVIDER_SEARCH_REQUIRED),
+        (Workload.INTERACTIVE, GroundingMode.NONE),
         (Workload.INLINE, GroundingMode.PROVIDER_SEARCH),
         (Workload.QUICK_SEARCH, GroundingMode.NONE),
         (Workload.QUICK_SEARCH, GroundingMode.PROVIDED_CONTEXT),
     ],
 )
-async def test_tool_invocation_cap_is_scoped_to_quick_native_search(workload, grounding):
+async def test_tool_invocation_cap_skips_other_workloads_and_modes(workload, grounding):
     payload = await openai.responses_payload(request(workload=workload, grounding=grounding), MODEL)
     assert "max_tool_calls" not in payload
 
@@ -925,7 +925,14 @@ async def tier_transport(monkeypatch):
     clients = []
 
     def install(
-        flex_chunks, standard_chunks, *, flex_status=200, standard_status=200, flex_delay=0, standard_block=False
+        flex_chunks,
+        standard_chunks,
+        *,
+        flex_status=200,
+        standard_status=200,
+        flex_delay=0,
+        standard_block=False,
+        search_chunks=None,
     ):
         calls, streams = [], []
 
@@ -935,8 +942,11 @@ async def tier_transport(monkeypatch):
             is_flex = payload["service_tier"] == "flex"
             if is_flex and isinstance(flex_chunks, Exception):
                 raise flex_chunks
+            chunks = flex_chunks if is_flex else standard_chunks
+            if search_chunks is not None and payload.get("tools"):
+                chunks = search_chunks
             stream = Stream(
-                flex_chunks if is_flex else standard_chunks,
+                chunks,
                 delay=flex_delay if is_flex else 0,
                 block=standard_block and not is_flex,
             )
@@ -1098,6 +1108,66 @@ async def test_flex_transient_failure_recovers_once_on_standard(tier_transport, 
     assert fallback_events[0]["fallback_service_tier"] == "default"
 
 
+@pytest.mark.parametrize("ending", ["WS] Текст", "ED_WEB]", "ED_WEB ]\n[SUGGESTIONS: Дальше | Ещё]"])
+async def test_chat_can_request_a_single_web_check_before_any_visible_text(tier_transport, monkeypatch, ending):
+    from app.providers.stream_types import RequestScope
+
+    router = ProviderRouter()
+    need_search = ending.startswith("ED_WEB")
+    admission = AsyncMock(return_value=True)
+    monkeypatch.setattr(router._rate_limiter, "check_rate_limit", admission)
+    calls, streams = tier_transport(
+        [
+            frame("response.output_text.delta", delta="[NE"),
+            frame("response.output_text.delta", delta=ending),
+            completed(),
+        ],
+        [],
+        search_chunks=[
+            frame("response.output_text.delta", delta="Проверенный ответ"),
+            completed(
+                output=[
+                    {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "test"}}
+                ]
+            ),
+        ],
+    )
+    req = request(
+        scope=RequestScope(user_id=7, chat_id=7),
+        system_instruction="use knowledge",
+        search_fallback_instruction="use search",
+        service_tier=ServiceTier.FLEX,
+    )
+    events = [event async for event in router.stream(req)]
+    assert "tools" not in calls[0]
+    assert len(calls) == (2 if need_search else 1)
+    if need_search:
+        assert calls[1]["tools"] == [{"type": "web_search"}]
+        assert calls[1]["tool_choice"] == {"type": "web_search"}
+        assert calls[1]["max_tool_calls"] == 1
+        assert calls[1]["instructions"] == "use search"
+        assert calls[0]["input"] == calls[1]["input"]
+    assert events[:-1] == [TextDelta("Проверенный ответ" if need_search else "[NEWS] Текст")]
+    assert isinstance(events[-1], StreamCompleted)
+    assert all(stream.closed for stream in streams)
+    admission.assert_awaited_once_with(7)
+
+
+async def test_failed_search_signal_never_reaches_chat_or_starts_web_request(tier_transport):
+    calls, streams = tier_transport(
+        [
+            frame("response.output_text.delta", delta="[ NEED_WEB ]"),
+            frame("response.failed", response={"error": {"code": "server_error"}}),
+        ],
+        [],
+    )
+    req = request(search_fallback_instruction="verify", service_tier=ServiceTier.FLEX)
+    events = [event async for event in ProviderRouter().stream(req)]
+    assert len(events) == 1 and isinstance(events[0], StreamFailed)
+    assert events[0].phase is FailurePhase.BEFORE_TEXT
+    assert len(calls) == 1 and streams[0].closed
+
+
 async def test_flex_recovery_makes_only_one_standard_attempt_and_one_admission(tier_transport, monkeypatch):
     failed = [frame("response.failed", response={"error": {"code": "server_error"}})]
     calls, streams = tier_transport(failed, failed)
@@ -1174,7 +1244,14 @@ async def test_cancellation_during_standard_recovery_closes_both_attempts(tier_t
     assert all(stream.closed for stream in streams)
 
 
-async def test_standard_recovery_preserves_required_native_search(tier_transport):
+@pytest.mark.parametrize(
+    "workload,grounding",
+    [
+        (Workload.QUICK_SEARCH, GroundingMode.PROVIDER_SEARCH_REQUIRED),
+        (Workload.INTERACTIVE, GroundingMode.PROVIDER_SEARCH),
+    ],
+)
+async def test_standard_recovery_preserves_native_search(tier_transport, workload, grounding):
     calls, streams = tier_transport(
         [frame("response.failed", response={"error": {"code": "resource_unavailable"}})],
         [
@@ -1193,8 +1270,8 @@ async def test_standard_recovery_preserves_required_native_search(tier_transport
     )
     req = request(
         service_tier=ServiceTier.FLEX,
-        workload=Workload.QUICK_SEARCH,
-        grounding=GroundingMode.PROVIDER_SEARCH_REQUIRED,
+        workload=workload,
+        grounding=grounding,
         thinking_level=ThinkingLevel.LOW,
     )
     events = [event async for event in ProviderRouter().stream(req)]
@@ -1202,7 +1279,10 @@ async def test_standard_recovery_preserves_required_native_search(tier_transport
     assert events[-1].grounding.search_queries == ("synthetic query",)
     assert calls[1] == {**calls[0], "service_tier": "default"}
     assert calls[1]["tools"] == [{"type": "web_search"}]
-    assert calls[1]["tool_choice"] == {"type": "web_search"}
+    if grounding is GroundingMode.PROVIDER_SEARCH_REQUIRED:
+        assert calls[1]["tool_choice"] == {"type": "web_search"}
+    else:
+        assert "tool_choice" not in calls[1]
     assert calls[1]["max_tool_calls"] == 1
     assert all(stream.closed for stream in streams)
 

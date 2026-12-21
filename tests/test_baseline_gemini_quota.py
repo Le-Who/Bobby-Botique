@@ -12,6 +12,44 @@ CALLERS = ("expand", "relevance", "extract", "taxonomy", "consolidate", "brief",
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response", ['["topic"]', '{"topic":123}', '{"topic":["nested"]}', '{"topic":null}'])
+async def test_brief_rejects_non_text_sections(baseline_call, response):
+    baseline_call.responses.append(response)
+    assert await baseline_call.invoke("brief_lease") == {}
+    assert [event[0] for event in baseline_call.events] == ["reserve", "sdk"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_brief_override_advances_without_penalizing_key(baseline_call, monkeypatch):
+    from app.handlers import scheduled_briefs as briefs
+    from app.runtime_settings import gemini_execution
+
+    models = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(briefs, "run_gemini_override", gemini_execution.run_gemini_override)
+    monkeypatch.setattr(
+        gemini_execution,
+        "resolve_process",
+        AsyncMock(return_value=SimpleNamespace(explicit=True, models=models)),
+    )
+    baseline_call.responses.extend(['{"topic":42}', '```json\n{"topic":"Summary"}\n```'])
+    assert await baseline_call.invoke("brief_lease") == {"topic": "Summary"}
+    assert [event[0] for event in baseline_call.events] == ["reserve", "sdk", "reserve", "sdk"]
+    assert [event[1] for event in baseline_call.events if event[0] == "sdk"] == list(models)
+    baseline_call.health.suspend_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_brief_refused_lease_prevents_baseline_reservation_and_dispatch(baseline_call, monkeypatch):
+    @asynccontextmanager
+    async def refused(*args, **kwargs):
+        yield False
+
+    monkeypatch.setattr("app.repos.memory_consent.private_data_lease", refused)
+    assert await baseline_call.invoke("brief_lease") == {}
+    assert baseline_call.events == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("caller", CALLERS)
 async def test_baseline_local_limit_rotates_before_sending(baseline_call, caller, monkeypatch):
     case = baseline_call

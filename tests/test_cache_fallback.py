@@ -1,5 +1,6 @@
 """Tests for MultiLayerCache graceful degradation when Redis is unavailable."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,6 +21,46 @@ def _patch_metrics():
         mock_mc.record_cache_hit = AsyncMock()
         mock_mc.record_cache_miss = AsyncMock()
         yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload", ["[]", "{}", '{"q":"question","a":42}', '{"q":null,"a":"answer"}', '{"q":"q","a":"a","tone":[]}']
+)
+async def test_invalid_inline_context_is_a_miss(payload):
+    from app.cache import get_inline_context
+
+    with patch("app.cache.redis_client") as redis:
+        redis.get = AsyncMock(return_value=payload)
+        assert await get_inline_context("synthetic") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear", [True, False])
+async def test_late_redis_read_cannot_undo_a_local_change(cache, clear):
+    from app.cache import clear_cache
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_read(key):
+        started.set()
+        await release.wait()
+        return b'{"answer":"old"}'
+
+    with patch("app.cache.multi_layer_cache", cache), patch("app.cache.redis_client") as redis:
+        redis.get = slow_read
+        redis.scan = AsyncMock(return_value=(0, []))
+        redis.setex = AsyncMock()
+        reader = asyncio.create_task(cache.get("key", "qna"))
+        await started.wait()
+        if clear:
+            await clear_cache()
+        else:
+            await cache.set("key", "qna", {"answer": "new"})
+        release.set()
+        await reader
+    with patch("app.cache.redis_client", None):
+        assert await cache.get("key", "qna") == (None if clear else {"answer": "new"})
 
 
 class TestCacheRedisUnavailable:

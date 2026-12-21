@@ -32,6 +32,26 @@ async def test_twenty_readers_share_one_refresh_and_return_copies():
 
 
 @pytest.mark.asyncio
+async def test_invalidation_cannot_restart_refresh_after_close():
+    calls = 0
+    closing = None
+
+    async def read():
+        nonlocal calls, closing
+        calls += 1
+        if calls == 1:
+            cache.invalidate("traffic")
+            closing = asyncio.create_task(cache.close())
+        return 7
+
+    cache = DashboardSourceCache({"traffic": read})
+    result = await cache.get("traffic", max_age_seconds=15)
+    await closing
+    assert calls == 1
+    assert not result.available and result.reason_code == "cache_closed"
+
+
+@pytest.mark.asyncio
 async def test_expiry_failure_retains_stale_then_becomes_unavailable():
     clock = [0.0]
     failed = False

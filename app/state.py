@@ -206,20 +206,26 @@ def purge_user_runtime_state(user_id: int) -> None:
     _LAST_BOT_MESSAGE.pop(user_id, None)
 
 
+def _needs_hydration(state: UserState) -> bool:
+    return state._user_id != 0 and not state._loaded_from_db
+
+
 async def _ensure_loaded(state: UserState) -> UserState:
     """Load persisted state from DB on first access (lazy)."""
-    if state._loaded_from_db or state._user_id == 0:
+    if not _needs_hydration(state):
         return state
 
     async with state.lock:
-        if state._loaded_from_db:
-            return state  # type: ignore[unreachable]
+        if not _needs_hydration(state):
+            return state
 
         started_ns = time.monotonic_ns()
         try:
             from app.repos.users import load_user_state
 
             data = await load_user_state(state._user_id)
+            if state._user_id == 0:
+                return state
             if data:
                 state.document_mode = data.get("document_mode", False)
                 state.selected_document_id = data.get("selected_document_id")

@@ -37,7 +37,7 @@ from app.repos.research_input import DirectResearchInput
 from app.response_delivery.outcomes import TelegramResponseOutcome
 from app.runtime_settings.lifecycle import operation_snapshot, runtime_settings_scope
 from app.runtime_settings.provider_routing import chat_model, quick_search_models
-from app.utils.heartbeat import retire_heartbeat
+from app.utils.heartbeat import retire_placeholder_notice as _retire_placeholder_notice
 from app.utils.metrics_middleware import mark_operation_failed
 from app.utils.stage_indicators import (
     STAGES_SEARCH_QUICK,
@@ -49,6 +49,7 @@ from app.utils.waiting_facts import get_waiting_message
 register_controlled_text(
     "search.native",
     "[system: current_utc_date={today}]\nТы поисковый ассистент. Используй инструмент Google Search для каждого запроса.\n"
+    "Если возможна опечатка или транслит, проверь также близкое написание и явно отметь предполагаемое совпадение. "
     "Отвечай кратко, по делу, на языке пользователя. Проверяемые утверждения подкрепляй результатами поиска "
     "и ссылками, которые инструмент действительно вернул. Сравнивай дату публикации с датой события. "
     "Если поиск не дал достаточных сведений, прямо обозначь пробел; не выдумывай факты, ссылки или выполненную проверку. "
@@ -59,6 +60,7 @@ register_controlled_text(
 register_controlled_text(
     "search.openai_native",
     "[system: current_utc_date={today}]\nТы поисковый ассистент. Используй инструмент веб-поиска для каждого запроса.\n"
+    "Если возможна опечатка или транслит, проверь также близкое написание и явно отметь предполагаемое совпадение. "
     "Отвечай кратко, по делу, на языке пользователя. Подкрепляй проверяемые утверждения результатами поиска "
     "и ссылками, которые инструмент действительно вернул. Сравнивай дату публикации с датой события. "
     "Если сведений недостаточно, прямо обозначь пробел; не выдумывай факты, ссылки или выполненную проверку. "
@@ -70,13 +72,6 @@ register_controlled_text(
 def _setting(name: str, fallback: Any) -> Any:
     value = getattr(settings, name, None) if settings is not None else None
     return fallback if value is None else value
-
-
-async def _retire_placeholder_notice(placeholder_message: Message) -> None:
-    await retire_heartbeat(
-        placeholder_message.message_id,
-        chat_id=getattr(placeholder_message, "chat_id", None),
-    )
 
 
 def _available_models() -> list[str]:
@@ -597,12 +592,16 @@ async def _handle_research_agent_leased_impl(
                 ),
             ),
         )
-        from app.response_delivery.outcomes import FailedDelivery, PartialDelivery
+        from app.response_delivery.outcomes import DeferredDelivery, FailedDelivery, PartialDelivery
 
         if delivery_observer is not None:
             delivery_observer(delivery)
-        if isinstance(delivery, (FailedDelivery, PartialDelivery)):
+        if isinstance(delivery, (FailedDelivery, DeferredDelivery)):
             mark_operation_failed()
+            return
+        if isinstance(delivery, PartialDelivery):
+            mark_operation_failed()
+        final_answer = delivery.content_text
 
         if len(final_answer) > 200:
             try:
@@ -610,17 +609,17 @@ async def _handle_research_agent_leased_impl(
                 from app.voice_intent import build_voice_source_key
 
                 _bot = voice_delivery_bot if voice_delivery_bot is not None else placeholder_message.get_bot()
-                _chat_id = placeholder_message.chat.id if placeholder_message.chat else None
-                if _bot and _chat_id:
+                final_ref = delivery.receipt.final_message
+                if _bot and final_ref.chat_id:
                     await fire_voice_reply(
                         bot=_bot,
                         user_id=user_id,
-                        chat_id=_chat_id,
-                        reply_to_message_id=placeholder_message.message_id,
+                        chat_id=final_ref.chat_id,
+                        reply_to_message_id=final_ref.message_id,
                         response_text=final_answer,
                         voice=(chat_state.voice_id if "chat_state" in locals() and chat_state else None) or "",
                         tts_temperature=chat_state.tts_temperature if "chat_state" in locals() and chat_state else None,
-                        source_key=build_voice_source_key("research_tts", _chat_id, placeholder_message.message_id),
+                        source_key=build_voice_source_key("research_tts", final_ref.chat_id, final_ref.message_id),
                         expected_epoch=_expected_epoch,
                         require_ltm=_ltm_enabled,
                     )

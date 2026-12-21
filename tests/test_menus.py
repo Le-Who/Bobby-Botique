@@ -120,12 +120,12 @@ async def test_start_menu_content_search_on_prompt_set():
     keyboard = reply_markup.inline_keyboard
     assert len(keyboard) >= 4, f"Expected at least 4 rows, got {len(keyboard)}"
 
-    search_row, search_col = find_button_by_text(keyboard, "Поиск: 🟢")
+    search_row, search_col = find_button_by_text(keyboard, "Режим исследования: 🟢")
     verify_button(
         keyboard,
         search_row,
         search_col,
-        "Поиск: 🟢",
+        "Режим исследования: 🟢",
         "toggle_search",
         partial_match=True,
     )
@@ -142,16 +142,16 @@ async def test_start_menu_content_search_off_prompt_unset():
     verify_response_structure(response, "HTML")
     text, _, reply_markup = response
 
-    assert "🔴" in text, "Search disabled status missing"
+    assert "Поиск по необходимости" in text
     assert "gemini-pro" in text, "Model name not displayed"
 
     keyboard = reply_markup.inline_keyboard
-    search_row, search_col = find_button_by_text(keyboard, "Поиск: 🔴")
+    search_row, search_col = find_button_by_text(keyboard, "Режим исследования: 🔴")
     verify_button(
         keyboard,
         search_row,
         search_col,
-        "Поиск: 🔴",
+        "Режим исследования: 🔴",
         "toggle_search",
         partial_match=True,
     )

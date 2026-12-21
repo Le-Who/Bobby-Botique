@@ -52,6 +52,18 @@ def _actions() -> InlineKeyboardMarkup:
 
 
 @pytest.mark.asyncio
+async def test_draft_hides_split_suggestions_without_hiding_markdown_links():
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport, min_chunk_size=1, debounce_seconds=0).open()
+    for piece in ("Ответ [", "Source](https://example.com)", "\n\n[ ", "SUGG", "ESTIONS: Один | ", "Два ]"):
+        await session.append(piece)
+
+    assert transport.edits
+    assert any("Source" in edit["text"] for edit in transport.edits)
+    assert all("SUGG" not in edit["text"] and "Один" not in edit["text"] for edit in transport.edits)
+
+
+@pytest.mark.asyncio
 async def test_short_final_response_is_authoritative_and_contains_actions():
     transport = RecordingTransport()
     renderer = TelegramRenderer(transport, message_limit=4000)
@@ -413,14 +425,60 @@ async def test_send_only_transport_supports_deferred_delivery_without_placeholde
     bot.send_message = AsyncMock(return_value=message)
     renderer = TelegramRenderer(TelegramBotTransport(bot, chat_id=10))
 
-    receipt = await renderer.open().finalize(
-        displayed_text="Deferred answer",
-        title="Answer",
-        actions=None,
-    )
+    with patch("app.response_delivery.renderer.record_exception") as failures:
+        receipt = await renderer.open().finalize(
+            displayed_text="Deferred answer",
+            title="Answer",
+            actions=None,
+        )
 
+    failures.assert_not_called()
     assert receipt.final_message == TelegramMessageRef(chat_id=10, message_id=77)
     bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reply_source_becomes_editable_only_after_first_send():
+    reply = MagicMock(chat_id=10, message_id=77, message_thread_id=None, edit_text=AsyncMock())
+    source = MagicMock(chat_id=10, message_id=3, reply_text=AsyncMock(return_value=reply))
+    renderer = TelegramRenderer(TelegramMessageTransport(source, editable=False))
+
+    with patch("app.response_delivery.renderer.record_exception") as failures:
+        for text in ("First", "Replacement"):
+            receipt = await renderer.open().finalize(displayed_text=text, title="Answer", actions=None)
+            assert receipt.final_message.message_id == 77
+
+    failures.assert_not_called()
+    source.reply_text.assert_awaited_once()
+    source.edit_text.assert_not_called()
+    reply.edit_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_metrics_failure_after_confirmed_edit_does_not_resend():
+    transport = RecordingTransport()
+    session = TelegramRenderer(transport).open()
+    with patch("app.response_delivery.renderer.record_first_visible_text", side_effect=RuntimeError):
+        receipt = await session.finalize(displayed_text="Answer", model_content="Answer", title="Answer", actions=None)
+
+    assert receipt.message_ids == (1,)
+    assert len(transport.edits) == 1
+    assert not transport.sends
+
+
+@pytest.mark.asyncio
+async def test_transport_metric_cannot_turn_a_confirmed_edit_into_a_retry():
+    message = MagicMock(
+        chat_id=10, message_id=77, message_thread_id=None, edit_text=AsyncMock(), reply_text=AsyncMock()
+    )
+    session = TelegramRenderer(TelegramMessageTransport(message)).open()
+    with patch("app.observability.request_metrics.record_stage", side_effect=RuntimeError) as stage:
+        receipt = await session.finalize(displayed_text="Answer", title="Answer", actions=None)
+
+    assert receipt.message_ids == (77,)
+    stage.assert_called_once()
+    message.edit_text.assert_awaited_once()
+    message.reply_text.assert_not_awaited()
 
 
 @pytest.fixture

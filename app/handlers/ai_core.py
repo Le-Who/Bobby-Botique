@@ -30,7 +30,7 @@ async def handle_ai_response_error(response_text: str, placeholder_message: Mess
     Returns:
         True if это была ошибка и она была обработана, False if это не ошибка
     """
-    stop_heartbeat(placeholder_message.message_id)
+    stop_heartbeat(placeholder_message.message_id, chat_id=getattr(placeholder_message, "chat_id", None))
     from app.errors import (
         build_retry_and_roles_keyboard,
         build_roles_keyboard,

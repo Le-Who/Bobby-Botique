@@ -53,33 +53,18 @@ def truncate_to_token_budget(text: str, token_limit: int, suffix: str = "...") -
     """
     if token_limit < 0:
         raise ValueError("token_limit must be non-negative")
-    if estimate_tokens_cyrillic(text) <= token_limit:
-        return text
     if token_limit == 0:
         return ""
-
-    suffix_bytes = suffix.encode("utf-8")
     byte_budget = token_limit * 3
-    if len(suffix_bytes) > byte_budget:
-        suffix = ""
-        suffix_bytes = b""
-
-    encoded = text.encode("utf-8")
-    end = min(len(encoded), byte_budget - len(suffix_bytes))
-    while end:
-        try:
-            prefix = encoded[:end].decode("utf-8")
-            break
-        except UnicodeDecodeError as exc:
-            end = exc.start
+    if len(text) <= byte_budget + 2 and estimate_tokens_cyrillic(text) <= token_limit:
+        return text
+    suffix_size = len(suffix.encode("utf-8"))
+    if suffix_size <= byte_budget:
+        byte_budget -= suffix_size
     else:
-        prefix = ""
-
-    result = prefix + suffix
-    while result and estimate_tokens_cyrillic(result) > token_limit:
-        prefix = prefix[:-1]
-        result = prefix + suffix
-    return result
+        suffix = ""
+    prefix = text[:byte_budget].encode("utf-8")[:byte_budget]
+    return prefix.decode("utf-8", errors="ignore") + suffix
 
 
 @dataclass

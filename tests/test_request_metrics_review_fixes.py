@@ -182,9 +182,15 @@ async def test_completed_error_or_status_without_model_content_does_not_record_v
     observation = request_metrics.RequestObservation()
     delivery = LocalDelivery(RecordingTransport())
     with observation.bind():
-        await delivery.deliver(
+        result = await delivery.deliver(
             TelegramTarget(), completed, presentation=FixedPresentation(display_prefix="Synthetic status")
         )
+    from app.response_delivery.outcomes import FailedDelivery
+
+    assert isinstance(result, FailedDelivery)
+    assert result.error_code == (
+        ErrorCode.EMPTY_RESPONSE if isinstance(completed, CompletedResponse) else ErrorCode.TIMEOUT
+    )
     assert observation.visible is False
 
 

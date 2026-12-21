@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -126,7 +127,10 @@ def observe_transport(function):
         try:
             return await function(*args, **kwargs)
         finally:
-            record_stage("delivery", clock() - started)
+            try:
+                record_stage("delivery", clock() - started)
+            except Exception:
+                logging.exception("Could not record Telegram delivery duration")
 
     return measured
 

@@ -21,8 +21,12 @@ trimming history, the assembler reserves the rendered preamble, up to 3N + 2
 bytes for **each** summary slot at a positive limit of N estimated tokens, and
 the acknowledgment.
 
-Empty input, a blank reply or a provider error in any background summary
-chunk leaves the local summary in place.
+Background summaries count the UTF-8 bytes of role labels, text and separating
+newlines together. For a positive limit of N estimated tokens, the largest
+permitted chunk is 3N + 2 bytes because the estimator rounds down. Long turns
+split at code point boundaries. If the chunks exceed the call budget, the bot
+keeps the local summary and skips external summarization. Empty input, a blank
+reply or a provider error in any chunk also leaves the local summary in place.
 
 ## Runtime and request ownership
 
@@ -64,6 +68,10 @@ waiting. Redis TIME governs lease ownership; renewal cannot resurrect an expired
 token. Lease loss cancels and drains the owner before releasing its local slot.
 Initial Redis failure has an explicitly degraded process-local fallback; it does
 not establish a cluster-wide concurrency guarantee.
+
+Each acquisition owns its renewal task and release token. Exiting an inner
+acquisition restores the enclosing request's scope, including when Redis is
+unavailable for the inner call.
 
 Required text/photo/edit/voice/draw/suggestion workers use bounded task admission. Capacity
 rejection produces a visible overload result and retires the placeholder's
@@ -339,6 +347,15 @@ request cleanup; presentation prepares canonical versus displayed content; the
 renderer owns progressive edits and final text/actions. Downstream handlers use
 immutable receipts and must not overwrite the final keyboard.
 
+Both completed and streamed answers require nonempty canonical content after
+preparation. A footer or status alone cannot make an empty response successful.
+Research history and speech use the delivered content. Speech replies target
+the final Telegram message in the receipt. Placeholder cleanup uses the request
+event or the pair of chat and message IDs because message IDs can repeat across chats.
+Without a placeholder, the renderer sends directly. A reply to an incoming
+message becomes editable after Telegram confirms the first send. A failed
+timing measurement after a confirmed write cannot trigger another send.
+
 Long content is checked after formatting/sanitization. Fallback order is Redis
 Reader → **opt-in** Telegraph → Telegram split. Reader delivery succeeds only after
 storage and displaying its action succeed. Reader cold-storage mirroring is also
@@ -360,6 +377,8 @@ cancelled ordinary writes retain a retry marker for the latest snapshot. The
 debounce timer stays registered until its worker starts. If shutdown cancels a
 queued worker before its first step, the final flush can still find the edit.
 The final shutdown flush starts no further retries and reports failed saves.
+Erasure retires an in-flight state object. A pending load rechecks that object
+after acquiring its lock and after reading storage.
 A separate per-state persistence lock
 serializes snapshots and their writes, including database retries, so an older
 write cannot overwrite a newer snapshot. Queued writes recheck account-erasure

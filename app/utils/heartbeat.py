@@ -91,21 +91,22 @@ def is_heartbeat_active(message_id: int, *, chat_id: int | None = None) -> bool:
     return event is not None and not event.is_set()
 
 
-def stop_heartbeat(message_id: int, *, event: asyncio.Event | None = None) -> None:
+def stop_heartbeat(message_id: int, *, event: asyncio.Event | None = None, chat_id: int | None = None) -> None:
     """
     Stops the heartbeat associated with the given message_id.
     Should be called immediately before modifying the placeholder message
     with terminal content (like the AI response or an error).
     """
-    current = _HEARTBEAT_EVENTS.get(message_id)
     if event is None:
-        event = current
-    if current is event:
+        event = _heartbeat_event(message_id, chat_id=chat_id)
+    if event is None:
+        return
+    if _HEARTBEAT_EVENTS.get(message_id) is event:
         _HEARTBEAT_EVENTS.pop(message_id, None)
         task = _HEARTBEAT_TASKS.pop(message_id, None)
         if task and not task.done():
             task.cancel()
-    if event and not event.is_set():
+    if not event.is_set():
         event.set()
         logging.debug("Heartbeat manually stopped for message %s", message_id)
 
@@ -124,6 +125,10 @@ def register_wait_notice(event: asyncio.Event, task: asyncio.Task, coroutine: An
     """Retain the manager task and close its raw input even before first step."""
     _WAIT_NOTICE_TASKS[event] = task
     task.add_done_callback(lambda _task: coroutine.close())
+
+
+async def retire_placeholder_notice(message: Message) -> None:
+    await retire_heartbeat(message.message_id, chat_id=getattr(message, "chat_id", None))
 
 
 async def retire_heartbeat(message_id: int, *, chat_id: int | None = None, event: asyncio.Event | None = None) -> None:

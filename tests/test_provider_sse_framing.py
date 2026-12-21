@@ -34,7 +34,7 @@ async def test_provider_preserves_text_across_byte_boundaries_and_ordinary_sse_v
     if named:
         first = 'event:content_block_delta\rdata:{"delta":{"type":"text_delta","text":"' + hello + '"}}'
         second = 'data: {"delta":\r\ndata:{"type":"text_delta","text":"' + world + '"}}\r\nevent:content_block_delta'
-        tail = "\nevent: message_stop\ndata: {}"
+        tail = "\nevent: message_stop\ndata: {}\n\n" + first + "\n\n"
     else:
         first = 'data:{"choices":[{"delta":{"content":"' + hello + '"}}]}'
         second = 'data: {"choices":\r\ndata:[{"delta":{"content":"' + world + '"}}]}'

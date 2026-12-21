@@ -27,6 +27,7 @@ from app.response_delivery.cooldown import TelegramWriteCooldown, write_was_reje
 from app.response_delivery.normalization import strip_hallucinated_tool_trace
 from app.utils.background_tasks import submit_task
 from app.utils.formatting import TelegramFormatter
+from app.utils.response_tags import hide_draft_suggestions
 from app.utils.text_format import MAX_MESSAGE_LENGTH, fits_telegram_html, sanitize_html_tags, split_text_safe
 from app.utils.ux_improvements import wrap_in_expandable_blockquote
 
@@ -111,7 +112,7 @@ class TelegramMessageTransport:
         no_replay: bool = False,
     ):
         self._message = message
-        self._editable = editable
+        self.can_edit = editable
         self._no_replay = no_replay
         self._bot = bot
         self._chat_id = chat_id or getattr(message, "chat_id", None) or message.chat.id
@@ -140,7 +141,7 @@ class TelegramMessageTransport:
     async def edit(self, text, *, parse_mode, reply_markup) -> None:
         from telegram import LinkPreviewOptions
 
-        if not self._editable:
+        if not self.can_edit:
             raise RuntimeError("No bot reply exists to edit")
         await self._write(
             self._message.edit_text(
@@ -177,13 +178,15 @@ class TelegramMessageTransport:
                 )
             )
         self._message = message
-        self._editable = True
+        self.can_edit = True
         self.current_ref = self._ref(message)
         return self.current_ref
 
 
 class TelegramBotTransport:
     """Send-only transport for deferred responses without a placeholder message."""
+
+    can_edit = False
 
     def __init__(self, bot, *, chat_id: int, message_thread_id: int | None = None):
         self._bot = bot
@@ -355,25 +358,21 @@ class TelegramRenderer:
             lambda: self._transport.send(text, parse_mode=parse_mode, reply_markup=reply_markup), budget
         )
 
-    async def _replace_or_send(
+    @property
+    def can_edit(self) -> bool:
+        return getattr(self._transport, "can_edit", True)
+
+    async def _try_edit(
         self,
         text: str,
         *,
         parse_mode: str | None,
         reply_markup: InlineKeyboardMarkup | None,
         budget: _FloodWaitBudget,
-        on_visible_text: Callable[[], None] | None = None,
-    ) -> tuple[TelegramMessageRef, bool]:
+    ) -> bool:
         try:
-            await self._edit_with_retry(
-                text,
-                parse_mode=parse_mode,
-                reply_markup=reply_markup,
-                budget=budget,
-            )
-            if on_visible_text is not None:
-                on_visible_text()
-            return self._transport.current_ref, False
+            await self._edit_with_retry(text, parse_mode=parse_mode, reply_markup=reply_markup, budget=budget)
+            return True
         except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
             raise
         except Exception as edit_error:
@@ -393,20 +392,34 @@ class TelegramRenderer:
                 reason_code="edit_failed",
                 error_id=edit_error_id,
             )
+            return False
+
+    async def _replace_or_send(
+        self,
+        text: str,
+        *,
+        parse_mode: str | None,
+        reply_markup: InlineKeyboardMarkup | None,
+        budget: _FloodWaitBudget,
+        on_visible_text: Callable[[], None] | None = None,
+    ) -> TelegramMessageRef:
+        if self.can_edit and await self._try_edit(
+            text, parse_mode=parse_mode, reply_markup=reply_markup, budget=budget
+        ):
+            ref = self._transport.current_ref
+        else:
             try:
-                ref = await self._send_with_retry(
-                    text,
-                    parse_mode=parse_mode,
-                    reply_markup=reply_markup,
-                    budget=budget,
-                )
-                if on_visible_text is not None:
-                    on_visible_text()
-                return ref, True
+                ref = await self._send_with_retry(text, parse_mode=parse_mode, reply_markup=reply_markup, budget=budget)
             except TelegramFloodWait, TelegramWriteUnconfirmed, asyncio.CancelledError:
                 raise
             except Exception as send_error:
-                raise TelegramDeliveryError(f"Telegram edit and send recovery failed: {send_error}") from send_error
+                raise TelegramDeliveryError(f"Telegram send failed: {send_error}") from send_error
+        if on_visible_text is not None:
+            try:
+                on_visible_text()
+            except Exception:
+                logging.exception("Could not record first visible Telegram text")
+        return ref
 
     async def _split(
         self,
@@ -422,7 +435,7 @@ class TelegramRenderer:
 
         refs: list[TelegramMessageRef] = []
         first_markup = actions if len(parts) == 1 else None
-        first_ref, _ = await self._replace_or_send(
+        first_ref = await self._replace_or_send(
             parts[0],
             parse_mode="HTML",
             reply_markup=first_markup,
@@ -495,7 +508,7 @@ class TelegramRenderer:
             f'<a href="{reader_url}">&#8203;</a>'
         )
         try:
-            ref, _ = await self._replace_or_send(
+            ref = await self._replace_or_send(
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
@@ -559,7 +572,7 @@ class TelegramRenderer:
         )
         body = f'{self._summary(displayed_text)}\n\n📖 <a href="{url}">Читать статью (Instant View)</a>'
         try:
-            ref, _ = await self._replace_or_send(
+            ref = await self._replace_or_send(
                 body,
                 parse_mode="HTML",
                 reply_markup=markup,
@@ -590,7 +603,7 @@ class TelegramRenderer:
         await self._wait_for_flood(budget)
         formatted = _formatted_html(displayed_text)
         if fits_telegram_html(formatted, self._message_limit):
-            ref, _ = await self._replace_or_send(
+            ref = await self._replace_or_send(
                 formatted,
                 parse_mode="HTML",
                 reply_markup=actions,
@@ -675,6 +688,8 @@ class TelegramRenderSession:
         if not text:
             return
         self._draft_text += text
+        if not self._renderer.can_edit:
+            return
         self._pending_chars += len(text)
         if self._long_read_pending:
             return
@@ -702,7 +717,12 @@ class TelegramRenderSession:
             size = len(self._draft_text)
             if not edit_due and not (size - len(text) <= limit < size):
                 return
-            visible_draft = self._draft_text if self._literal_draft else strip_hallucinated_tool_trace(self._draft_text)
+            visible_draft = self._draft_text
+            if not self._literal_draft:
+                visible_draft = hide_draft_suggestions(visible_draft)
+                if len(visible_draft) <= size - len(text):
+                    return
+                visible_draft = strip_hallucinated_tool_trace(visible_draft)
             if not visible_draft.strip():
                 return
             formatted = html.escape(visible_draft) if self._literal_draft else _formatted_html(visible_draft)
@@ -736,6 +756,8 @@ class TelegramRenderSession:
     ) -> None:
         if self._state != "open":
             raise RendererProtocolError("Cannot show status after renderer finalization")
+        if not self._renderer.can_edit:
+            return
         try:
             await self._renderer._edit_with_retry(
                 text,

@@ -48,7 +48,9 @@ from app.providers.base import AIResponse, is_freetheai_model, is_openai_model, 
 from app.providers.openrouter import _has_multimodal_content
 from app.providers.stream_tasks import drain_provider_tasks
 from app.providers.stream_types import (
+    SEARCH_SIGNAL,
     FailurePhase,
+    FinishKind,
     GenerationEvent,
     GenerationRequest,
     GroundingMode,
@@ -810,13 +812,66 @@ class ProviderRouter:
     @observe_generation
     async def stream(self, request: GenerationRequest):
         """Own one logical response, including recovery before its first text."""
+        fallback = request.search_fallback_instruction
+        if fallback:
+            prefix: str | None = ""
+            async with aclosing(self._stream_answer(request, check_rate_limit=True)) as events:
+                async for event in events:
+                    if prefix is None:
+                        yield event
+                        continue
+                    if isinstance(event, TextDelta):
+                        if prefix == SEARCH_SIGNAL:
+                            continue
+                        prefix += event.text
+                        candidate = "".join(prefix[:64].split()).upper()
+                        if candidate.startswith(SEARCH_SIGNAL):
+                            prefix = SEARCH_SIGNAL
+                            continue
+                        if len(prefix) < 64 and SEARCH_SIGNAL.startswith(candidate):
+                            continue
+                        yield TextDelta(prefix)
+                        prefix = None
+                        continue
+                    if prefix == SEARCH_SIGNAL:
+                        if isinstance(event, StreamCompleted) and event.finish_reason.kind is FinishKind.STOP:
+                            break
+                        if isinstance(event, StreamFailed):
+                            yield replace(event, phase=FailurePhase.BEFORE_TEXT)
+                        else:
+                            yield StreamFailed(
+                                ErrorCode.INVALID_RESPONSE,
+                                FailurePhase.BEFORE_TEXT,
+                                RetryDisposition.DO_NOT_RETRY,
+                                KeyDisposition.UNCHANGED,
+                                "Incomplete chat search decision",
+                            )
+                        return
+                    if prefix:
+                        yield TextDelta(prefix)
+                    yield event
+                else:
+                    return
+            request = replace(
+                request,
+                system_instruction=fallback,
+                grounding=GroundingMode.PROVIDER_SEARCH_REQUIRED,
+                search_fallback_instruction=None,
+            )
+        async with aclosing(self._stream_answer(request, check_rate_limit=not fallback)) as events:
+            async for event in events:
+                yield event
+
+    async def _stream_answer(self, request: GenerationRequest, *, check_rate_limit: bool):
         if (
             request.allow_standard_recovery
             and request.service_tier is ServiceTier.FLEX
             and request.workload in {Workload.INTERACTIVE, Workload.QUICK_SEARCH}
             and is_openai_model(request.models[0])
         ):
-            async with aclosing(self._stream_flex_with_standard_recovery(request)) as events:
+            async with aclosing(
+                self._stream_flex_with_standard_recovery(request, check_rate_limit=check_rate_limit)
+            ) as events:
                 async for event in events:
                     yield event
             return
@@ -827,13 +882,18 @@ class ProviderRouter:
         while True:
             retry_failure: StreamFailed | None = None
             source = (
-                self._stream_hedged(request, hedge_models, first_text_deadline, check_rate_limit=recovery_round == 0)
+                self._stream_hedged(
+                    request,
+                    hedge_models,
+                    first_text_deadline,
+                    check_rate_limit=check_rate_limit and recovery_round == 0,
+                )
                 if hedge_models
                 else self._stream_serial(
                     request,
                     enable_model_fallback=request.allow_model_fallback,
                     first_text_deadline=first_text_deadline,
-                    check_rate_limit=recovery_round == 0,
+                    check_rate_limit=check_rate_limit and recovery_round == 0,
                 )
             )
             async with aclosing(source) as events:
@@ -865,7 +925,7 @@ class ProviderRouter:
             )
             await asyncio.sleep(delay)
 
-    async def _stream_flex_with_standard_recovery(self, request: GenerationRequest):
+    async def _stream_flex_with_standard_recovery(self, request: GenerationRequest, *, check_rate_limit: bool):
         """Try Flex once, then the same model once on Standard before any text."""
         from app.observability.events import emit
 
@@ -881,7 +941,7 @@ class ProviderRouter:
             recoverable_failure: StreamFailed | None = None
             source = self._stream_serial(
                 attempt,
-                check_rate_limit=tier is ServiceTier.FLEX,
+                check_rate_limit=check_rate_limit and tier is ServiceTier.FLEX,
                 enable_model_fallback=False,
                 first_text_deadline=_deadline_after(attempt.first_text_timeout_seconds),
                 primary_key_race=False,
@@ -919,7 +979,7 @@ class ProviderRouter:
             request.route_strategy == "sequential"
             or request.workload is not Workload.INTERACTIVE
             or request.allow_deferred
-            or request.grounding is not GroundingMode.NONE
+            or request.grounding not in {GroundingMode.NONE, GroundingMode.PROVIDER_SEARCH}
             or not all(is_gemini_chat_model_id(model) for model in request.models)
         ):
             return []

@@ -550,7 +550,7 @@ async def _handle_request(
 
                         await handle_voice_inline(placeholder_message, update, context)
 
-                        stop_heartbeat(placeholder_message.message_id)
+                        stop_heartbeat(placeholder_message.message_id, event=done_event)
                         logging.info("Completed voice processing for user %s", user_id)
 
                         elapsed = api_logger.log_response(
@@ -568,7 +568,7 @@ async def _handle_request(
                 except Exception as e:
                     logging.error("Error in voice task wrapper for user %s: %s", user_id, e, exc_info=True)
                     try:
-                        stop_heartbeat(placeholder_message.message_id)
+                        stop_heartbeat(placeholder_message.message_id, event=done_event)
                         from app.errors import build_retry_and_roles_keyboard
 
                         await placeholder_message.edit_text(
@@ -924,7 +924,7 @@ async def _handle_request(
                         await retire_heartbeat(placeholder_message.message_id, event=done_event)
                         await placeholder_message.edit_text(t("processing.simplified"))
 
-                    stop_heartbeat(placeholder_message.message_id)
+                    stop_heartbeat(placeholder_message.message_id, event=done_event)
 
                     _bind_request_response(user_id, placeholder_message.message_id, chat_id)
 
@@ -939,7 +939,7 @@ async def _handle_request(
 
             except asyncio.CancelledError:
                 logging.info("task_wrapper: cancelled for user %s (edit supersede)", user_id)
-                stop_heartbeat(placeholder_message.message_id)
+                stop_heartbeat(placeholder_message.message_id, event=done_event)
             except Exception as e:
                 logging.error("Error in task wrapper for user %s: %s", user_id, e, exc_info=True)
                 try:
@@ -1101,7 +1101,7 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
 
                     await process_long_request(placeholder_message, update, context, text_override=new_text)
 
-                    stop_heartbeat(placeholder_message.message_id)
+                    stop_heartbeat(placeholder_message.message_id, event=done_event)
                     _bind_request_response(user_id, placeholder_message.message_id, chat_id)
                     logging.info("edit: completed for user %s", user_id)
 
@@ -1112,7 +1112,7 @@ async def handle_edited_request(update: Update, context: ContextTypes.DEFAULT_TY
 
             except asyncio.CancelledError:
                 logging.info("edit: task cancelled for user %s (superseded by newer edit)", user_id)
-                stop_heartbeat(placeholder_message.message_id)
+                stop_heartbeat(placeholder_message.message_id, event=done_event)
             except Exception as e:
                 logging.error("edit: error for user %s: %s", user_id, e, exc_info=True)
                 try:

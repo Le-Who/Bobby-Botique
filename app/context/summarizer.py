@@ -213,73 +213,41 @@ async def _run_llm_summarization_in_scope(
 
 
 def split_into_chunks(messages: list[dict[str, Any]]) -> list[str]:
-    """Split messages into ~CHUNK_SIZE token chunks for refine-chain.
-
-    Each chunk is a text block of consecutive messages, preserving
-    role labels for context.
-    """
-    if not messages:
-        return []
-
+    """Keep whole turns together when possible and charge for each UTF-8 separator."""
+    if CHUNK_SIZE < 1:
+        raise ValueError("CHUNK_SIZE must be positive")
+    byte_limit = CHUNK_SIZE * 3 + 2
     chunks: list[str] = []
-    current_chunk_parts: list[str] = []
-    current_tokens = 0
+    current = bytearray()
 
     for msg in messages:
-        role = msg.get("role", "unknown")
         text = _extract_text(msg)
         if not text.strip():
             continue
+        if len(text) > (MAX_CHUNKS - len(chunks)) * byte_limit:
+            raise SummarizationInputTooLarge
+        line = f"{msg.get('role', 'unknown')}: {text}".encode()
+        if current and len(current) + 1 + len(line) > byte_limit:
+            chunks.append(current.decode("utf-8"))
+            current.clear()
+        if len(line) > (MAX_CHUNKS - len(chunks)) * byte_limit:
+            raise SummarizationInputTooLarge
+        if current:
+            current.extend(b"\n")
+        start = 0
+        while len(line) - start > byte_limit:
+            end = start + byte_limit
+            while line[end] & 0xC0 == 0x80:
+                end -= 1
+            chunks.append(line[start:end].decode("utf-8"))
+            if len(chunks) >= MAX_CHUNKS:
+                raise SummarizationInputTooLarge
+            start = end
+        current.extend(line[start:])
 
-        line = f"{role}: {text}"
-        for fragment in _split_text_to_token_limit(line, CHUNK_SIZE):
-            fragment_tokens = estimate_tokens_cyrillic(fragment)
-            if current_chunk_parts and current_tokens + fragment_tokens > CHUNK_SIZE:
-                chunks.append("\n".join(current_chunk_parts))
-                if len(chunks) >= MAX_CHUNKS:
-                    raise SummarizationInputTooLarge
-                current_chunk_parts = []
-                current_tokens = 0
-
-            current_chunk_parts.append(fragment)
-            current_tokens += fragment_tokens
-
-            if current_tokens >= CHUNK_SIZE:
-                chunks.append("\n".join(current_chunk_parts))
-                if len(chunks) > MAX_CHUNKS:
-                    raise SummarizationInputTooLarge
-                current_chunk_parts = []
-                current_tokens = 0
-
-    if current_chunk_parts:
-        chunks.append("\n".join(current_chunk_parts))
-    if len(chunks) > MAX_CHUNKS:
-        raise SummarizationInputTooLarge
-
+    if current:
+        chunks.append(current.decode("utf-8"))
     return chunks
-
-
-def _split_text_to_token_limit(text: str, token_limit: int) -> list[str]:
-    """Split UTF-8 text so every fragment stays within the estimator limit."""
-    if token_limit < 1:
-        raise ValueError("token_limit must be positive")
-
-    remaining = text.encode("utf-8")
-    max_bytes = token_limit * 3
-    fragments: list[str] = []
-    while remaining:
-        end = min(len(remaining), max_bytes)
-        while end:
-            try:
-                fragment = remaining[:end].decode("utf-8")
-                break
-            except UnicodeDecodeError as exc:
-                end = exc.start
-        if not end:
-            raise ValueError("could not split UTF-8 summarization input")
-        fragments.append(fragment)
-        remaining = remaining[end:]
-    return fragments
 
 
 def _extract_text(msg: dict[str, Any]) -> str:

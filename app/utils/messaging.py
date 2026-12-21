@@ -26,7 +26,7 @@ async def send_long_message(
     Отправляет длинное message, разбивая его на части, if необходимо.
     Использует safe HTML форматирование.
     """
-    stop_heartbeat(message.message_id)
+    stop_heartbeat(message.message_id, chat_id=getattr(message, "chat_id", None))
     if is_deep_dive:
         try:
             from app.repos.chats import get_user_chat

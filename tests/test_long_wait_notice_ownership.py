@@ -733,6 +733,22 @@ async def test_stop_retry_timeout_leaves_cleanup_owned(request_flow, monkeypatch
     assert all(task.done() for task in flow.tasks)
 
 
+async def test_request_cleanup_cannot_stop_another_chat_with_the_same_message_id(request_flow):
+    flow = request_flow
+    worker = await start_notice(flow)
+    other = asyncio.Event()
+    messages.register_heartbeat(1100, other, SimpleNamespace(id=22))
+    try:
+        flow.message.release_cleanup.set()
+        flow.router.release.set()
+        await worker
+        assert "synthetic answer" in flow.message.visible["text"]
+        assert heartbeat.is_heartbeat_active(1100, chat_id=22)
+    finally:
+        await heartbeat.retire_heartbeat(1100, event=other)
+        heartbeat.unregister_heartbeat(1100, event=other)
+
+
 async def test_equal_message_ids_in_two_chats_retire_only_matching_notice(request_flow):
     flow = request_flow
     first, second = flow.message, Message()

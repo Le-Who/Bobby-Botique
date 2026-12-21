@@ -71,6 +71,20 @@ class TestExtractText:
 class TestSplitIntoChunks:
     """split_into_chunks should split messages into ~CHUNK_SIZE token chunks."""
 
+    @pytest.mark.parametrize("body", ["ab", "Я", "🛶"])
+    def test_cost_includes_separators_and_partial_tokens(self, monkeypatch, body):
+        monkeypatch.setattr("app.context.summarizer.CHUNK_SIZE", 12)
+        chunks = split_into_chunks([{"role": "user", "parts": [body]}] * 6)
+        assert "\n".join(chunks) == "\n".join([f"user: {body}"] * 6)
+        assert all(_estimated_tokens(chunk) <= 12 for chunk in chunks)
+
+    def test_multibyte_split_keeps_every_character(self, monkeypatch):
+        monkeypatch.setattr("app.context.summarizer.CHUNK_SIZE", 4)
+        text = "🛶Ж文" * 5
+        chunks = split_into_chunks([{"role": "user", "parts": [text]}])
+        assert "".join(chunks) == f"user: {text}"
+        assert all(_estimated_tokens(chunk) <= 4 for chunk in chunks)
+
     def test_empty_messages(self):
         assert split_into_chunks([]) == []
 

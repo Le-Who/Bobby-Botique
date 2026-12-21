@@ -107,6 +107,30 @@ async def test_cancel_background_task_cancels_running():
 
 
 @pytest.mark.asyncio
+async def test_cancel_background_task_drains_child_and_preserves_caller_cancellation():
+    started, cleaning, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def monitor():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await asyncio.sleep(0)
+            finished.set()
+
+    owner = MagicMock()
+    owner._task = asyncio.create_task(monitor())
+    await started.wait()
+    closing = asyncio.create_task(cancel_background_task(owner, "_task"))
+    await cleaning.wait()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert finished.is_set() and owner._task is None
+
+
+@pytest.mark.asyncio
 async def test_cancel_background_task_noop_when_no_task():
     """No error when attribute doesn't exist."""
     owner = MagicMock(spec=[])

@@ -26,10 +26,10 @@ def message():
     return Message(message_id=71, date=datetime.now(UTC), chat=Chat(id=42, type="private"))
 
 
-def complete():
+def complete(content="Answer"):
     return CompleteDelivery(
-        content_text="Answer",
-        displayed_text="Answer",
+        content_text=content,
+        displayed_text=content,
         completion=None,
         voice_requested=False,
         receipt=DeliveryReceipt(DeliveryKind.MESSAGE, (71,), TelegramMessageRef(42, 71)),
@@ -466,7 +466,7 @@ async def test_research_voice_keeps_its_owner_after_scheduled_text_settles(
 
     async def completed_delivery(target, response, **kwargs):
         await target.placeholder_message.edit_text(response.content_text)
-        return complete()
+        return complete(response.content_text)
 
     async def enqueue_voice(**kwargs):
         captured.append(kwargs)

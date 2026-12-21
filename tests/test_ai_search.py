@@ -266,6 +266,7 @@ async def test_qna_effective_plan_selects_native_search_without_jina_for_direct_
     else:
         jina.assert_not_awaited()
         assert request.grounding is GroundingMode.PROVIDER_SEARCH_REQUIRED
+        assert "опечат" in request.system_instruction and "транслит" in request.system_instruction
         assert ("Google Search" not in request.system_instruction) is native_openai
         assert "[JINA supplied evidence]" not in request.system_instruction
 
@@ -464,8 +465,8 @@ async def test_research_agent_tavily_error():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("partial", [False, True])
-async def test_research_agent_uses_unified_completed_response_delivery(partial):
+@pytest.mark.parametrize("outcome", ["complete", "partial", "empty"])
+async def test_research_agent_uses_unified_completed_response_delivery(outcome):
     """AgenticSearch must not own a second Long Read implementation."""
     from app.response_delivery.delivery import CompletedResponse
     from app.utils.metrics_middleware import consume_operation_failure
@@ -474,13 +475,16 @@ async def test_research_agent_uses_unified_completed_response_delivery(partial):
 
     placeholder = make_placeholder()
     placeholder.message_id = 99
-    placeholder.get_bot.return_value = None
+    placeholder.get_bot.return_value = MagicMock()
     chat_state = make_chat_state()
     final_answer = "A" * 4200
     delivery = MagicMock()
     observer = MagicMock()
-    delivery.deliver = AsyncMock()
-    if partial:
+    canonical = "text " * 51
+    delivery.deliver = AsyncMock(return_value=CompleteDelivery(canonical, canonical, None, False, _receipt()))
+    if outcome == "empty":
+        delivery.deliver.return_value = FailedDelivery(ErrorCode.EMPTY_RESPONSE, "empty", _receipt())
+    if outcome == "partial":
         delivery.deliver.return_value = PartialDelivery(
             content_text="Partial research answer",
             displayed_text="Partial research answer",
@@ -505,7 +509,8 @@ async def test_research_agent_uses_unified_completed_response_delivery(partial):
             return_value=delivery,
         ),
         patch("app.cache.store_long_message", new_callable=AsyncMock) as store_long,
-        patch("app.handlers.ai_search.update_user_chat", new_callable=AsyncMock),
+        patch("app.handlers.ai_search.update_user_chat", new_callable=AsyncMock) as save,
+        patch("app.voice_engine.fire_voice_reply", new_callable=AsyncMock) as speak,
     ):
         mock_metrics.record_search_query = AsyncMock()
         get_key.return_value = {"api_key": "fake", "key_hash": "hash123"}
@@ -519,7 +524,15 @@ async def test_research_agent_uses_unified_completed_response_delivery(partial):
 
     delivery.deliver.assert_awaited_once()
     observer.assert_called_once_with(delivery.deliver.return_value)
-    assert consume_operation_failure() is partial
+    assert consume_operation_failure() is (outcome != "complete")
+    if outcome == "empty":
+        save.assert_not_awaited()
+        speak.assert_not_awaited()
+        assert chat_state.history == []
+    if outcome == "complete":
+        assert chat_state.history[-1]["parts"] == [canonical]
+        assert speak.await_args.kwargs["response_text"] == canonical
+        assert speak.await_args.kwargs["reply_to_message_id"] == 1
     completed = delivery.deliver.await_args.args[1]
     assert completed == CompletedResponse(final_answer)
     store_long.assert_not_awaited()
@@ -535,7 +548,8 @@ async def test_research_fallback_shares_budget_and_displays_limit_reason():
     placeholder.get_bot.return_value = None
     state = make_chat_state()
     budgets = []
-    delivery = MagicMock(deliver=AsyncMock())
+    delivered = CompleteDelivery("Limited answer", "Limited answer", None, False, _receipt())
+    delivery = MagicMock(deliver=AsyncMock(return_value=delivered))
 
     def make_agent(**kwargs):
         budget = kwargs.get("budget")

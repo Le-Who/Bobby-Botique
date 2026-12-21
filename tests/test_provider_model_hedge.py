@@ -12,6 +12,7 @@ from app.providers.stream_types import (
     FailurePhase,
     FinishReason,
     GenerationRequest,
+    GroundingMode,
     GroundingReport,
     KeyDisposition,
     PromptRole,
@@ -60,7 +61,8 @@ class ModelKeys:
 
 
 @pytest.mark.asyncio
-async def test_interactive_fallback_starts_while_slow_primary_is_still_pending(monkeypatch) -> None:
+@pytest.mark.parametrize("grounding", [GroundingMode.NONE, GroundingMode.PROVIDER_SEARCH])
+async def test_interactive_fallback_starts_while_slow_primary_is_still_pending(monkeypatch, grounding) -> None:
     from app.providers import router as router_module
 
     monkeypatch.setattr(router_module, "MODEL_HEDGE_DELAY_SECONDS", 0.01, raising=False)
@@ -71,6 +73,7 @@ async def test_interactive_fallback_starts_while_slow_primary_is_still_pending(m
         provider_name = "gemini"
 
         async def stream(self, request, *, model_name):
+            assert request.grounding is grounding
             if model_name == "gemini-3.5-flash-lite":
                 try:
                     await asyncio.sleep(0.15)
@@ -94,7 +97,7 @@ async def test_interactive_fallback_starts_while_slow_primary_is_still_pending(m
         patch("app.repos.keys.get_key_status_manager", return_value=AsyncMock()),
         patch("app.providers.base.get_provider_for_model", return_value=Provider()),
     ):
-        events = [event async for event in ProviderRouter().stream(_request())]
+        events = [event async for event in ProviderRouter().stream(replace(_request(), grounding=grounding))]
 
     assert overlap == [True]
     assert primary_done.is_set()

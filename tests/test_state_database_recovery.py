@@ -55,6 +55,34 @@ async def test_failed_hydration_propagates_and_retries_without_losing_saved_fiel
     assert recovered._loaded_from_db
 
 
+@pytest.mark.parametrize("during_read", [True, False])
+async def test_erasure_fences_waiting_and_inflight_loads(state_store, monkeypatch, during_read):
+    current = state.get_user_state(42)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def load(uid):
+        assert uid == 42
+        started.set()
+        await release.wait()
+        return {"last_sent_message_text": "retired"}
+
+    monkeypatch.setattr(users, "load_user_state", load)
+    if during_read:
+        reader = asyncio.create_task(state.ensure_state_loaded(42))
+        await started.wait()
+        state.purge_user_runtime_state(42)
+    else:
+        async with current.lock:
+            reader = asyncio.create_task(state.ensure_state_loaded(42))
+            await asyncio.sleep(0)
+            state.purge_user_runtime_state(42)
+    release.set()
+    assert await reader is current
+    assert started.is_set() == during_read
+    assert current.last_sent_message_text is None and not current._loaded_from_db
+    assert state.get_user_state(42) is not current
+
+
 async def test_final_flush_owns_due_write_through_memory_cleanup(state_store, monkeypatch):
     import bot
 

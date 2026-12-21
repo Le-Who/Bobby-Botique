@@ -17,10 +17,11 @@ _ENTITY_PATTERN = r"&(?:[a-zA-Z][a-zA-Z0-9]{0,31}|#(?:[0-9]+|[xX][a-fA-F0-9]+));
 _HTML_TOKEN_RE = re.compile(rf"{_TAG_RE.pattern}|{_ENTITY_PATTERN}|[^<>&]+|[<>&]", re.IGNORECASE)
 
 _CODE_BLOCK_RE = re.compile(r"(```(?:.|\n)*?```)")
-_ESCAPE_CLEANUP_RE = re.compile(r"\\([.\-()!=[\]{}|#+])")
+_ESCAPE_CLEANUP_RE = re.compile(r"`[^`]+`|\\([.\-()!=[\]{}|#+])")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
 _HR_RE = re.compile(r"^[-*_]{3,}\s*$")
-_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_INLINE_LITERAL_RE = re.compile(r"`([^`]+)`|(?<=\]\()((?:[^()\n]++|\([^()\n]*\))++)(?=\))")
+_LITERAL_SLOT_RE = re.compile(r"<x([0-9]+)>")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC_UNDER_RE = re.compile(r"(?<!\w)__(.+?)__(?!\w)")
 _PYTHON_DUNDER_NAMES = frozenset(dir(object)) | {
@@ -39,7 +40,7 @@ _PYTHON_DUNDER_NAMES = frozenset(dir(object)) | {
 _ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
 _ITALIC_SINGLE_UNDER_RE = re.compile(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)")
 _STRIKETHROUGH_RE = re.compile(r"~~(.+?)~~")
-_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_LINK_RE = re.compile(r"\[([^\[\]]+)\]\((<x[0-9]+>)\)")
 _STRIP_HTML_RE = re.compile(r"<[^>]+>")
 _LAST_PLAIN_BREAK_RE = re.compile(r"\s\S*\Z")
 
@@ -93,115 +94,88 @@ def format_text(text: str, parse_mode: str = "HTML") -> tuple[str, str]:
     return text, parse_mode
 
 
+def _render_fence(inner: str) -> str:
+    first, newline, rest = inner.partition("\n")
+    language = first.strip() if newline else ""
+    if not language or len(language) >= 20 or not all(c.isalnum() or c in "+-#." for c in language):
+        language = ""
+    content = html.escape((rest if language else inner).strip())
+    if not content:
+        return ""
+    if language:
+        return f'<pre><code class="language-{language}">{content}</code></pre>'
+    return f"<pre>{content}</pre>"
+
+
+def _render_lines(text: str) -> str:
+    lines: list[str] = []
+    quotes: list[str] = []
+
+    def flush_quotes() -> None:
+        if quotes:
+            lines.append("<blockquote>" + "\n".join(quotes) + "</blockquote>")
+            quotes.clear()
+
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith("&gt; ") or stripped == "&gt;":
+            quotes.append(stripped[5:])
+            continue
+        flush_quotes()
+        if heading := _HEADING_RE.match(stripped):
+            lines.append(f"\n<b>{heading[2].strip()}</b>")
+        elif _HR_RE.match(stripped):
+            lines.append("━━━━━━━━━━━━━━━━")
+        else:
+            lines.append(line)
+    flush_quotes()
+    return "\n".join(lines)
+
+
+def _render_prose(segment: str) -> str:
+    """Escape input first so only this pass can produce literal slots."""
+    text = html.escape(segment)
+    literals: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        slot = f"<x{len(literals)}>"
+        literals.append(f"<code>{match[1]}</code>" if match[1] else match[2])
+        return slot
+
+    if "\\" in text:
+        text = _ESCAPE_CLEANUP_RE.sub(lambda m: m[1] or m[0], text)
+    if "`" in text or "](" in text:
+        text = _INLINE_LITERAL_RE.sub(protect, text)
+    if "#" in text or "&gt;" in text or "-" in text or "*" in text or "_" in text:
+        text = _render_lines(text)
+    if "**" in text:
+        text = _BOLD_RE.sub(r"<b>\1</b>", text)
+    if "__" in text:
+        text = _ITALIC_UNDER_RE.sub(lambda m: m[0] if m[0] in _PYTHON_DUNDER_NAMES else f"<i>{m[1]}</i>", text)
+    if "*" in text:
+        text = _ITALIC_STAR_RE.sub(r"<i>\1</i>", text)
+    if "_" in text:
+        text = _ITALIC_SINGLE_UNDER_RE.sub(r"<i>\1</i>", text)
+    if "~~" in text:
+        text = _STRIKETHROUGH_RE.sub(r"<s>\1</s>", text)
+    if literals:
+        if "](" in text:
+            text = _LINK_RE.sub(r'<a href="\2">\1</a>', text)
+        text = _LITERAL_SLOT_RE.sub(lambda m: literals[int(m[1])], text)
+    return text
+
+
 def markdown_to_html(text: str) -> str:
-    """
-    Converts Markdown text to Telegram-supported HTML.
-    Safely handles code blocks, inline code, bold, italic, and links.
-    """
+    """Convert Markdown to escaped Telegram HTML while preserving literal code and URLs."""
     if not text:
         return ""
-
-    segments = _CODE_BLOCK_RE.split(text)
-
-    html_parts = []
-
-    for segment in segments:
-        if segment.startswith("```") and segment.endswith("```") and len(segment) >= 6:
-            inner = segment[3:-3]
-
-            language = ""
-            content = inner
-
-            if "\n" in inner:
-                first_line_end = inner.find("\n")
-                possible_lang = inner[:first_line_end].strip()
-
-                if possible_lang and len(possible_lang) < 20 and all(c.isalnum() or c in "+-#." for c in possible_lang):
-                    language = possible_lang
-                    content = inner[first_line_end + 1 :]
-                else:
-                    pass
-
-            escaped_content = html.escape(content.strip())
-
-            if not escaped_content:
-                continue
-
-            if language:
-                html_parts.append(f'<pre><code class="language-{language}">{escaped_content}</code></pre>')
-            else:
-                html_parts.append(f"<pre>{escaped_content}</pre>")
-
-        else:
-            segment = _ESCAPE_CLEANUP_RE.sub(r"\1", segment)
-
-            escaped_text = html.escape(segment)
-
-            lines = escaped_text.split("\n")
-            processed_lines: list[str] = []
-            blockquote_buffer: list[str] = []
-
-            def _flush_blockquote(
-                blockquote_buffer: list[str] = blockquote_buffer,
-                processed_lines: list[str] = processed_lines,
-            ) -> None:
-                """Flush accumulated blockquote lines into a single <blockquote> tag."""
-                if blockquote_buffer:
-                    inner = "\n".join(blockquote_buffer)
-                    processed_lines.append(f"<blockquote>{inner}</blockquote>")
-                    blockquote_buffer.clear()
-
-            for line in lines:
-                stripped = line.lstrip()
-
-                if stripped.startswith("&gt; ") or stripped == "&gt;":
-                    bq_content = stripped[5:] if stripped.startswith("&gt; ") else ""
-                    blockquote_buffer.append(bq_content)
-                    continue
-
-                _flush_blockquote()
-
-                heading_match = _HEADING_RE.match(stripped)
-                if heading_match:
-                    heading_text = heading_match.group(2).strip()
-                    processed_lines.append(f"\n<b>{heading_text}</b>")
-                    continue
-
-                if _HR_RE.match(stripped):
-                    processed_lines.append("━━━━━━━━━━━━━━━━")
-                    continue
-
-                processed_lines.append(line)
-
-            _flush_blockquote()
-
-            escaped_text = "\n".join(processed_lines)
-
-            escaped_text = _INLINE_CODE_RE.sub(r"<code>\1</code>", escaped_text)
-
-            escaped_text = _BOLD_RE.sub(r"<b>\1</b>", escaped_text)
-
-            if "__" in escaped_text:
-                escaped_text = _ITALIC_UNDER_RE.sub(
-                    lambda match: (
-                        match.group(0) if match.group(0) in _PYTHON_DUNDER_NAMES else f"<i>{match.group(1)}</i>"
-                    ),
-                    escaped_text,
-                )
-
-            if "*" in escaped_text:
-                escaped_text = _ITALIC_STAR_RE.sub(r"<i>\1</i>", escaped_text)
-
-            if "_" in escaped_text:
-                escaped_text = _ITALIC_SINGLE_UNDER_RE.sub(r"<i>\1</i>", escaped_text)
-
-            escaped_text = _STRIKETHROUGH_RE.sub(r"<s>\1</s>", escaped_text)
-
-            escaped_text = _LINK_RE.sub(r'<a href="\2">\1</a>', escaped_text)
-
-            html_parts.append(escaped_text)
-
-    return "".join(html_parts)
+    if "```" not in text:
+        return _render_prose(text)
+    return "".join(
+        _render_fence(segment[3:-3]) if index % 2 else _render_prose(segment)
+        for index, segment in enumerate(_CODE_BLOCK_RE.split(text))
+        if segment
+    )
 
 
 @dataclass(frozen=True, slots=True)

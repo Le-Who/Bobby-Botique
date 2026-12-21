@@ -181,6 +181,8 @@ class OpenRouterProvider(BaseAIProvider):
                             if isinstance(value, int) and not isinstance(value, bool):
                                 cached_tokens = value
 
+                        if event_type == "message_stop":
+                            break
                         if event_type == "content_block_delta":
                             delta = data.get("delta", {})
                             if isinstance(delta, dict) and delta.get("type") == "text_delta":

@@ -26,7 +26,12 @@ async def get_start_menu_content(chat_state, user_id=None):
 
     prompt_label = f"🎭 {chat_state.system_prompt[:40]}…" if chat_state.system_prompt else ""
     effective_model = get_admin_selected_chat_model() or chat_state.model
-    status_parts = [f"`{effective_model}`", f"Поиск: {search_icon}"]
+    search_label = (
+        "🟢 Исследовать каждый вопрос"
+        if chat_state.search_enabled
+        else "🔴 Исследование выкл. · Поиск по необходимости"
+    )
+    status_parts = [f"`{effective_model}`", search_label]
     if prompt_label:
         status_parts.append(prompt_label)
     status_line = " · ".join(status_parts)

@@ -166,6 +166,8 @@ class TelegramResponseDelivery:
                 )
             )
             content = prepared.content_text
+            if not content:
+                return await finalize_failure(session, prepared, ErrorCode.EMPTY_RESPONSE)
             displayed = prepared.display_prefix + content
             if prepared.footer:
                 displayed += prepared.footer if prepared.footer.startswith("\n") else f"\n\n{prepared.footer}"

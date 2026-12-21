@@ -121,7 +121,7 @@ async def responses_payload(request: GenerationRequest, model_name: str) -> dict
         if not model.startswith("gpt-6"):
             raise UnsupportedResponsesRequest("This direct OpenAI model does not support Responses web search")
         payload["tools"] = [{"type": "web_search"}]
-        if request.workload is Workload.QUICK_SEARCH:
+        if request.workload in {Workload.QUICK_SEARCH, Workload.INTERACTIVE}:
             payload["max_tool_calls"] = 1
         if request.grounding is GroundingMode.PROVIDER_SEARCH_REQUIRED:
             payload["tool_choice"] = {"type": "web_search"}

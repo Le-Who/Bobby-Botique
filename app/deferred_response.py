@@ -65,27 +65,6 @@ async def enqueue_deferred_generation(
         return None
 
 
-def _truncate_history(history: list, max_entries: int = 10) -> list:
-    """Truncate conversation history for Redis serialization.
-
-    Keeps only the last N entries and strips large binary payloads
-    (images, audio) to keep the Redis payload under control.
-    """
-    truncated = history[-max_entries:] if len(history) > max_entries else list(history)
-    clean = []
-    for entry in truncated:
-        if isinstance(entry, dict):
-            parts = entry.get("parts", [])
-            text_parts = []
-            for part in parts:
-                if (isinstance(part, dict) and "text" in part) or isinstance(part, str):
-                    text_parts.append(part)
-            clean.append({**entry, "parts": text_parts})
-        else:
-            clean.append(entry)
-    return clean
-
-
 async def handle_deferred_ai_response(**kwargs) -> JobResult:
     """TaskQueue handler: retry AI generation and send result via Telegram.
 

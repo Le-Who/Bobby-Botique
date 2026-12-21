@@ -286,6 +286,7 @@ async def clear_cache() -> None:
     except RedisConnectionError as e:
         raise RedisConnectionError("Search cache could not be cleared") from e
     finally:
+        multi_layer_cache.generation += 1
         for memory_cache in (
             multi_layer_cache.qna_cache,
             multi_layer_cache.search_cache,
@@ -300,6 +301,7 @@ class MultiLayerCache:
     def __init__(self):
         from cachetools import TTLCache
 
+        self.generation = 0
         self.qna_cache = TTLCache(maxsize=500, ttl=7200)
         self.search_cache = TTLCache(maxsize=500, ttl=1800)
         self.default_cache = TTLCache(maxsize=200, ttl=3600)
@@ -332,13 +334,14 @@ class MultiLayerCache:
         if redis_client:
             try:
                 redis_key = f"{search_type}:{key}"
+                generation = self.generation
                 cached_data = await _redis_operation_with_retry(redis_client.get, redis_key)
 
-                if cached_data:
+                if cached_data and generation == self.generation:
                     result = _safe_decode_redis_response(cached_data)
 
                     if result:
-                        cache_dict[key] = result
+                        result = cache_dict.setdefault(key, result)
 
                         await metrics_collector.record_cache_hit()
                         emit(
@@ -599,8 +602,10 @@ async def get_inline_context(token: str) -> dict | None:
         data = await redis_client.get(key)
         if data is None:
             return None
-        raw = data.decode("utf-8") if isinstance(data, bytes) else data
-        return json.loads(raw)
+        context = json.loads(data)
+        if not isinstance(context, dict) or not isinstance(context.get("tone"), str | None):
+            return None
+        return context if all(isinstance(context.get(field), str) for field in ("q", "a")) else None
     except Exception as e:
         logging.warning(
             "Failed to get inline continuation context",

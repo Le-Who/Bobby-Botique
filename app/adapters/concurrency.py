@@ -3,6 +3,7 @@ import contextvars
 import logging
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,6 +43,8 @@ def _remaining(deadline: float) -> float:
 class _SemaphoreScope:
     token: str
     owner: asyncio.Task | None
+    acquired_ns: int = field(default_factory=time.monotonic_ns)
+    bindings: ExitStack = field(default_factory=ExitStack)
     redis: Any = None
     last_confirmed: float | None = None
     lease_lost: bool = False
@@ -67,9 +70,6 @@ class GlobalLLMSemaphore:
         self._admission_waiters = 0
         self._active_modes: dict[str, int] = {"distributed": 0, "local_fallback": 0}
         self._token: contextvars.ContextVar[str | None] = contextvars.ContextVar(f"{redis_key}_token", default=None)
-        self._acquired_ns: contextvars.ContextVar[int | None] = contextvars.ContextVar(
-            f"{redis_key}_acquired", default=None
-        )
         self._renewal: contextvars.ContextVar[asyncio.Task | None] = contextvars.ContextVar(
             f"{redis_key}_renewal", default=None
         )
@@ -181,11 +181,11 @@ class GlobalLLMSemaphore:
             self._waiting_count -= 1
 
         token = str(uuid.uuid4())
-        self._token.set(token)
-        self._acquired_ns.set(time.monotonic_ns())
         owner = asyncio.current_task()
         scope = _SemaphoreScope(token, owner, cancellation_count=owner.cancelling() if owner else 0)
-        self._scope.set(scope)
+        scope.bindings.enter_context(self._scope.set(scope))
+        scope.bindings.enter_context(self._token.set(token))
+        scope.bindings.enter_context(self._renewal.set(None))
 
         try:
             from app.cache import redis_client
@@ -306,12 +306,9 @@ class GlobalLLMSemaphore:
                         cancelled = error
             cleanup.result()
         finally:
-            self._renewal.set(None)
             self._local_semaphore.release()
-            acquired_ns = self._acquired_ns.get()
-            self._token.set(None)
-            self._acquired_ns.set(None)
-            self._scope.set(None)
+            if scope is not None:
+                scope.bindings.close()
             if scope is not None and scope.metrics_counted:
                 self._active_modes[scope.mode] -= 1
                 scope.metrics_counted = False
@@ -324,7 +321,7 @@ class GlobalLLMSemaphore:
                 mode=scope.mode if scope else None,
                 degraded=scope.mode == "local_fallback" if scope else None,
                 reason_code="lease_lost" if scope and scope.lease_lost else None,
-                hold_ms=(round((time.monotonic_ns() - acquired_ns) / 1_000_000, 2) if acquired_ns else None),
+                hold_ms=round((time.monotonic_ns() - scope.acquired_ns) / 1_000_000, 2) if scope else None,
                 scope_error_type=exc_type.__name__ if exc_type is not None else None,
             )
         if scope and scope.lease_lost:
