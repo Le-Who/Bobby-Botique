@@ -279,8 +279,12 @@ async def test_chat_keeps_injected_private_memory_separate_from_web_lookup(scena
     "text,forwarded",
     [
         ("Без поиска в интернете, кто это?", False),
+        ("Что такое Альвенто? Интернет не используй", False),
+        ("Что такое Альвенто? Не надо искать в интернете", False),
+        ("Кто такой Питер Спилберк? Ответь по памяти", False),
         ("Don't browse, just summarize", False),
         ("Проверь адрес name@example.org", False),
+        ("Кто такой мой сосед Иван?", False),
         ("Погода в Париже", True),
     ],
 )
@@ -292,6 +296,17 @@ async def test_chat_does_not_enable_search_for_private_forwarded_or_offline_inpu
     await ai_chat._handle_regular_chat(s.message(), USER_ID, text, s.chat, is_forward_batch=forwarded)
     assert "tools" not in await responses_payload(s.requests[0], MODEL)
     assert s.requests[0].search_fallback_instruction is None
+    s.grounding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start, allowed", [("alvento eto", True), ("Без поиска, alvento eto", False)])
+async def test_category_followup_respects_original_search_restriction(scenario, start, allowed):
+    s = scenario
+    s.scripts.extend([[TextDelta("Уточните категорию"), completion()], [TextDelta("Ответ"), completion()]])
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, start, s.chat)
+    await ai_chat._handle_regular_chat(s.message(), USER_ID, "таблетки", s.chat)
+    assert bool(s.requests[-1].search_fallback_instruction) is allowed
     s.grounding.assert_not_awaited()
 
 
@@ -755,6 +770,13 @@ async def test_admin_none_effort_reaches_actual_handlers_over_saved_gemini_high(
     "text,forwarded,missing_complex,expected_model,expected_effort,reason",
     [
         ("Привет!", False, False, MODEL, "off", "simple_text"),
+        ("Альвенто это", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
+        ("alvento eto?", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
+        ("Кто такой Питер Спилберк?", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
+        ("Питер Спилберк", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
+        ("таблетки", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
+        ("Переведи «Альвенто это»", False, False, MODEL, "off", "text_transform"),
+        ("Что это за нурафенн?", True, False, MODEL, "off", "forwarded_content"),
         ("Сравни чай и кофе по вкусу.", False, False, MODEL, "off", "simple_text"),
         (
             "Переведи: " + "Разработай проект без сервера, только локально, не более недели. " * 60,

@@ -1153,6 +1153,56 @@ async def test_chat_can_request_a_single_web_check_before_any_visible_text(tier_
     admission.assert_awaited_once_with(7)
 
 
+@pytest.mark.parametrize(
+    "query, answer, retry",
+    [
+        (
+            "Альвенто это",
+            "Возможно, вы имеете в виду Альвенто как название лекарства. "
+            "По одному названию нельзя надёжно определить препарат. Проверьте на упаковке действующее вещество.",
+            True,
+        ),
+        ("alvento eto", "Это может быть бренд или компания. Где вы встретили это название?", True),
+        ("alvento eto", "Мне неизвестен этот бренд. Где вы встретили это название?", True),
+        ("Кто такой Питер Спилберк?", "Без контекста точно определить нельзя. Уточните имя.", True),
+        ("Альвенто это", "Вероятно, это название препарата X. Действующее вещество — Y. Сверьте упаковку.", False),
+        ("Питер Спилберк", "Вероятно, речь о Стивене Спилберге, режиссёре «Челюстей».", False),
+        ("Привет", "Где вы встретили это название?", False),
+        ("Альвенто это", "Без контекста сложно сказать. " + "Подробности. " * 40, False),
+        ("Альвенто это", "Это препарат с действующим веществом X. По названию нельзя подтвердить состав.", False),
+    ],
+)
+async def test_short_identification_rechecks_only_unanswered_questions(tier_transport, query, answer, retry):
+    calls, streams = tier_transport(
+        [
+            frame("response.output_text.delta", delta=answer[:10]),
+            frame("response.output_text.delta", delta=answer[10:]),
+            completed(),
+        ],
+        [],
+        search_chunks=[
+            frame("response.output_text.delta", delta="Проверенный ответ"),
+            completed(output=[{"type": "web_search_call", "status": "completed"}]),
+        ],
+    )
+    req = GenerationRequest(
+        models=(MODEL,),
+        turns=(PromptTurn(PromptRole.USER, (TextPart(query),)),),
+        allow_deferred=False,
+        allow_key_race=False,
+        search_fallback_instruction="use search",
+        service_tier=ServiceTier.FLEX,
+    )
+    events = [event async for event in ProviderRouter().stream(req)]
+    assert len(calls) == (2 if retry else 1)
+    assert "tools" not in calls[0]
+    if retry:
+        assert calls[1]["tool_choice"] == {"type": "web_search"}
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == ("Проверенный ответ" if retry else answer)
+    assert isinstance(events[-1], StreamCompleted)
+    assert all(stream.closed for stream in streams)
+
+
 async def test_failed_search_signal_never_reaches_chat_or_starts_web_request(tier_transport):
     calls, streams = tier_transport(
         [

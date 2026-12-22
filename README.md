@@ -42,7 +42,7 @@ The [changelog](CHANGELOG.md) records history, not a current runtime specificati
   Router deadlines do not suspend otherwise healthy keys.
 - The OpenAI live-answer profile uses Luna Flex without reasoning for ordinary
   chat and quick search, and Luna Standard for inline and Crocodile judgement.
-  A local classifier routes text tasks with multiple constraints/dependencies to
+  A local classifier routes short name identification questions and tasks with multiple constraints/dependencies to
   the separate `chat.complex` process, initially Terra Flex with low reasoning.
   The dashboard selects the model, reasoning override and Standard/Flex separately.
   OpenAI reasoning is controlled by the administrator; an absent override uses

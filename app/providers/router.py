@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import logging
 import math
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import aclosing
@@ -62,14 +63,34 @@ from app.providers.stream_types import (
     StreamDeferred,
     StreamFailed,
     TextDelta,
+    TextPart,
     Workload,
     is_terminal_event,
 )
+from app.thinking_classifier import is_identification_query
 
 _ParsedResponse = TypeVar("_ParsedResponse")
 MODEL_HEDGE_DELAY_SECONDS = 3.0
 KEY_RACE_HEDGE_DELAY_SECONDS = 3.0
 KEY_HEALTH_UPDATE_TIMEOUT_SECONDS = 1.0
+_IDENTIFICATION_WINDOW = 480
+_UNRESOLVED = re.compile(
+    r"(?:нельзя|невозможно|не (?:могу|уда[её]тся|получается)) (?:\w+ ){0,3}(?:определить|понять|сказать|установить)"
+    r"|без контекста.{0,45}(?:нельзя|сложно|трудно|неясно)"
+    r"|где (?:вы |ты )?(?:встретил|увидел|слышал)|(?:уточните|пришлите|укажите) (?:имя|контекст|название)"
+    r"|(?:need more context|where did you (?:see|hear)|can(?:not|['’]t) (?:reliably )?identify)",
+    re.I,
+)
+_CONCRETE_ANSWER = re.compile(
+    r"действующ(?:им веществом|ее вещество\s*[:—–-])|содержит |\bизвест(?:ен|на) |(?:режисс[её]р|автор) (?:фильма|«)"
+    r"|active ingredient (?:is|:)",
+    re.I,
+)
+
+
+def _unanswered_identification(text: str) -> bool:
+    body = text.split("[", 1)[0]
+    return bool(_UNRESOLVED.search(body) and not _CONCRETE_ANSWER.search(body))
 
 
 def _legacy_health_failure(response_text: str, provider_error: AIResponse | None) -> tuple[str, str, dict[str, int]]:
@@ -814,6 +835,8 @@ class ProviderRouter:
         """Own one logical response, including recovery before its first text."""
         fallback = request.search_fallback_instruction
         if fallback:
+            parts = request.turns[-1].parts
+            identify = len(parts) == 1 and isinstance(parts[0], TextPart) and is_identification_query(parts[0].text)
             prefix: str | None = ""
             async with aclosing(self._stream_answer(request, check_rate_limit=True)) as events:
                 async for event in events:
@@ -830,9 +853,18 @@ class ProviderRouter:
                             continue
                         if len(prefix) < 64 and SEARCH_SIGNAL.startswith(candidate):
                             continue
+                        if identify and len(prefix) < _IDENTIFICATION_WINDOW:
+                            continue
                         yield TextDelta(prefix)
                         prefix = None
                         continue
+                    if (
+                        identify
+                        and isinstance(event, StreamCompleted)
+                        and event.finish_reason.kind is FinishKind.STOP
+                        and _unanswered_identification(prefix)
+                    ):
+                        break
                     if prefix == SEARCH_SIGNAL:
                         if isinstance(event, StreamCompleted) and event.finish_reason.kind is FinishKind.STOP:
                             break

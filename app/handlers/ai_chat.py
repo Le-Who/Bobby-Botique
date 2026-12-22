@@ -578,6 +578,7 @@ async def _handle_regular_chat(
                 process_policy.models if process_policy.explicit else (model_used,),
                 user_message,
                 memory_used=memory_context_used,
+                history=assembly_history,
             )
             if not request_is_current(user_id, logical_request, chat_state):
                 return

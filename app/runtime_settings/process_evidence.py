@@ -190,7 +190,7 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
     ),
     "chat.complex": _row(
         "ProviderRouter: typed stream",
-        "Сложные задачи в профиле OpenAI. Как и в обычном диалоге, доступен поиск по необходимости.",
+        "Сложные задачи и распознавание имён и названий в профиле OpenAI. Доступен поиск по необходимости.",
         _CHAT_HISTORY,
         ("app/handlers/ai_chat.py", "_handle_regular_chat"),
         ("app/thinking_classifier.py", "classify_chat_complexity"),

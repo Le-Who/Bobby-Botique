@@ -77,14 +77,32 @@ _CHAT_SOURCE = re.compile(r"\[(?:[A-Za-z]+)?\d+\]")
 _CHAT_PRECEDENCE = re.compile(
     r"(?:важнее|приоритет|отмен|исключени|сохраняются|переопредел|supersed|overrid|exception)", re.IGNORECASE
 )
+_IDENTIFY = re.compile(
+    r"(?:(?:что (?:это за|такое|за)|кто (?:такой|такая|такие|это)|(?:what|who) is) .+"
+    r"|.+? (?:это|eto|что это|кто это|это (?:что|кто)|что такое|кто такой)"
+    r"|(?:таблетки|капсулы|препарат|лекарство|режисс[её]р|акт[её]р)(?: .+)?"
+    r"|.+ (?:таблетки|капсулы|препарат|лекарство|режисс[её]р|акт[её]р))",
+    re.I,
+)
+_NAME_PAIR = re.compile(r"[А-ЯЁA-Z][а-яёa-z-]{2,} [А-ЯЁA-Z][а-яёa-z-]{2,}")
+
+
+def is_identification_query(message: str) -> bool:
+    """Recognize short requests to identify a name, including category follow-ups."""
+    if len(message) > 120 or _CHAT_TRANSFORM.search(message):
+        return False
+    query = " ".join(message.split()).rstrip(" ?!.…")
+    return len(query.split()) <= 8 and bool(_IDENTIFY.fullmatch(query) or _NAME_PAIR.fullmatch(query))
 
 
 def classify_chat_complexity(message: str, *, is_forward_batch: bool = False) -> ChatComplexity:
-    """Escalate explicit constrained reasoning tasks; length or comparison alone never does."""
+    """Escalate name identification and constrained reasoning tasks."""
     if is_forward_batch:
         return ChatComplexity(False, "forwarded_content")
     if _CHAT_TRANSFORM.search(message):
         return ChatComplexity(False, "text_transform")
+    if is_identification_query(message):
+        return ChatComplexity(True, "identify_entity")
     instructions = _CHAT_QUOTED_DATA.sub(" ", message[:16_000])
     if _CHAT_OUTPUT.search(instructions):
         if _CHAT_LOGICAL_RULE.search(instructions) and len(_CHAT_LOGICAL_OPERATOR.findall(instructions)) >= 4:
