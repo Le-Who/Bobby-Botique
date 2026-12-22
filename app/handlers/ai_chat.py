@@ -294,13 +294,12 @@ async def _handle_regular_chat(
     snapshot = await operation_snapshot()
     process_id = "chat"
     route_reason = "profile_disabled"
-    if active_provider(snapshot) == "openai":
+    openai_chat = active_provider(snapshot) == "openai"
+    if openai_chat:
         from app.thinking_classifier import classify_chat_complexity
 
         complexity = classify_chat_complexity(user_message, is_forward_batch=is_forward_batch)
         route_reason = complexity.reason_code
-        if complexity.is_complex:
-            process_id = "chat.complex"
     inherited_provider = (
         model_override is None
         and model_for_this_request == chat_model("gemini")
@@ -312,10 +311,7 @@ async def _handle_regular_chat(
         selected_provider = provider if configured(provider) else "gemini"
         model_for_this_request = chat_model(selected_provider)
         use_gemini_only = selected_provider == "gemini"
-    if process_id == "chat.complex":
-        process_policy = await resolve_process("chat.complex", (model_for_this_request,))
-    else:
-        process_policy = await resolve_process("chat", (model_for_this_request,))
+    process_policy = await resolve_process("chat", (model_for_this_request,))
 
     from app.providers.freetheai_audio import is_lyria_model
 
@@ -520,7 +516,7 @@ async def _handle_regular_chat(
 
     from app.errors import build_retry_and_roles_keyboard
     from app.providers.request_factory import generation_request_from_history
-    from app.providers.stream_types import Workload
+    from app.providers.stream_types import SEARCH_SIGNAL, GroundingMode, Workload
     from app.response_delivery.delivery import (
         TelegramTarget,
         get_telegram_response_delivery,
@@ -573,7 +569,10 @@ async def _handle_regular_chat(
         if not request_is_current(user_id, logical_request, chat_state):
             return
         search = ChatSearch()
-        if not is_forward_batch and (user_parts is None or (len(user_parts) == 1 and isinstance(user_parts[0], str))):
+        plain_chat = not is_forward_batch and (
+            user_parts is None or (len(user_parts) == 1 and isinstance(user_parts[0], str))
+        )
+        if plain_chat:
             search = await prepare_chat_search(
                 process_policy.models if process_policy.explicit else (model_used,),
                 user_message,
@@ -587,6 +586,15 @@ async def _handle_regular_chat(
             fallback_instruction = system_instruction + "\n\n" + search.fallback_instruction
         if search.instruction:
             system_instruction += "\n\n" + search.instruction
+        expert_instruction = None
+        if openai_chat and plain_chat and search.mode is GroundingMode.NONE and not search.evidence:
+            from app.prompt_registry import get_prompt_text, render_prompt_text
+
+            expert_instruction = system_instruction
+            if not fallback_instruction:
+                system_instruction += "\n\n" + render_prompt_text(
+                    get_prompt_text("chat.second_opinion"), signal=SEARCH_SIGNAL
+                )
         submitted_parts = user_parts
         if search.evidence:
             submitted_parts = [*(user_parts or [user_message]), "\n\n" + search.evidence]
@@ -693,6 +701,23 @@ async def _handle_regular_chat(
         )
         if fallback_instruction:
             request = replace(request, search_fallback_instruction=fallback_instruction)
+        if expert_instruction:
+            expert = await generation_request_from_history(
+                process_id="chat.complex",
+                models=request.models,
+                history=provider_history,
+                system_instruction=expert_instruction,
+                user_id=user_id,
+                chat_id=_chat_id,
+                workload=Workload.INTERACTIVE,
+                allow_deferred=False,
+            )
+            if (expert.models, expert.thinking_level) != (request.models, request.thinking_level) and all(
+                name.startswith("openai-direct/") for name in (*request.models, *expert.models)
+            ):
+                request = replace(request, knowledge_fallback=expert)
+            elif not fallback_instruction:
+                request = replace(request, system_instruction=expert_instruction)
         emit(
             "chat.route_selected",
             process_id=process_id,

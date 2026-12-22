@@ -40,10 +40,10 @@ The [changelog](CHANGELOG.md) records history, not a current runtime specificati
   or 10 with Search, and returns a ready standby immediately. See the
   [latency policy and evidence limits](docs/ARCHITECTURE.md#provider-latency).
   Router deadlines do not suspend otherwise healthy keys.
-- The OpenAI live-answer profile uses Luna Flex without reasoning for ordinary
-  chat and quick search, and Luna Standard for inline and Crocodile judgement.
-  A local classifier routes short name identification questions and tasks with multiple constraints/dependencies to
-  the separate `chat.complex` process, initially Terra Flex with low reasoning.
+- The OpenAI live-answer profile starts text chat with Luna Flex at medium reasoning.
+  When Luna needs help, `chat.complex` gives Terra Flex a turn at low reasoning
+  before Luna checks the web. Current information goes directly to web search.
+  Quick search uses Luna Flex without reasoning. Inline and Crocodile judgement use Luna Standard.
   The dashboard selects the model, reasoning override and Standard/Flex separately.
   OpenAI reasoning is controlled by the administrator; an absent override uses
   the model default, and saved user thinking cannot change OpenAI requests.

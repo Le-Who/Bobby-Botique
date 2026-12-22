@@ -79,9 +79,11 @@ def default_policy(process_id: str, provider: str) -> dict[str, Any]:
         value["service_tier"] = "flex"
     if provider == "openai" and process_id == "chat.complex":
         value["reasoning_effort"] = ReasoningEffort.LOW.value
+    if provider == "openai" and process_id == "chat":
+        value["reasoning_effort"] = ReasoningEffort.MEDIUM.value
     if (
         provider == "openai"
-        and process_id in {"chat", "search", "inline", "crocodile.judge"}
+        and process_id in {"search", "inline", "crocodile.judge"}
         and ReasoningEffort.NONE in openai_reasoning_efforts(model)
     ):
         value["reasoning_effort"] = ReasoningEffort.NONE.value

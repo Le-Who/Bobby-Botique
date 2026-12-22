@@ -572,7 +572,7 @@ def _thinking_display(chat_state, lang: str = "ru") -> str:
         if complex_effort is None:
             complex_label += " (model default)" if lang == "en" else " (по умолчанию модели)"
         label += (
-            "\nAutomatic for complex tasks: " if lang == "en" else "\nДля сложных задач автоматически: "
+            "\nSecond opinion · " if lang == "en" else "\nВторое мнение · "
         ) + f"{complex_label} (`{complex_model}`)"
     return label
 

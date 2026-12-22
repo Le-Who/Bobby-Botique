@@ -182,18 +182,18 @@ PROCESS_EVIDENCE: dict[str, ProcessEvidence] = {
     ),
     "chat": _row(
         "ProviderRouter: typed stream",
-        "Обычный диалог с поиском по необходимости. GPT-6 и Gemini могут выбрать поиск сами. "
-        "Для остальных маршрутов доступен ограниченный поиск Jina.",
+        "В профиле OpenAI начинает диалог и выполняет поиск после второго мнения. "
+        "Для актуальных данных поиск запускается сразу.",
         _CHAT_HISTORY,
         ("app/handlers/ai_chat.py", "_handle_regular_chat"),
         ("app/handlers/ai_chat.py", "_complete_regular_chat_response"),
     ),
     "chat.complex": _row(
         "ProviderRouter: typed stream",
-        "Сложные задачи и распознавание имён и названий в профиле OpenAI. Доступен поиск по необходимости.",
+        "Второе мнение без интернета в профиле OpenAI. Если знаний обеих моделей мало, поиск выполняет основная.",
         _CHAT_HISTORY,
         ("app/handlers/ai_chat.py", "_handle_regular_chat"),
-        ("app/thinking_classifier.py", "classify_chat_complexity"),
+        ("app/providers/router.py", "ProviderRouter.stream"),
     ),
     "search": _row(
         "ProviderRouter: typed stream",

@@ -163,8 +163,24 @@ class GenerationRequest:
     openai_uses_model_default: bool = False
     allow_standard_recovery: bool = True
     search_fallback_instruction: str | None = None
+    knowledge_fallback: GenerationRequest | None = None
 
     def __post_init__(self) -> None:
+        expert = self.knowledge_fallback
+        if expert is not None and (
+            self.workload is not Workload.INTERACTIVE
+            or self.allow_deferred
+            or self.grounding is not GroundingMode.NONE
+            or expert.workload is not self.workload
+            or expert.allow_deferred
+            or expert.grounding is not GroundingMode.NONE
+            or expert.knowledge_fallback is not None
+            or expert.search_fallback_instruction is not None
+            or expert.scope != self.scope
+            or expert.turns != self.turns
+            or expert.policy_revision != self.policy_revision
+        ):
+            raise ValueError("A second opinion requires the same ungrounded interactive chat turn")
         if self.search_fallback_instruction is not None and (
             self.workload is not Workload.INTERACTIVE
             or self.grounding is not GroundingMode.NONE

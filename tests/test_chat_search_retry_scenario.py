@@ -236,7 +236,7 @@ async def test_chat_can_search_without_losing_context_actions_or_saving_source_f
     assert "[NEED_WEB]" in first["instructions"]
     payload = await responses_payload(s.requests[-1], MODEL)
     assert payload["tools"] == [{"type": "web_search"}]
-    assert "tool_choice" not in payload and payload["max_tool_calls"] == 1
+    assert payload["tool_choice"] == {"type": "web_search"} and payload["max_tool_calls"] == 1
     assert [item["content"][0]["text"] for item in payload["input"]] == [
         "Стивен Нолен режиссёр",
         "Какой фильм?",
@@ -285,6 +285,8 @@ async def test_chat_keeps_injected_private_memory_separate_from_web_lookup(scena
         ("Don't browse, just summarize", False),
         ("Проверь адрес name@example.org", False),
         ("Кто такой мой сосед Иван?", False),
+        ("Переведи: «Сколько стоит биткоин сейчас?»", False),
+        ("Без интернета, какая погода сегодня?", False),
         ("Погода в Париже", True),
     ],
 )
@@ -767,102 +769,102 @@ async def test_admin_none_effort_reaches_actual_handlers_over_saved_gemini_high(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "text,forwarded,missing_complex,expected_model,expected_effort,reason",
+    "text,forwarded,reason",
     [
-        ("Привет!", False, False, MODEL, "off", "simple_text"),
-        ("Альвенто это", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
-        ("alvento eto?", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
-        ("Кто такой Питер Спилберк?", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
-        ("Питер Спилберк", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
-        ("таблетки", False, False, "openai-direct/gpt-6.1-terra", "low", "identify_entity"),
-        ("Переведи «Альвенто это»", False, False, MODEL, "off", "text_transform"),
-        ("Что это за нурафенн?", True, False, MODEL, "off", "forwarded_content"),
-        ("Сравни чай и кофе по вкусу.", False, False, MODEL, "off", "simple_text"),
-        (
-            "Переведи: " + "Разработай проект без сервера, только локально, не более недели. " * 60,
-            False,
-            False,
-            MODEL,
-            "off",
-            "text_transform",
-        ),
+        ("Привет!", False, "simple_text"),
+        ("Альвенто это", False, "identify_entity"),
+        ("alvento eto?", False, "identify_entity"),
+        ("Кто такой Питер Спилберк?", False, "identify_entity"),
+        ("Питер Спилберк", False, "identify_entity"),
+        ("таблетки", False, "identify_entity"),
+        ("Переведи «Альвенто это»", False, "text_transform"),
+        ("Что это за нурафенн?", True, "forwarded_content"),
+        ("Сравни чай и кофе по вкусу.", False, "simple_text"),
         (
             "Спроектируй каталог без данных читателей, только для локальной сети, не более 2 недель.",
             False,
-            False,
-            "openai-direct/gpt-6.1-terra",
-            "low",
             "constrained_task",
-        ),
-        (
-            "Спроектируй каталог без данных читателей, только для локальной сети, не более 2 недель.",
-            False,
-            True,
-            "openai-direct/gpt-6.1-terra",
-            "low",
-            "constrained_task",
-        ),
-        (
-            "Спроектируй каталог без данных читателей, только для локальной сети, не более 2 недель.",
-            True,
-            False,
-            MODEL,
-            "off",
-            "forwarded_content",
         ),
     ],
 )
-async def test_openai_auto_complexity_pins_both_preflight_and_actual_request(
-    scenario, monkeypatch, text, forwarded, missing_complex, expected_model, expected_effort, reason
+async def test_openai_starts_with_chat_and_pins_expert_for_a_second_opinion(
+    scenario, monkeypatch, text, forwarded, reason
 ):
     s = scenario
     s.chat.thinking_level = "high"
     s.scripts.append([TextDelta("Synthetic routed answer"), completion()])
-    plans = {
-        "live_route:provider": "openai",
-        "process:chat": {
-            "models": [MODEL],
-            "strategy": "sequential",
-            "inherit_user_model": False,
-            "service_tier": "flex",
-            "reasoning_effort": "none",
-        },
-    }
-    if not missing_complex:
-        plans["process:chat.complex"] = {
-            "models": ["openai-direct/gpt-6.1-terra"],
-            "strategy": "sequential",
-            "inherit_user_model": False,
-            "service_tier": "flex",
-            "reasoning_effort": "low",
-        }
-    exact = AsyncMock(return_value=({"api_key": "test-openai-key", "key_hash": "hash"}, expected_model, "direct"))
+    exact = AsyncMock(return_value=({"api_key": "test-openai-key", "key_hash": "hash"}, MODEL, "direct"))
     monkeypatch.setattr("app.agent_use_cases.AgentRequestUseCase.resolve_exact_ai_request", exact)
     events = MagicMock()
     monkeypatch.setattr(ai_chat, "emit", events)
-    token = lifecycle._operation_snapshot.set(SettingsSnapshot(127, plans))
+    token = lifecycle._operation_snapshot.set(SettingsSnapshot(127, {"live_route:provider": "openai"}))
     try:
         await ai_chat._handle_regular_chat(s.message(), USER_ID, text, s.chat, is_forward_batch=forwarded)
     finally:
         lifecycle._operation_snapshot.reset(token)
-    exact.assert_awaited_once_with(expected_model)
+    exact.assert_awaited_once_with(MODEL)
     request = s.requests[0]
-    assert request.models == (expected_model,)
-    assert request.thinking_level.value == expected_effort
+    assert request.models == (MODEL,)
+    assert request.thinking_level.value == "medium"
     assert request.service_tier.value == "flex"
     assert request.policy_revision == 127
     assert s.chat.thinking_level == "high"
+    if forwarded:
+        assert request.knowledge_fallback is None
+    else:
+        expert = request.knowledge_fallback
+        assert expert.models == ("openai-direct/gpt-6.1-terra",)
+        assert expert.thinking_level.value == "low"
+        assert expert.turns == request.turns and expert.scope == request.scope
+        assert expert.policy_revision == request.policy_revision
+        assert expert.knowledge_fallback is None
     fields = events.call_args.kwargs
     assert events.call_args.args == ("chat.route_selected",)
-    assert fields["process_id"] == ("chat.complex" if expected_model != MODEL else "chat")
+    assert fields["process_id"] == "chat"
     assert fields["route_reason"] == reason
-    assert fields["requested_model"] == expected_model
-    assert fields["reasoning_effort"] == ("none" if expected_effort == "off" else expected_effort)
+    assert fields["requested_model"] == MODEL
+    assert fields["reasoning_effort"] == "medium"
     assert text not in str(fields)
 
 
 @pytest.mark.asyncio
-async def test_complex_chat_retry_keeps_terra_plan_and_one_canonical_user_turn(scenario):
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Какая сейчас погода в Риге?",
+        "Курс евро сегодня",
+        "Кто сейчас президент Франции?",
+        "Последние новости науки",
+        "Сколько стоит биткоин сейчас?",
+        "Какой сейчас курс доллара?",
+        "Какая сейчас цена биткоина?",
+        "Сколько сейчас стоит унция золота?",
+        "Кто выиграл матч вчера?",
+        "Что нового в мире ИИ?",
+        "Актуальная цена золота",
+        "Latest Python version",
+    ],
+)
+async def test_fresh_chat_requires_web_immediately(scenario, text):
+    from app.providers.openai import responses_payload
+
+    scenario.scripts.append([TextDelta("Ответ"), completion()])
+    await ai_chat._handle_regular_chat(scenario.message(), USER_ID, text, scenario.chat)
+    req = scenario.requests[0]
+    payload = await responses_payload(req, MODEL)
+    assert payload["tool_choice"] == {"type": "web_search"}
+    assert req.knowledge_fallback is None and req.search_fallback_instruction is None
+
+
+@pytest.mark.asyncio
+async def test_arithmetic_with_given_prices_starts_without_web(scenario):
+    scenario.scripts.append([TextDelta("15 рублей"), completion()])
+    await ai_chat._handle_regular_chat(scenario.message(), USER_ID, "Сколько стоит 5 яблок по 3 рубля?", scenario.chat)
+    assert scenario.requests[0].grounding.value == "none"
+
+
+@pytest.mark.asyncio
+async def test_complex_chat_retry_keeps_luna_plan_and_one_canonical_user_turn(scenario):
     s = scenario
     s.chat.thinking_level = "high"
     s.scripts.extend([[failure()], [TextDelta("Complex retry answer"), completion()]])
@@ -871,8 +873,8 @@ async def test_complex_chat_retry_keeps_terra_plan_and_one_canonical_user_turn(s
     await ai_chat._handle_regular_chat(original, USER_ID, text, s.chat)
     await s.click(original, callback=retry_button(s.sessions[0]))
     assert len(s.requests) == 2
-    assert all(request.models == ("openai-direct/gpt-6.1-terra",) for request in s.requests)
-    assert all(request.thinking_level.value == "low" for request in s.requests)
+    assert all(request.models == (MODEL,) for request in s.requests)
+    assert all(request.knowledge_fallback.thinking_level.value == "low" for request in s.requests)
     assert s.chat.history == [{"role": "user", "parts": [text]}, {"role": "model", "parts": ["Complex retry answer"]}]
     assert s.memory.call_count == 1
 
@@ -917,14 +919,17 @@ async def test_gemini_complex_text_keeps_original_chat_process_and_saved_thinkin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("intent_id", ["resource_schedule", "procurement"])
-async def test_natural_multi_constraint_requests_use_real_complex_handler_policy(scenario, intent_id):
+async def test_natural_multi_constraint_requests_try_luna_before_expert(scenario, intent_id):
     s = scenario
     s.chat.thinking_level = "high"
     cases = json.loads((Path(__file__).parent / "fixtures/complex_chat_intents.json").read_text(encoding="utf-8"))
     prompt = next(case["prompt"] for case in cases if case["id"] == intent_id)
     s.scripts.append([TextDelta("Synthetic complex answer"), completion()])
     await ai_chat._handle_regular_chat(s.message(), USER_ID, prompt, s.chat)
-    assert s.requests[0].models == ("openai-direct/gpt-6.1-terra",)
-    assert s.requests[0].thinking_level.value == "low"
-    assert s.requests[0].service_tier.value == "flex"
+    assert s.requests[0].models == (MODEL,)
+    expert = s.requests[0].knowledge_fallback
+    assert expert.models == ("openai-direct/gpt-6.1-terra",)
+    assert expert.thinking_level.value == "low"
+    assert expert.service_tier.value == "flex"
+    assert expert.turns == s.requests[0].turns
     assert s.requests[0].turns[-1].parts[0].text == prompt

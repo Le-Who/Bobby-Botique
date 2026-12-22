@@ -87,9 +87,13 @@ _IDENTIFY = re.compile(
 _NAME_PAIR = re.compile(r"[А-ЯЁA-Z][а-яёa-z-]{2,} [А-ЯЁA-Z][а-яёa-z-]{2,}")
 
 
+def is_text_transform(message: str) -> bool:
+    return bool(_CHAT_TRANSFORM.search(message))
+
+
 def is_identification_query(message: str) -> bool:
     """Recognize short requests to identify a name, including category follow-ups."""
-    if len(message) > 120 or _CHAT_TRANSFORM.search(message):
+    if len(message) > 120 or is_text_transform(message):
         return False
     query = " ".join(message.split()).rstrip(" ?!.…")
     return len(query.split()) <= 8 and bool(_IDENTIFY.fullmatch(query) or _NAME_PAIR.fullmatch(query))
@@ -99,7 +103,7 @@ def classify_chat_complexity(message: str, *, is_forward_batch: bool = False) ->
     """Escalate name identification and constrained reasoning tasks."""
     if is_forward_batch:
         return ChatComplexity(False, "forwarded_content")
-    if _CHAT_TRANSFORM.search(message):
+    if is_text_transform(message):
         return ChatComplexity(False, "text_transform")
     if is_identification_query(message):
         return ChatComplexity(True, "identify_entity")

@@ -32,7 +32,7 @@ async def test_provider_switch_is_one_revision_and_preserves_original_and_custom
     assert saved.revision == 3 and database.writes == 3
     assert saved.values["process:chat"]["models"] == ("openai-direct/gpt-6-luna",)
     assert saved.values["process:chat"]["service_tier"] == "flex"
-    assert saved.values["process:chat"]["reasoning_effort"] == "none"
+    assert saved.values["process:chat"]["reasoning_effort"] == "medium"
     assert saved.values["process:chat.complex"]["models"] == ("openai-direct/gpt-6.1-terra",)
     assert saved.values["process:chat.complex"]["service_tier"] == "flex"
     assert saved.values["process:chat.complex"]["reasoning_effort"] == "low"

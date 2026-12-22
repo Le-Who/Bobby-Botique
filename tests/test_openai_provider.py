@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 from contextlib import aclosing
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -933,6 +934,7 @@ async def tier_transport(monkeypatch):
         flex_delay=0,
         standard_block=False,
         search_chunks=None,
+        expert_chunks=None,
     ):
         calls, streams = [], []
 
@@ -943,6 +945,8 @@ async def tier_transport(monkeypatch):
             if is_flex and isinstance(flex_chunks, Exception):
                 raise flex_chunks
             chunks = flex_chunks if is_flex else standard_chunks
+            if expert_chunks is not None and payload["model"] == "gpt-6.1-terra":
+                chunks = expert_chunks
             if search_chunks is not None and payload.get("tools"):
                 chunks = search_chunks
             stream = Stream(
@@ -1168,6 +1172,7 @@ async def test_chat_can_request_a_single_web_check_before_any_visible_text(tier_
         ("Альвенто это", "Вероятно, это название препарата X. Действующее вещество — Y. Сверьте упаковку.", False),
         ("Питер Спилберк", "Вероятно, речь о Стивене Спилберге, режиссёре «Челюстей».", False),
         ("Привет", "Где вы встретили это название?", False),
+        ("Переведи: I don't know the answer", "Я не знаю ответа", False),
         ("Альвенто это", "Без контекста сложно сказать. " + "Подробности. " * 40, False),
         ("Альвенто это", "Это препарат с действующим веществом X. По названию нельзя подтвердить состав.", False),
     ],
@@ -1201,6 +1206,104 @@ async def test_short_identification_rechecks_only_unanswered_questions(tier_tran
     assert "".join(e.text for e in events if isinstance(e, TextDelta)) == ("Проверенный ответ" if retry else answer)
     assert isinstance(events[-1], StreamCompleted)
     assert all(stream.closed for stream in streams)
+
+
+@pytest.mark.parametrize(
+    "first,second,expected",
+    [
+        ("Ответ Luna", "", ["luna"]),
+        ("[NEED_WEB]", "Ответ Terra", ["luna", "terra"]),
+        ("По одному названию нельзя определить препарат.", "Ответ Terra", ["luna", "terra"]),
+        ("[NEED_WEB]", "[NEED_WEB]", ["luna", "terra", "luna"]),
+        ("[NEED_WEB]", "Без контекста сложно сказать.", ["luna", "terra", "luna"]),
+    ],
+)
+async def test_luna_terra_web_owns_one_visible_answer(tier_transport, monkeypatch, first, second, expected):
+    from app.providers.stream_types import RequestScope
+
+    def answer(text):
+        return [frame("response.output_text.delta", delta=text), completed()]
+
+    calls, streams = tier_transport(
+        answer(first),
+        [],
+        expert_chunks=answer(second),
+        search_chunks=[
+            frame("response.output_text.delta", delta="Ответ Web"),
+            completed(output=[{"type": "web_search_call", "status": "completed"}]),
+        ],
+    )
+    router = ProviderRouter()
+    admission = AsyncMock(return_value=True)
+    monkeypatch.setattr(router._rate_limiter, "check_rate_limit", admission)
+    expert = GenerationRequest(
+        models=(MODEL,),
+        turns=(PromptTurn(PromptRole.USER, (TextPart("Альвенто это"),)),),
+        scope=RequestScope(user_id=7, chat_id=7),
+        service_tier=ServiceTier.FLEX,
+        thinking_level=ThinkingLevel.LOW,
+        allow_deferred=False,
+    )
+    req = replace(
+        expert,
+        models=("openai-direct/gpt-6-luna",),
+        thinking_level=ThinkingLevel.MEDIUM,
+        search_fallback_instruction="web",
+        knowledge_fallback=expert,
+    )
+    events = [event async for event in router.stream(req)]
+    assert [p["model"].split("-")[-1] for p in calls] == expected
+    assert [p["reasoning"]["effort"] for p in calls] == ["medium", "low", "medium"][: len(expected)]
+    assert all(p["input"] == calls[0]["input"] for p in calls)
+    assert not any("tools" in p for p in calls[:2])
+    if len(expected) == 3:
+        assert calls[-1]["tool_choice"] == {"type": "web_search"}
+    assert events[:-1] == [TextDelta([first, second, "Ответ Web"][len(expected) - 1])]
+    assert isinstance(events[-1], StreamCompleted)
+    assert all(stream.closed for stream in streams)
+    admission.assert_awaited_once_with(7)
+
+
+@pytest.mark.parametrize("offline,transient", [(True, False), (False, True), (False, False)])
+async def test_chat_uses_expert_for_a_gap_or_transient_failure_without_repeating_admission(
+    monkeypatch, offline, transient
+):
+    from app.providers.stream_types import FinishReason, GroundingReport, RouteUsed, TokenUsage
+
+    router = ProviderRouter()
+    calls = []
+    expert = request(thinking_level=ThinkingLevel.LOW)
+    primary = replace(
+        expert,
+        models=("openai-direct/gpt-6-luna",),
+        knowledge_fallback=expert,
+        search_fallback_instruction=None if offline else "search",
+    )
+
+    async def attempt(req, *, check_rate_limit):
+        calls.append((req.models, req.grounding, check_rate_limit))
+        if check_rate_limit and transient:
+            yield StreamFailed(
+                ErrorCode.TIMEOUT,
+                FailurePhase.BEFORE_TEXT,
+                RetryDisposition.DO_NOT_RETRY,
+                KeyDisposition.UNCHANGED,
+                "timeout",
+            )
+            return
+        if check_rate_limit:
+            yield TextDelta("Я не")
+            yield TextDelta(" знаю ответа на этот вопрос.")
+        else:
+            yield TextDelta("Ответ эксперта")
+        yield StreamCompleted(
+            FinishReason.from_raw("stop"), TokenUsage(), GroundingReport(), RouteUsed(ProviderKind.OPENAI, MODEL, MODEL)
+        )
+
+    monkeypatch.setattr(router, "_stream_answer", attempt)
+    events = [event async for event in router.stream(primary)]
+    assert events[:-1] == [TextDelta("Ответ эксперта")]
+    assert calls == [(primary.models, GroundingMode.NONE, True), (expert.models, GroundingMode.NONE, False)]
 
 
 async def test_failed_search_signal_never_reaches_chat_or_starts_web_request(tier_transport):

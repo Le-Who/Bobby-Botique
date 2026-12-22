@@ -67,13 +67,22 @@ from app.providers.stream_types import (
     Workload,
     is_terminal_event,
 )
-from app.thinking_classifier import is_identification_query
+from app.thinking_classifier import is_identification_query, is_text_transform
 
 _ParsedResponse = TypeVar("_ParsedResponse")
 MODEL_HEDGE_DELAY_SECONDS = 3.0
 KEY_RACE_HEDGE_DELAY_SECONDS = 3.0
 KEY_HEALTH_UPDATE_TIMEOUT_SECONDS = 1.0
 _IDENTIFICATION_WINDOW = 480
+_KNOWLEDGE_GAPS = (
+    "я не знаю ответа",
+    "не знаю ответа",
+    "у меня нет достоверных данных",
+    "у меня нет точной информации",
+    "мне неизвестен ответ",
+    "i don't know the answer",
+    "i do not know the answer",
+)
 _UNRESOLVED = re.compile(
     r"(?:нельзя|невозможно|не (?:могу|уда[её]тся|получается)) (?:\w+ ){0,3}(?:определить|понять|сказать|установить)"
     r"|без контекста.{0,45}(?:нельзя|сложно|трудно|неясно)"
@@ -833,13 +842,39 @@ class ProviderRouter:
     @observe_generation
     async def stream(self, request: GenerationRequest):
         """Own one logical response, including recovery before its first text."""
-        fallback = request.search_fallback_instruction
-        if fallback:
-            parts = request.turns[-1].parts
-            identify = len(parts) == 1 and isinstance(parts[0], TextPart) and is_identification_query(parts[0].text)
+        expert = request.knowledge_fallback
+        web = request.search_fallback_instruction
+        attempts = [replace(request, knowledge_fallback=None)] if expert else [request]
+        if expert:
+            attempts.append(expert)
+        if web:
+            attempts.append(
+                replace(
+                    request,
+                    system_instruction=web,
+                    grounding=GroundingMode.PROVIDER_SEARCH_REQUIRED,
+                    knowledge_fallback=None,
+                    search_fallback_instruction=None,
+                )
+            )
+        final = attempts.pop()
+        for index, candidate_request in enumerate(attempts):
+            parts = candidate_request.turns[-1].parts
+            query = parts[0].text if len(parts) == 1 and isinstance(parts[0], TextPart) else ""
+            identify = is_identification_query(query)
+            check_gap = bool(query) and not is_text_transform(query)
             prefix: str | None = ""
-            async with aclosing(self._stream_answer(request, check_rate_limit=True)) as events:
+            async with aclosing(self._stream_answer(candidate_request, check_rate_limit=index == 0)) as events:
                 async for event in events:
+                    if (
+                        index == 0
+                        and expert is not None
+                        and prefix == ""
+                        and isinstance(event, StreamFailed)
+                        and event.phase is FailurePhase.BEFORE_TEXT
+                        and event.code in {ErrorCode.OVERLOADED, ErrorCode.TIMEOUT, ErrorCode.NETWORK}
+                    ):
+                        break
                     if prefix is None:
                         yield event
                         continue
@@ -853,16 +888,24 @@ class ProviderRouter:
                             continue
                         if len(prefix) < 64 and SEARCH_SIGNAL.startswith(candidate):
                             continue
-                        if identify and len(prefix) < _IDENTIFICATION_WINDOW:
-                            continue
+                        if check_gap and len(prefix) < _IDENTIFICATION_WINDOW:
+                            opening = prefix.lstrip().lower()
+                            if (
+                                identify
+                                or opening.startswith(_KNOWLEDGE_GAPS)
+                                or any(gap.startswith(opening) for gap in _KNOWLEDGE_GAPS)
+                            ):
+                                continue
                         yield TextDelta(prefix)
                         prefix = None
                         continue
                     if (
-                        identify
-                        and isinstance(event, StreamCompleted)
+                        isinstance(event, StreamCompleted)
                         and event.finish_reason.kind is FinishKind.STOP
-                        and _unanswered_identification(prefix)
+                        and (
+                            (identify and _unanswered_identification(prefix))
+                            or (check_gap and prefix.lstrip().lower().startswith(_KNOWLEDGE_GAPS))
+                        )
                     ):
                         break
                     if prefix == SEARCH_SIGNAL:
@@ -884,13 +927,7 @@ class ProviderRouter:
                     yield event
                 else:
                     return
-            request = replace(
-                request,
-                system_instruction=fallback,
-                grounding=GroundingMode.PROVIDER_SEARCH_REQUIRED,
-                search_fallback_instruction=None,
-            )
-        async with aclosing(self._stream_answer(request, check_rate_limit=not fallback)) as events:
+        async with aclosing(self._stream_answer(final, check_rate_limit=not attempts)) as events:
             async for event in events:
                 yield event
 

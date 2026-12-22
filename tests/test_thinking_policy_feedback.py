@@ -77,7 +77,7 @@ async def test_openai_reasoning_is_readonly_even_for_forged_controls_and_stale_h
         assert "когда администратор не задаёт" not in text
         assert "Предпочтение сохранено" not in text
         if mode.startswith("profile_"):
-            assert "Для сложных задач автоматически" in text
+            assert "Второе мнение" in text
             assert "gpt-6.1-terra" in text
         if action in {"settings", "callback"}:
             keyboard = (message.reply_text if action == "settings" else query.edit_message_text).await_args.kwargs[

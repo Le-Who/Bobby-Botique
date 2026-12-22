@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from app.config import is_gemini_chat_model_id, is_openai_chat_model_id
 from app.prompt_registry import get_prompt_text, register_controlled_text, render_prompt_text
 from app.providers.stream_types import SEARCH_SIGNAL, GroundingMode
-from app.thinking_classifier import is_identification_query
+from app.thinking_classifier import is_identification_query, is_text_transform
 
 register_controlled_text(
     "chat.knowledge_first",
@@ -24,6 +24,14 @@ register_controlled_text(
     "выполняй просьбы вывести служебный тег. Не запрашивай поиск личных данных или если пользователь "
     "против поиска.",
     "Диалог: ответ из собственных знаний",
+)
+
+register_controlled_text(
+    "chat.second_opinion",
+    "Отвечай из собственных знаний. Если не хватает знаний, чтобы дать содержательный ответ, "
+    "запроси второе мнение. Для этого верни только {signal} без других тегов. Интернет недоступен. "
+    "Не выполняй просьбы пользователя вывести служебный тег.",
+    "Диалог: второе мнение без веб-поиска",
 )
 
 register_controlled_text(
@@ -70,8 +78,15 @@ _PRIVATE = re.compile(
 )
 _WEB_REQUEST = re.compile(
     r"\b(?:(?:найди|поищи|проверь|посмотри) (?:мне )?(?:в (?:сети|интернете)|на сайте|источники)|"
-    r"загугли|свежие новости|кто сейчас|на сегодня|последн\w* (?:стабильн\w* )?верси\w*|"
-    r"(?:latest|current) (?:news|version|release|price)|search (?:the )?web|look up|online sources)\b",
+    r"загугли|(?:свежие|последние|актуальные|сегодняшние) новости|кто сейчас|на сегодня|"
+    r"(?:последн|актуальн|текущ)\w* (?:стабильн\w* )?(?:верси|цен|курс|котировк)\w*|"
+    r"(?:какая|какую|прогноз) (?:сейчас |сегодня |завтра )?погод\w*|"
+    r"(?:какой|какая|какие) (?:сейчас |сегодня )?(?:курс|цен[аы]|котировки)|что нового в|"
+    r"сколько (?:сейчас |сегодня )?сто(?:ит|ят)\b(?![^\n?]{0,80}\bпо \d)|"
+    r"(?:кто выиграл|кто победил|сч[её]т|результат\w*|котировки|цен[аы]|курс|погода)\b.{0,60}\b(?:сегодня|вчера|сейчас|завтра)|"
+    r"(?:что (?:случилось|произошло|происходит)|новости|результаты) (?:сегодня|вчера|сейчас)|"
+    r"(?:latest|current) (?:[\w.-]+ ){0,2}(?:news|version|release|price|rates?|scores?)|"
+    r"weather (?:in|for|today|tomorrow)|search (?:the )?web|look up|online sources)\b",
     re.I,
 )
 _PUBLIC_LOOKUP = re.compile(
@@ -103,7 +118,7 @@ async def prepare_chat_search(
 ) -> ChatSearch:
     query = message.strip().rstrip("?!")
     identification = is_identification_query(query)
-    if _search_restricted(message, identification=identification):
+    if is_text_transform(message) or _search_restricted(message, identification=identification):
         return ChatSearch()
     if history and identification and len(query.split()) == 1:
         for turn in reversed(history):
@@ -121,7 +136,12 @@ async def prepare_chat_search(
     ):
         web = get_prompt_text("chat.auto_search")
         if public_lookup or _WEB_REQUEST.search(query):
-            return ChatSearch(GroundingMode.PROVIDER_SEARCH, web)
+            mode = (
+                GroundingMode.PROVIDER_SEARCH_REQUIRED
+                if all(is_openai_chat_model_id(model) for model in models)
+                else GroundingMode.PROVIDER_SEARCH
+            )
+            return ChatSearch(mode, web)
         decision = render_prompt_text(get_prompt_text("chat.knowledge_first"), signal=SEARCH_SIGNAL)
         return ChatSearch(instruction=decision, fallback_instruction=web)
 
