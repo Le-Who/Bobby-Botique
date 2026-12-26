@@ -85,14 +85,15 @@ def mock_boundaries():
     2. The typed Telegram response-delivery boundary
     3. The model resolution boundary (_resolve_ai_request) to simulate specific provider states
        without doing real DB lookups.
-    4. Minor cosmetic indicators (update_stage, search_memories, metrics)
+    4. Graph and fallback memory searches, stage updates, and metrics
     """
 
     with (
         patch("app.handlers.ai_chat.save_chat_turn", new_callable=AsyncMock) as m_update_chat,
         patch("app.handlers.ai_chat._resolve_ai_request", new_callable=AsyncMock) as m_resolve,
         patch("app.response_delivery.delivery.get_telegram_response_delivery") as get_delivery,
-        patch("app.repos.memory.search_memories", new_callable=AsyncMock, return_value=[]),
+        patch("app.repos.memory.search_memories_with_graph", return_value=([], [], {})),
+        patch("app.repos.memory.search_memories_with_llm_judge", return_value=[]),
         patch("app.handlers.ai_chat.update_stage", new_callable=AsyncMock),
         patch("app.metrics.role_conv_metrics.record_summarization", new_callable=AsyncMock),
     ):
