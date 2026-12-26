@@ -106,6 +106,10 @@ def test_core_dependencies_use_the_validated_major_ranges() -> None:
 
     google_range = requirements["google-genai"].specifier
     structlog_range = requirements["structlog"].specifier
+    pdf_range = requirements["pypdf"].specifier
+    assert Version("7.1.1") not in pdf_range
+    assert Version("7.2.0") in pdf_range
+    assert Version("8.0.0") not in pdf_range
     assert Version("3.6.1") in google_range
     assert Version("3.7.0") in google_range
     assert Version("3.6.0") not in google_range

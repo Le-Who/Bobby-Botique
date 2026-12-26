@@ -46,10 +46,13 @@ jobs:
           --sbom .pytest_tmp/sbom.cdx.json
           --output .pytest_tmp/licenses.json
       - name: Audit exact production graph
-        run: >-
-          uv run --locked pip-audit
-          -r .pytest_tmp/production-requirements.txt
-          --progress-spinner off
+        run: |
+          status=0
+          uv run --locked pip-audit --strict \
+            -r .pytest_tmp/production-requirements.txt \
+            --progress-spinner off --format=json --output .pytest_tmp/audit.json || status=$?
+          .venv/bin/python scripts/dependency_pillow.py --prune
+          .venv/bin/python -m scripts.dependency_audit "$status" .pytest_tmp/audit.json
       - name: Upload production dependency evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
@@ -59,6 +62,7 @@ jobs:
             .pytest_tmp/production-requirements.txt
             .pytest_tmp/sbom.cdx.json
             .pytest_tmp/licenses.json
+            .pytest_tmp/audit.json
           if-no-files-found: error
           retention-days: 30
 

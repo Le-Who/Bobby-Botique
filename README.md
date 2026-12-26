@@ -636,6 +636,16 @@ are generated before vulnerability auditing and uploaded even when that audit
 fails. Deploy-time migration, readiness, authentication and health gates remain
 mandatory.
 
+The audit keeps the unfiltered `pip-audit` JSON alongside the dependency inventories.
+Pillow 13.0.0 has [an ImageMath advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9).
+The Docker build and disposable audit job remove both `PIL.ImageMath` and its
+native extension. The image smoke verifies their absence and exercises thumbnail
+resizing. Normal development environments still contain the original wheel.
+Until 2027-01-15 UTC, the job can report CVE-2026-137940 as a warning only for
+that exact version, after verifying the production graph and mitigation, with
+no other findings and no reported fix. Upgrade the lock to a patched Pillow
+release when available and retire the pruning step and temporary audit policy.
+
 The application deployment contains:
 
 1. **`tg-api`** — Local Telegram Bot API Server (`aiogram/telegram-bot-api:latest`). Requires `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from [my.telegram.org](https://my.telegram.org). Before starting or reusing the local API server, each deployment runs `scripts/release_cloud_bot_api.py`; the script safely releases any cloud Bot API session without relying on a stale host marker.

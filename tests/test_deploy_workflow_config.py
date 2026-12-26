@@ -115,7 +115,10 @@ def test_production_image_installs_only_the_committed_uv_lock() -> None:
     assert python_image is not None, "The production Python image must use a versioned tag and a digest."
     assert python_image[1] in SpecifierSet(manifest["project"]["requires-python"])
     assert "COPY pyproject.toml uv.lock ./" in dockerfile
+    assert "--mount=type=cache,target=/root/.cache/uv" in dockerfile
     assert "uv sync --locked --no-dev --no-install-project" in dockerfile
+    assert "COPY scripts/dependency_pillow.py ./scripts/" in dockerfile
+    assert "&& .venv/bin/python scripts/dependency_pillow.py --prune" in dockerfile
     assert "--python /usr/local/bin/python --no-python-downloads" in dockerfile
     assert 'ENV PATH="/app/.venv/bin:$PATH"' in dockerfile
     assert "requirements.txt" not in dockerfile

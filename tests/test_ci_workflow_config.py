@@ -404,6 +404,11 @@ def test_advisory_retains_production_dependency_evidence_when_audit_fails() -> N
 
     assert export_index < sbom_index < license_index < audit_index < upload_index
     assert "-r .pytest_tmp/production-requirements.txt" in runs[audit_index]
+    assert "--strict" in runs[audit_index]
+    assert "--ignore-vuln" not in runs[audit_index]
+    assert "--output .pytest_tmp/audit.json || status=$?" in runs[audit_index]
+    assert "scripts/dependency_pillow.py --prune" in runs[audit_index]
+    assert 'scripts.dependency_audit "$status" .pytest_tmp/audit.json' in runs[audit_index]
     assert not steps[audit_index].get("continue-on-error", False)
     upload = steps[upload_index]
     assert upload["if"] == "${{ !cancelled() }}"
@@ -412,6 +417,7 @@ def test_advisory_retains_production_dependency_evidence_when_audit_fails() -> N
         ".pytest_tmp/production-requirements.txt",
         ".pytest_tmp/sbom.cdx.json",
         ".pytest_tmp/licenses.json",
+        ".pytest_tmp/audit.json",
     }
 
 

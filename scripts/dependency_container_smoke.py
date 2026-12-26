@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from scripts.dependency_environment_check import main as verify_environment_main
+from scripts.dependency_pillow import verify_image_support
 
 
 async def check_application_health() -> dict[str, Any]:
@@ -22,6 +23,7 @@ async def check_application_health() -> dict[str, Any]:
 def main() -> int:
     if verify_environment_main([]) != 0:
         return 1
+    verify_image_support()
 
     from app import web
 
