@@ -140,6 +140,12 @@ def test_ratchet_rejects_replacements_duplicates_and_reintroduction(tmp_path) ->
     git("branch", "--set-upstream-to=upstream")
     base = git("rev-parse", "HEAD")
 
+    assert check("--base", "missing-revision").returncode == 2
+    source.write_text("value = (\n", encoding="utf-8")
+    invalid = check()
+    assert invalid.returncode == 2
+    assert "module.py: cannot tokenize source" in invalid.stdout
+
     source.write_text("\n" + original, encoding="utf-8")
     assert check().returncode == 0
     source.write_text("# replacement-private-text\nvalue = 1\n", encoding="utf-8")
