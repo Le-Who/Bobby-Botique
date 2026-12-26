@@ -7,10 +7,12 @@ Install through pre-commit install; do not copy this script into .git/hooks.
 """
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+UNEXPECTED_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 BROKEN_PATTERNS = (
     bytes([0xC3, 0xA2, 0x20]),
     bytes([0xC3, 0xA2, 0xC2, 0x8C]),
@@ -35,11 +37,9 @@ def check_file(path: Path) -> list[str]:
         if pattern in data:
             errors.append(f"{path}: known mojibake pattern {pattern.hex()}")
     for line_number, line in enumerate(text.split("\n"), 1):
-        controls = sorted(
-            {ord(char) for char in line if (ord(char) < 32 and char not in "\t\r") or 127 <= ord(char) <= 159}
-        )
+        controls = {ord(match[0]) for match in UNEXPECTED_CONTROL.finditer(line)}
         if controls:
-            codes = ", ".join(f"U+{code:04X}" for code in controls)
+            codes = ", ".join(f"U+{code:04X}" for code in sorted(controls))
             errors.append(f"{path}:{line_number}: unexpected control characters {codes}")
     return errors
 
