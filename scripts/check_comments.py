@@ -6,6 +6,7 @@ import subprocess
 import sys
 from bisect import bisect_right
 from collections import Counter
+from functools import cache
 from pathlib import Path
 from tokenize import TokenError
 
@@ -41,6 +42,8 @@ def snapshot(root: Path, revision: str, paths: set[str] | None = None) -> dict[s
         mode, _, oid = metadata.split()
         if mode in {"100644", "100755"} and (paths is None or name in paths) and source_format(name):
             objects[name] = oid.encode("ascii")
+    if not objects:
+        return {}
     raw = git(root, "cat-file", "--batch", data=b"".join(oid + b"\n" for oid in objects.values()))
     stream = io.BytesIO(raw)
     contents = {}
@@ -65,6 +68,8 @@ def baselines(root: Path, ref: str | None) -> list[str]:
     upstream = git(root, "rev-parse", "--verify", "@{upstream}^{commit}", check=False)
     if upstream:
         upstream_id = upstream.decode("ascii").strip()
+        if upstream_id == head:
+            return [head]
         base = git(root, "merge-base", head, upstream_id).decode("ascii").strip()
         return list(dict.fromkeys((head, base)))
     return [head]
@@ -78,28 +83,34 @@ def scan(name: str, content: bytes) -> tuple[str, list[SourceComment]]:
 def new_comments(
     root: Path, current: dict[str, bytes], revisions: list[str]
 ) -> tuple[list[tuple[str, int]], list[str]]:
-    previous = [snapshot(root, revision, set(current)) for revision in revisions]
+    @cache
+    def previous() -> list[dict[str, bytes]]:
+        return [snapshot(root, revision, set(current)) for revision in revisions]
+
     findings = []
     errors = []
     for name, content in current.items():
-        if all(content == baseline.get(name) for baseline in previous):
-            continue
         try:
             text, candidates = scan(name, content)
             if not candidates:
                 continue
             allowances = []
-            for baseline in previous:
+            for baseline in previous():
+                if baseline.get(name) == content:
+                    continue
                 if name in baseline:
                     _, comments = scan(name, baseline[name])
                     allowances.append(Counter(comment.text for comment in comments))
                 else:
                     allowances.append(Counter())
+            if not allowances:
+                continue
             allowed = allowances[0]
             for allowance in allowances[1:]:
                 allowed &= allowance
         except (UnicodeError, TokenError, SyntaxError, YAMLError) as exc:
-            errors.append(f"{name}: cannot tokenize source ({type(exc).__name__})")
+            if any(content != baseline.get(name) for baseline in previous()):
+                errors.append(f"{name}: cannot tokenize source ({type(exc).__name__})")
             continue
         for comment in candidates:
             if allowed[comment.text]:
