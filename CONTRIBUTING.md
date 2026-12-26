@@ -34,7 +34,7 @@ It is not an offline verification command. Use dedicated development resources.
 For a focused Python change, start with the relevant existing test file:
 
 ```bash
-uv run --locked pytest tests/test_bot_help_catalog.py --override-ini="addopts=" --timeout=30
+uv run --locked pytest tests/test_bot_help_catalog.py
 ```
 
 Replace that example with the affected area. For broader Python/runtime changes,
@@ -45,7 +45,7 @@ uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy app bot.py
 uv run --locked ty check app bot.py --error-on-warning
-uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser" --override-ini="addopts=" --timeout=30
+uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser"
 ```
 
 CI runs both Mypy and ty against the application and its entry point. Use the
@@ -56,9 +56,11 @@ regression test when the diagnostic exposes a runtime failure. For live editor
 feedback, select the project's virtual environment and its ty executable.
 [Editor setup](https://docs.astral.sh/ty/editors/)
 
-`pytest.ini` defaults to `-n auto --dist=loadgroup --basetemp=.pytest_tmp --timeout=30`.
-The commands above clear `addopts` to run serially without reusing that fixed
-temporary directory and retain the per-test timeout explicitly. Browser-only
+`pytest` runs serially by default with a 30-second per-test timeout. Pytest
+allocates a separate temporary directory for each run. Focused checks avoid
+starting a worker pool and collecting the same tests in every worker.
+For a large offline suite, add `-n 2` to use two workers or `-n auto` to match
+the CI unit/E2E job. Parallel runs use `--dist=loadgroup`. Browser-only
 cases run in the Chromium suite below. Cases marked both `browser` and
 `integration` run in the integration suite with Chromium and PostgreSQL.
 Unmarked helpers in those modules remain in the unit/E2E suite. Do not use

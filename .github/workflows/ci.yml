@@ -100,7 +100,7 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked --link-mode copy
       - name: Run unit and E2E tests
-        run: uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser" -v
+        run: uv run --locked pytest tests/ --ignore=tests/integration -m "not integration and not browser" -n auto -v
 
   test-integration:
     name: Test Integration (PostgreSQL and Redis)
