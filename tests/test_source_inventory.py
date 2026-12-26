@@ -52,6 +52,36 @@ def test_source_scan_follows_conditional_ids_and_reports_dynamic_readers(tmp_pat
     assert any(row.kind == "prompt" and row.expression == "name" for row in inventory.dynamic_references)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        'from prompts import get_prompt_text as read\nread("probe")',
+        'registry.get("probe")',
+        'get_registry().get("probe")',
+        'ｇet_prompt_text("probe")',
+    ],
+)
+def test_source_scan_recognizes_indirect_and_normalized_prompt_readers(tmp_path, source):
+    from app.runtime_settings.source_inventory import scan_sources
+
+    module = tmp_path / "app" / "feature.py"
+    module.parent.mkdir()
+    module.write_text(source, encoding="utf-8")
+    inventory = scan_sources(tmp_path)
+    assert inventory.prompt_consumers["probe"][0].file == "app/feature.py"
+
+
+def test_source_scan_reports_invalid_python_even_without_controls(tmp_path):
+    from app.runtime_settings.source_inventory import scan_sources
+
+    module = tmp_path / "app" / "broken.py"
+    module.parent.mkdir()
+    module.write_text("def broken(", encoding="utf-8")
+    with pytest.raises(SyntaxError) as error:
+        scan_sources(tmp_path)
+    assert error.value.filename == "app/broken.py"
+
+
 def test_prompt_loader_imports_discovered_definition_modules(tmp_path, monkeypatch):
     from app import prompt_registry
     from app.runtime_settings import lifecycle
