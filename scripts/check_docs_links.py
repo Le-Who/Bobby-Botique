@@ -61,9 +61,10 @@ def headings(path: Path) -> set[str]:
     return anchors
 
 
-def check_document(path: Path, root: Path) -> list[str]:
+def check_document(path: Path, root: Path, *, heading_cache: dict[Path, set[str]] | None = None) -> list[str]:
     errors = []
-    cache: dict[Path, set[str]] = {}
+    if heading_cache is None:
+        heading_cache = {}
     for number, raw in enumerate(prose(path), 1):
         line = re.sub(r"(`+).*?\1", "", raw)
         targets = INLINE.findall(line)
@@ -82,9 +83,9 @@ def check_document(path: Path, root: Path) -> list[str]:
             if not dest.exists():
                 problem = "missing target"
             elif anchor and dest.suffix.lower() == ".md":
-                if dest not in cache:
-                    cache[dest] = headings(dest)
-                if anchor not in cache[dest]:
+                if dest not in heading_cache:
+                    heading_cache[dest] = headings(dest)
+                if anchor not in heading_cache[dest]:
                     problem = "missing anchor"
             if problem:
                 errors.append(f"{path.relative_to(root)}:{number}: {problem}: {target}")
@@ -111,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         if p.relative_to(root).parts[0] != "revisions"
         and (args.include_historical or not historical(p.relative_to(root)))
     ]
-    errors = [error for path in paths for error in check_document(path, root)]
+    heading_cache: dict[Path, set[str]] = {}
+    errors = [error for path in paths for error in check_document(path, root, heading_cache=heading_cache)]
     for error in errors:
         print(error)
     print(f"{'FAIL' if errors else 'PASS'}: {len(paths)} Markdown documents; {len(errors)} link errors")
