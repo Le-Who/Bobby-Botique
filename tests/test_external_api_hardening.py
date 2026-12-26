@@ -610,7 +610,10 @@ async def test_imagen_classifies_interactions_rate_limit(monkeypatch):
 
     from app.providers import imagen_provider
 
+    requests = []
+
     async def handle_request(request: httpx.Request) -> httpx.Response:
+        requests.append(request.method)
         return httpx.Response(
             429,
             json={
@@ -624,12 +627,14 @@ async def test_imagen_classifies_interactions_rate_limit(monkeypatch):
 
     client = genai.Client(
         api_key="test-key",
-        http_options=types.HttpOptions(async_client_args={"transport": httpx.MockTransport(handle_request)}),
+        http_options=types.HttpOptions(
+            async_client_args={"transport": httpx.MockTransport(handle_request)},
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
     )
     monkeypatch.setattr(imagen_provider.settings, "GEMINI_API_KEYS", ["image-api-key"])
     monkeypatch.setattr(imagen_provider.settings, "IMAGE_GEN_MAX_RETRIES", 1)
     monkeypatch.setattr(imagen_provider, "_consume_user_daily_quota", AsyncMock(return_value=True))
-    monkeypatch.setattr(imagen_provider, "_reserve_key_usage", AsyncMock(return_value=True))
     reservation = AsyncMock(return_value=True)
     monkeypatch.setattr(imagen_provider, "_reserve_key_usage", reservation)
     monkeypatch.setattr(imagen_provider, "get_cached_genai_client", lambda _key: client)
@@ -638,9 +643,11 @@ async def test_imagen_classifies_interactions_rate_limit(monkeypatch):
         result = await imagen_provider.ImagenProvider().generate("cat", user_id=42)
     finally:
         await client.aio.aclose()
+        client.close()
 
     assert result.success is False
     assert result.error_message == "quota"
+    assert requests == ["POST"]
     reservation.assert_awaited_once_with("image-api-key")
 
 
