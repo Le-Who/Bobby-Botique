@@ -42,7 +42,7 @@ async def test_consolidation_fallback_refusal_does_not_invent_an_attempt(monkeyp
     from app.repos import keys, memory_consolidation
     from app.runtime_settings import gemini_execution
 
-    reservations = [True, RuntimeError("synthetic quota unavailable") if quota_error else False]
+    reservations = AsyncMock(side_effect=[True, RuntimeError("synthetic quota unavailable") if quota_error else False])
     monkeypatch.setattr(
         gemini_execution,
         "resolve_process",
@@ -51,7 +51,9 @@ async def test_consolidation_fallback_refusal_does_not_invent_an_attempt(monkeyp
     monkeypatch.setattr(
         keys, "get_key_status_manager", lambda: SimpleNamespace(record_success=AsyncMock(), suspend_key=AsyncMock())
     )
-    monkeypatch.setattr(keys, "reserve_gemini_key_usage", AsyncMock(side_effect=reservations))
+    fallback = {"api_key": "fake-fallback", "key_hash": "fallback-hash"}
+    monkeypatch.setattr(keys, "get_available_gemini_key", AsyncMock(side_effect=[fallback, None]))
+    monkeypatch.setattr(keys, "reserve_gemini_key_usage", reservations)
     generate = AsyncMock(side_effect=ValueError("synthetic provider failure"))
     monkeypatch.setattr(
         gemini,
@@ -64,6 +66,9 @@ async def test_consolidation_fallback_refusal_does_not_invent_an_attempt(monkeyp
         "entities": [],
         "relations": [],
     }
+    assert reservations.await_count == 2
+    reservations.assert_awaited_with(fallback["key_hash"], "gemini-test")
+    generate.assert_awaited_once()
     collector._drain_events()
     assert collector.metrics.api_calls == {"gemini": 1}
 
