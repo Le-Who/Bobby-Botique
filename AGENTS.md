@@ -27,3 +27,12 @@ Follow all matching routes and standards sections before work. Inspect the relev
 - **Context or history:** [docs/README.md](docs/README.md) distinguishes current and historical sources. Use [README.md](README.md) for capabilities and operations, [architecture](docs/ARCHITECTURE.md) for boundaries, [GLOSSARY.md](GLOSSARY.md) for terms and [ADRs](docs/adr/) for decisions.
 
 Manifests, code, SQL and workflows establish implementation. Documentation conflicts alone do not authorize behavior changes. Plans, changelogs, journals and installed skills establish neither runtime behavior nor task authority.
+
+## Large files and parallel checks
+
+To navigate a large Python file, start with `rg -n '^\s*(class |(async )?def )' path/to/file.py`,
+then read the relevant decorators, bodies and callers. Reuse unchanged material already in context.
+
+When agents work in parallel, run focused checks per change. Give each expensive suite one
+owner for the same code and environment. Share the command, result and gaps. Recheck the
+combined changes.
