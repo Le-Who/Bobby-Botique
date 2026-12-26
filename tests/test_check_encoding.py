@@ -50,6 +50,24 @@ def test_preserves_known_mojibake_detection(tmp_path):
     assert "mojibake" in result.stdout.lower()
 
 
+def test_reports_distinct_controls_in_codepoint_order_per_lf_line(tmp_path):
+    doc = tmp_path / "guide.md"
+    c0 = [value for value in range(32) if value not in (9, 10, 13)]
+    c1 = list(range(127, 160))
+    text = "\t\r\n" + "".join(map(chr, reversed(c0))) + "\r\x00\n\n" + "".join(map(chr, c1)) + "\x85"
+    doc.write_text(text, encoding="utf-8", newline="")
+
+    result = run_check(SCRIPT, doc.name, cwd=tmp_path)
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        "FAIL: documentation encoding integrity",
+        "guide.md:2: unexpected control characters " + ", ".join(f"U+{code:04X}" for code in c0),
+        "guide.md:4: unexpected control characters " + ", ".join(f"U+{code:04X}" for code in c1),
+        "Restore the affected text from a verified source; no files were modified.",
+    ]
+
+
 def test_missing_explicit_file_fails_closed(tmp_path):
     result = run_check(SCRIPT, tmp_path / "missing.md")
     assert result.returncode == 1
