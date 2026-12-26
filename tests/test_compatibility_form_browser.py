@@ -1,13 +1,11 @@
 """Real Chromium checks for the pair questionnaire, with external APIs isolated."""
 
-import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from tests.browser_support import run_browser_script
 
 ROOT = Path(__file__).resolve().parents[1]
 COPY = {
@@ -50,24 +48,6 @@ COPY = {
 
 
 def _run_browser(scenario: str, *, lang: str = "ru", init_data: str = "test-init-data") -> None:
-    browser_root = ROOT / "tests/browser"
-    required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
-    node = shutil.which("node")
-    if node is None:
-        if required:
-            pytest.fail("Required browser regression cannot run: Node.js is missing")
-        pytest.skip("Node.js is needed for the optional browser regression")
-    probe = subprocess.run(
-        [node, "-e", "require.resolve('playwright')"],
-        cwd=browser_root,
-        capture_output=True,
-        encoding="utf-8",
-        timeout=10,
-    )
-    if probe.returncode:
-        if required:
-            pytest.fail("Required browser regression cannot run: install tests/browser dependencies with npm ci")
-        pytest.skip("Playwright is needed for the optional browser regression")
     environment = Environment(loader=FileSystemLoader(ROOT / "app/templates"), autoescape=select_autoescape())
     html = environment.get_template("compatibility_form.html").render(
         compatibility_options={
@@ -153,15 +133,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(
-        [node, "-e", harness],
-        cwd=browser_root,
-        input=json.dumps(payload),
-        capture_output=True,
-        encoding="utf-8",
-        timeout=25,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_browser_script(harness, payload)
 
 
 @pytest.mark.browser

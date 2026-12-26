@@ -1,34 +1,15 @@
 """Offline browser contracts for tile movement and server-confirmed input."""
 
 import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.browser_support import run_browser_script
+
 
 def _run_browser(scenario: str, *, reduced_motion: bool = False, record_video: str | None = None) -> str:
     root = Path(__file__).resolve().parents[1]
-    browser_root = root / "tests/browser"
-    node = shutil.which("node")
-    required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
-    if node is None:
-        if required:
-            pytest.fail("Required browser regression needs Node.js")
-        pytest.skip("Optional browser regression needs Node.js")
-    probe = subprocess.run(
-        [node, "-e", "require.resolve('playwright')"],
-        cwd=browser_root,
-        capture_output=True,
-        encoding="utf-8",
-        timeout=10,
-    )
-    if probe.returncode:
-        if required:
-            pytest.fail("Required browser regression needs tests/browser npm ci")
-        pytest.skip("Optional browser regression needs Playwright")
     html = (root / "app/templates/daily_2048.html").read_text(encoding="utf-8")
     switcher = (root / "app/templates/_daily_game_switcher.html").read_text(encoding="utf-8")
     html = html.replace("{% include '_daily_game_switcher.html' %}", switcher)
@@ -130,16 +111,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(
-        [node, "-e", harness],
-        cwd=browser_root,
-        input=json.dumps(payload),
-        capture_output=True,
-        encoding="utf-8",
-        timeout=25,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
+    return run_browser_script(harness, payload)
 
 
 @pytest.mark.browser

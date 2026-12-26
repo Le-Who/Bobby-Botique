@@ -1,36 +1,16 @@
 """Exercise the real Trivia template with isolated HTTP fixtures in Chromium."""
 
-import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from tests.browser_support import run_browser_script
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _run_browser(scenario: str, *, completed: bool = False, telegram: bool = True, long_option: bool = False) -> None:
-    browser_root = ROOT / "tests/browser"
-    node = shutil.which("node")
-    required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
-    if not node:
-        if required:
-            pytest.fail("Required browser regression cannot run: Node.js is missing")
-        pytest.skip("Node.js is needed for the optional browser regression")
-    probe = subprocess.run(
-        [node, "-e", "require.resolve('playwright')"],
-        cwd=browser_root,
-        capture_output=True,
-        encoding="utf-8",
-        timeout=10,
-    )
-    if probe.returncode:
-        if required:
-            pytest.fail("Required browser regression cannot run: install tests/browser dependencies with npm ci")
-        pytest.skip("Playwright is needed for the optional browser regression")
     env = Environment(loader=FileSystemLoader(ROOT / "app/templates"), autoescape=select_autoescape())
     html = env.get_template("daily_trivia.html").render(bot_username="test_bot", current_daily_game="trivia")
     question = {
@@ -107,15 +87,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
         f"/static/{path}": (ROOT / "app/static" / path).read_text(encoding="utf-8")
         for path in ("css/daily-switcher.css", "js/daily-switcher.js")
     }
-    result = subprocess.run(
-        [node, "-e", harness],
-        cwd=browser_root,
-        input=json.dumps({"html": html, "data": data, "assets": assets, "telegram": telegram}),
-        capture_output=True,
-        encoding="utf-8",
-        timeout=25,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_browser_script(harness, {"html": html, "data": data, "assets": assets, "telegram": telegram})
 
 
 @pytest.mark.browser
