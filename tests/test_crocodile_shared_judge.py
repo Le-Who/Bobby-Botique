@@ -4,10 +4,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.games import daily_ai, hinting, judge, judgement_cache
+from app.runtime_settings.lifecycle import runtime_settings_scope
+from app.runtime_settings.store import SettingsSnapshot
 
 
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch):
+async def isolated(monkeypatch):
+    monkeypatch.setattr(judge, "_JUDGE_RETRY_DELAY_S", 0.0)
+    monkeypatch.setattr(
+        "app.repos.settings_repo.get_global_setting", AsyncMock(side_effect=lambda key, default="": default)
+    )
     monkeypatch.setattr(daily_ai, "get_daily_text_model", AsyncMock(return_value="gemini-3.6-flash"))
     monkeypatch.setattr(judgement_cache, "_store", judgement_cache.OrderedDict())
     monkeypatch.setattr(judgement_cache, "_hints_store", judgement_cache.OrderedDict())
@@ -16,7 +22,8 @@ def isolated(monkeypatch):
     monkeypatch.setattr(judgement_cache, "_persist_hints", AsyncMock())
     monkeypatch.setattr(judge, "_race_generate", AsyncMock(return_value=None))
     hinting.reset_hint_runtime_state_for_tests()
-    yield
+    async with runtime_settings_scope(SettingsSnapshot(0, {})):
+        yield
     hinting.reset_hint_runtime_state_for_tests()
 
 

@@ -26,8 +26,12 @@ _HOT = GuessJudgement(status="hot", score=0.85, hint="Горячо 🔥")
 @pytest.mark.asyncio
 class TestJudgeGuessPipeline:
     @pytest.fixture(autouse=True)
-    def _reset_judge_runtime_state(self):
+    def _reset_judge_runtime_state(self, monkeypatch):
         """Keep process-global RPM and circuit state out of test ordering."""
+        monkeypatch.setattr(judge_module, "_JUDGE_RETRY_DELAY_S", 0.0)
+        monkeypatch.setattr(
+            "app.repos.settings_repo.get_global_setting", AsyncMock(side_effect=lambda key, default="": default)
+        )
         reset_budget_state_for_tests()
         judge_module._primary_circuit_open_until = 0.0
         yield

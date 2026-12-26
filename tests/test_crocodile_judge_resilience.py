@@ -19,6 +19,8 @@ VALID_RESPONSE = '{"status":"warm","score":0.6,"hint":"Есть сходство
 
 @pytest.fixture(autouse=True)
 def offline_judge(monkeypatch):
+    assert 0 <= judge._JUDGE_RETRY_DELAY_S < judge._JUDGE_TOTAL_TIMEOUT_S
+    monkeypatch.setattr(judge, "_JUDGE_RETRY_DELAY_S", 0.0)
     monkeypatch.setattr(daily_ai, "get_daily_text_model_for", AsyncMock(return_value=MODEL))
     monkeypatch.setattr(
         daily_ai, "resolve_process", AsyncMock(return_value=ResolvedPolicy((MODEL,), "sequential", False, 0))
@@ -148,11 +150,14 @@ async def test_selected_judge_sends_schema_to_google_sdk(monkeypatch):
         AsyncMock(return_value={"api_key": "test-key", "key_hash": "test-hash"}),
     )
     monkeypatch.setattr("app.repos.keys.reserve_gemini_key_usage", AsyncMock(return_value=True))
+    record_success = AsyncMock()
+    monkeypatch.setattr("app.repos.keys.get_key_status_manager", lambda: SimpleNamespace(record_success=record_success))
 
     status, result = await judge.judge_guess("кот", "тигр")
 
     assert status == "warm"
     assert result.score == 0.6
+    record_success.assert_awaited_once_with("test-hash", MODEL)
 
 
 @pytest.mark.asyncio
