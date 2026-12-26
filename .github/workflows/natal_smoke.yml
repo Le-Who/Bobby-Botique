@@ -34,7 +34,7 @@ jobs:
           VPS_HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
 
       - name: Run Natal Smoke Test on VPS
-        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
         env:
           COMPARE_READINGS: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_readings && 'true' || 'false' }}
           NATAL_REPORTS_ENABLED: ${{ secrets.NATAL_REPORTS_ENABLED || 'false' }}
