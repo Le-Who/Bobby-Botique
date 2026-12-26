@@ -323,17 +323,33 @@ async def test_admission_while_empty_claim_returns_cannot_lose_local_wakeup():
         await queue.stop()
 
 
-async def test_local_admission_wakes_its_lane_without_probing_other_lanes():
-    class CountingStore(MemoryQueueStore):
-        def __init__(self):
-            super().__init__()
-            self.probes = dict.fromkeys(("deferred", "maintenance", "daily", "broadcast"), 0)
+class _WakeupStore(MemoryQueueStore):
+    def __init__(self):
+        super().__init__()
+        self.probes = dict.fromkeys(("deferred", "maintenance", "daily", "broadcast"), 0)
+        self.empty_claims = asyncio.Queue()
 
-        async def claim(self, lane, owner_token):
-            self.probes[lane] += 1
-            return await super().claim(lane, owner_token)
+    async def claim(self, lane, owner_token):
+        self.probes[lane] += 1
+        claim = await super().claim(lane, owner_token)
+        if claim is None:
+            self.empty_claims.put_nowait(asyncio.current_task())
+        return claim
 
-    store, handled = CountingStore(), asyncio.Event()
+    async def wait_for_idle_backoff(self, workers, monkeypatch):
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        offset = 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
+        for interval in (0, 0.5, 1.0):
+            offset += interval
+            async with asyncio.timeout(1):
+                idle = {await self.empty_claims.get() for _ in workers}
+            assert idle == set(workers)
+
+
+async def test_local_admission_wakes_its_lane_without_probing_other_lanes(monkeypatch):
+    store, handled = _WakeupStore(), asyncio.Event()
     queue = TaskQueue(store=store)
 
     async def handler():
@@ -343,7 +359,7 @@ async def test_local_admission_wakes_its_lane_without_probing_other_lanes():
     queue.register_handler("test_lane_wakeup", handler, lane="maintenance", effectful=False)
     await queue.start()
     try:
-        await asyncio.sleep(1.6)
+        await store.wait_for_idle_backoff(queue.workers, monkeypatch)
         before = dict(store.probes)
         await queue.enqueue_job(0, "test_lane_wakeup", {}, idempotency_key="maintenance", lane="maintenance")
         await asyncio.wait_for(handled.wait(), 0.2)
@@ -354,8 +370,9 @@ async def test_local_admission_wakes_its_lane_without_probing_other_lanes():
         await queue.stop()
 
 
-async def test_local_burst_wakes_every_worker_in_the_lane():
-    queue = TaskQueue(store=MemoryQueueStore())
+async def test_local_burst_wakes_every_worker_in_the_lane(monkeypatch):
+    store = _WakeupStore()
+    queue = TaskQueue(store=store)
     started, all_started, release = [], asyncio.Event(), asyncio.Event()
 
     async def handler(index):
@@ -368,7 +385,7 @@ async def test_local_burst_wakes_every_worker_in_the_lane():
     queue.register_handler("test_parallel_wakeup", handler, lane="deferred", effectful=False)
     await queue.start()
     try:
-        await asyncio.sleep(1.6)
+        await store.wait_for_idle_backoff(queue.workers, monkeypatch)
         for index in range(3):
             await queue.enqueue_job(
                 0, "test_parallel_wakeup", {"index": index}, idempotency_key=str(index), lane="deferred"
