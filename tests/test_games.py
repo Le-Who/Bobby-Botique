@@ -126,6 +126,14 @@ class TestValidateCustomWord:
         assert validate_custom_word("северный-олень") == "северный-олень"
 
 
+@pytest.fixture
+def default_model_settings(monkeypatch):
+    monkeypatch.setattr(
+        "app.repos.settings_repo.get_global_setting", AsyncMock(side_effect=lambda key, default="": default)
+    )
+
+
+@pytest.mark.usefixtures("default_model_settings")
 class TestFastWordValidation:
     def test_rejects_short_garbage(self):
         assert _normalise_fast_word_candidate("оа", lang="ru") is None
@@ -184,6 +192,7 @@ class TestFastWordValidation:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("default_model_settings")
 class TestPickRandomWord:
     @pytest.fixture(autouse=True)
     def mock_word_gen(self):
@@ -652,6 +661,7 @@ class TestCrocodileGameSerialisation:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("default_model_settings")
 class TestCrocodileGameInMemory:
     """Run the game against the in-memory fallback (no Redis, no LLM)."""
 
@@ -665,6 +675,7 @@ class TestCrocodileGameInMemory:
         _prefetch_hints is suppressed to avoid background LLM calls in CI.
         """
         with (
+            patch("app.repos.crocodile_daily.record_player_activity", new_callable=AsyncMock),
             patch("app.games.judge._race_generate", new_callable=AsyncMock, return_value=_COLD),
             patch("app.games.judgement_cache.cache_judgement", new_callable=AsyncMock),
             patch("app.games.judgement_cache.get_cached_judgement", new_callable=AsyncMock, return_value=None),
