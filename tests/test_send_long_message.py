@@ -1,6 +1,7 @@
 """Tests for send_long_message — message splitting over Telegram's 4096-char limit."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -35,11 +36,18 @@ def _patch_helpers():
         yield
 
 
+@pytest.fixture
+def pacing_sleep():
+    sleep = AsyncMock(return_value=None)
+    with patch("app.utils.messaging.asyncio", wraps=asyncio, sleep=sleep):
+        yield sleep
+
+
 class TestSendLongMessageSplitting:
     """Verify that send_long_message splits text exceeding 4096 chars."""
 
     @pytest.mark.asyncio
-    async def test_short_text_edits_single_message(self):
+    async def test_short_text_edits_single_message(self, pacing_sleep):
         """Text under limit should edit the existing message, not split."""
         from app.utils.messaging import send_long_message
 
@@ -48,9 +56,10 @@ class TestSendLongMessageSplitting:
 
         msg.edit_text.assert_awaited_once()
         msg.reply_text.assert_not_awaited()
+        pacing_sleep.assert_awaited_once_with(0.3)
 
     @pytest.mark.asyncio
-    async def test_long_text_sends_multiple_parts(self):
+    async def test_long_text_sends_multiple_parts(self, pacing_sleep):
         """Text over 4096 chars must be split into multiple messages."""
         from app.utils.messaging import send_long_message
 
@@ -60,6 +69,7 @@ class TestSendLongMessageSplitting:
 
         msg.edit_text.assert_awaited_once()
         assert msg.reply_text.await_count >= 1
+        assert pacing_sleep.await_args_list == [call(0.3)] * (1 + msg.reply_text.await_count)
 
     @pytest.mark.asyncio
     async def test_split_preserves_full_content(self):
@@ -85,7 +95,7 @@ class TestSendLongMessageSplitting:
             assert part.count("<b>") == part.count("</b>"), f"Unbalanced <b> tags in part: {part[:100]}..."
 
     @pytest.mark.asyncio
-    async def test_keyboard_attached_to_last_part_only(self):
+    async def test_keyboard_attached_to_last_part_only(self, pacing_sleep):
         """reply_markup should only appear on the final split part."""
         from app.utils.messaging import send_long_message
 
@@ -94,6 +104,7 @@ class TestSendLongMessageSplitting:
         mock_keyboard = MagicMock()
 
         await send_long_message(msg, long_text, reply_markup=mock_keyboard)
+        assert pacing_sleep.await_args_list == [call(0.3)] * (1 + msg.reply_text.await_count)
 
         if msg.reply_text.await_count > 0:
             last_call = msg.reply_text.call_args_list[-1]
