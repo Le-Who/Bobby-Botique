@@ -11,6 +11,7 @@ import argparse
 import ast
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
@@ -21,10 +22,18 @@ HELPERS = {
     "_load_gemini_role_model",
     "_load_available_models",
 }
+READER_NAMES = ("getenv", "environ", *HELPERS)
 
 
 def readers(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    is_observability_config = path.as_posix().endswith("app/observability/config.py")
+    if not is_observability_config:
+        normalized = unicodedata.normalize("NFKC", source)
+        if not any(name in normalized for name in READER_NAMES):
+            return set()
+
     found = set()
     for node in ast.walk(tree):
         key = None
@@ -32,7 +41,7 @@ def readers(path: Path) -> set[str]:
             func = ast.unparse(node.func)
             if func in {"os.getenv", "os.environ.get", *HELPERS} and node.args:
                 key = node.args[0]
-            if path.as_posix().endswith("app/observability/config.py"):
+            if is_observability_config:
                 if func == "source.get" and node.args:
                     key = node.args[0]
                 elif func == "_positive_int" and len(node.args) > 1:
