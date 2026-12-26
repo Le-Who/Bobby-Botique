@@ -5,6 +5,7 @@ module is imported. The production ``.env`` must never enter a unit-test process
 
 import asyncio
 import os
+import sys
 
 import pytest
 
@@ -92,27 +93,23 @@ def _clear_game_mem_stores():
 def _clear_word_bank_caches():
     """Clear custom-category word caches between tests."""
     import app.games.judgement_cache as _game_cache
-    import app.games.word_bank as _word_bank
 
-    for task in list(_word_bank._GENERATED_INFLIGHT.values()):
-        if not task.done():
-            task.cancel()
-    _word_bank._GENERATED_CACHE.clear()
-    _word_bank._GENERATED_INFLIGHT.clear()
-    _word_bank._PROVISIONAL_GENERATED.clear()
-    _word_bank._TOPIC_ROTATION.clear()
-    _game_cache._generated_words_store.clear()
-    _game_cache._cat_store.clear()
+    def _clear():
+        word_bank = sys.modules.get("app.games.word_bank")
+        if word_bank is not None:
+            for task in list(word_bank._GENERATED_INFLIGHT.values()):
+                if not task.done():
+                    task.cancel()
+            word_bank._GENERATED_CACHE.clear()
+            word_bank._GENERATED_INFLIGHT.clear()
+            word_bank._PROVISIONAL_GENERATED.clear()
+            word_bank._TOPIC_ROTATION.clear()
+        _game_cache._generated_words_store.clear()
+        _game_cache._cat_store.clear()
+
+    _clear()
     yield
-    for task in list(_word_bank._GENERATED_INFLIGHT.values()):
-        if not task.done():
-            task.cancel()
-    _word_bank._GENERATED_CACHE.clear()
-    _word_bank._GENERATED_INFLIGHT.clear()
-    _word_bank._PROVISIONAL_GENERATED.clear()
-    _word_bank._TOPIC_ROTATION.clear()
-    _game_cache._generated_words_store.clear()
-    _game_cache._cat_store.clear()
+    _clear()
 
 
 @pytest.fixture(autouse=True)
@@ -139,10 +136,11 @@ def _clear_global_caches():
     """
     from app.database import db_manager
     from app.middleware import dedup
-    from app.providers.tts_quota import tts_minute_quota
 
     def _clear():
-        tts_minute_quota._local.clear()
+        tts_quota = sys.modules.get("app.providers.tts_quota")
+        if tts_quota is not None:
+            tts_quota.tts_minute_quota._local.clear()
         dedup._recent_requests.clear()
         dedup._recent_voice_ids.clear()
         if hasattr(db_manager, "_active_keys_cache"):
