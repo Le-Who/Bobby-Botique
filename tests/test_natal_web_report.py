@@ -1,13 +1,10 @@
-import json
-import os
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from app.natal.models import ChartData, InputQuality, NatalReport, PlanetPosition, ReportSection, TimePrecision
+from tests.browser_support import run_browser_script
 
 
 @pytest.fixture(autouse=True)
@@ -16,24 +13,6 @@ def enable_natal_reports(monkeypatch):
 
 
 def _run_browser_regression(payload: dict, scenario: str) -> None:
-    browser_root = Path(__file__).resolve().parent / "browser"
-    required = os.getenv("GEMAIBOT_REQUIRE_BROWSER_TESTS") == "1"
-    node = shutil.which("node")
-    if node is None:
-        if required:
-            pytest.fail("Required browser regression cannot run: Node.js is missing")
-        pytest.skip("Node.js is needed for the optional browser regression")
-    probe = subprocess.run(
-        [node, "-e", "require.resolve('playwright')"],
-        cwd=browser_root,
-        capture_output=True,
-        encoding="utf-8",
-        timeout=10,
-    )
-    if probe.returncode:
-        if required:
-            pytest.fail("Required browser regression cannot run: install tests/browser dependencies with npm ci")
-        pytest.skip("Playwright is needed for the optional browser regression")
     static_root = Path(__file__).resolve().parents[1] / "app/static"
     payload["assets"] = {
         f"/static/{path.relative_to(static_root).as_posix()}": path.read_text(encoding="utf-8")
@@ -91,15 +70,7 @@ const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run(
-        [node, "-e", harness],
-        cwd=browser_root,
-        input=json.dumps(payload),
-        capture_output=True,
-        encoding="utf-8",
-        timeout=25,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_browser_script(harness, payload)
 
 
 @pytest.mark.browser
