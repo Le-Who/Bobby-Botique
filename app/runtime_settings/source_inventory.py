@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
+from unicodedata import is_normalized
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,6 +32,13 @@ _PROMPT_READERS = {
     "render_additional_prompt",
     "_render_natal_prompt",
 }
+_CONTROL_NAMES = (
+    _PROCESS_READERS
+    | _KEYWORD_PROCESS_READERS
+    | _CROC_READERS
+    | _PROMPT_READERS
+    | {"register_controlled_text", "registry", "get_registry"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +151,15 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _collect_module(source: str, relative: str) -> _Collector | None:
+    tree = ast.parse(source, filename=relative)
+    if not any(name in source for name in _CONTROL_NAMES) and is_normalized("NFKC", source):
+        return None
+    collector = _Collector(relative)
+    collector.visit(tree)
+    return collector
+
+
 def scan_sources(root: Path = ROOT) -> SourceInventory:
     """Index application source only; tests, revision bundles and secrets are excluded."""
     definitions: dict[str, list[SourceLocation]] = defaultdict(list)
@@ -152,9 +169,9 @@ def scan_sources(root: Path = ROOT) -> SourceInventory:
     dynamic = []
     for path in sorted((root / "app").rglob("*.py")):
         relative = path.relative_to(root).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
-        collector = _Collector(relative)
-        collector.visit(tree)
+        collector = _collect_module(path.read_text(encoding="utf-8"), relative)
+        if collector is None:
+            continue
         if collector.has_definitions:
             module = relative.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
             modules.append(module)
