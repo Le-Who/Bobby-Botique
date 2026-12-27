@@ -48,7 +48,7 @@ jobs:
       - name: Upload reproducibility artifacts
         id: reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: dependency-frontier-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/dependency-frontier/

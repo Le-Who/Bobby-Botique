@@ -55,7 +55,7 @@ jobs:
           .venv/bin/python -m scripts.dependency_audit "$status" .pytest_tmp/audit.json
       - name: Upload production dependency evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: production-dependency-evidence-${{ github.sha }}
           path: |
